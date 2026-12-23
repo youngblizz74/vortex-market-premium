@@ -4022,14 +4022,16 @@ async function startServer(): Promise<void> {
     });
   } else {
     const distDir = path.resolve(__dirname, 'dist');
-    app.use(express.static(distDir, { index: false }));
 
-    // Block the old predictable route and direct HTML access before static files.
+    // Block predictable Admin entry points before static middleware can serve
+    // the standalone admin.html file directly.
     app.get(/^\/admin(?:\/.*|\.html)?$/, (_req, res) => {
       res.status(404).send('Not found');
     });
 
-    // Non-obvious Admin entry point. This does not replace Firebase admin auth.
+    app.use(express.static(distDir, { index: false }));
+
+    // Non-obvious Admin entry point. Firebase authorization remains mandatory.
     app.get(/^\/vortex-ops-7d91c4e8b2f64a1f(?:\/.*)?$/, (_req, res) => {
       res.setHeader('Cache-Control', 'no-store');
       res.sendFile(path.join(distDir, 'admin.html'));
