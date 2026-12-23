@@ -48,15 +48,26 @@ try {
   // Fall back to default project ID if config unreadable
 }
 
-// Signing secret for temporary download URLs (ephemeral fallback if unset)
+// Production signing keys must be persistent across Cloud Run instances and restarts.
+// Random fallbacks are permitted only in local development.
+const configuredDownloadSecret = (process.env.DOWNLOAD_TOKEN_SECRET || '').trim();
+const configuredVipReceiptSecret = (process.env.VIP_RECEIPT_SECRET || '').trim();
+
+if (IS_PROD && configuredDownloadSecret.length < 32) {
+  throw new Error('Production startup blocked: set DOWNLOAD_TOKEN_SECRET to a persistent random secret of at least 32 characters.');
+}
+if (IS_PROD && configuredVipReceiptSecret.length < 32) {
+  throw new Error('Production startup blocked: set VIP_RECEIPT_SECRET to a separate persistent random secret of at least 32 characters.');
+}
+
 const DOWNLOAD_SECRET =
-  process.env.DOWNLOAD_TOKEN_SECRET && process.env.DOWNLOAD_TOKEN_SECRET.length >= 16
-    ? process.env.DOWNLOAD_TOKEN_SECRET
+  configuredDownloadSecret.length >= 32
+    ? configuredDownloadSecret
     : crypto.randomBytes(32).toString('hex');
 
 const VIP_RECEIPT_SECRET =
-  process.env.VIP_RECEIPT_SECRET && process.env.VIP_RECEIPT_SECRET.length >= 16
-    ? process.env.VIP_RECEIPT_SECRET
+  configuredVipReceiptSecret.length >= 32
+    ? configuredVipReceiptSecret
     : DOWNLOAD_SECRET;
 
 const MAX_LEDGER_ENTRIES = 2000;
@@ -420,19 +431,34 @@ interface AuthedRequest extends Request {
 }
 
 async function requireAuth(req: AuthedRequest, res: Response, next: NextFunction): Promise<void> {
-  const header = req.headers.authorization || '';
-  const match = header.match(/^Bearer\s+(.+)$/i);
-  if (!match) {
-    res.status(401).json({ error: 'Authentication required' });
-    return;
+  try {
+    const header = req.headers.authorization || '';
+    const match = header.match(/^Bearer\s+(.+)$/i);
+    if (!match) {
+      res.status(401).json({ error: 'Authentication required' });
+      return;
+    }
+    const user = await verifyFirebaseIdToken(match[1]);
+    if (!user) {
+      res.status(401).json({ error: 'Invalid or expired authentication token' });
+      return;
+    }
+    req.user = user;
+    next();
+  } catch {
+    res.status(503).json({ error: 'Authentication service temporarily unavailable.' });
   }
-  const user = await verifyFirebaseIdToken(match[1]);
-  if (!user) {
-    res.status(401).json({ error: 'Invalid or expired authentication token' });
-    return;
-  }
-  req.user = user;
-  next();
+}
+
+async function requireAdmin(req: AuthedRequest, res: Response, next: NextFunction): Promise<void> {
+  await requireAuth(req, res, () => {
+    const email = (req.user?.email || '').trim().toLowerCase();
+    if (!req.user?.emailVerified || !email || email !== getAuthorizedAdminEmail()) {
+      res.status(403).json({ error: 'Administrator access required.' });
+      return;
+    }
+    next();
+  });
 }
 
 // HMAC-signed download token helpers
@@ -969,10 +995,19 @@ app.use(
     contentSecurityPolicy: false,
     crossOriginEmbedderPolicy: false,
     crossOriginOpenerPolicy: false,
-    frameguard: false,
+    frameguard: { action: 'deny' },
   })
 );
-app.use(express.json({ limit: '1mb' }));
+interface RawBodyRequest extends Request {
+  rawBody?: Buffer;
+}
+
+app.use(express.json({
+  limit: '1mb',
+  verify: (req, _res, buffer) => {
+    (req as RawBodyRequest).rawBody = Buffer.from(buffer);
+  },
+}));
 
 // Rate limiting
 const apiLimiter = rateLimit({
@@ -1460,7 +1495,7 @@ const downloadTokenSchema = z.object({
 });
 
 // Generate signed, time-limited download token after live integrity & VIP access checks
-app.post('/api/apks/download-token', async (req: AuthedRequest, res: Response) => {
+app.post('/api/apks/download-token', requireAuth, async (req: AuthedRequest, res: Response) => {
   const parsed = downloadTokenSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Invalid download request parameters' });
@@ -1469,13 +1504,8 @@ app.post('/api/apks/download-token', async (req: AuthedRequest, res: Response) =
   const { storageId, fileName, expectedSha256, appId, membershipProof, unlockProof, accessPolicy } =
     parsed.data;
 
-  // Optional auth identification when Authorization header is provided
-  let authedUser: VerifiedAuthUser | null = null;
-  const authHeader = req.headers.authorization || '';
-  const authMatch = authHeader.match(/^Bearer\s+(.+)$/i);
-  if (authMatch) {
-    authedUser = await verifyFirebaseIdToken(authMatch[1]);
-  }
+  // Authentication is mandatory before issuing any download token.
+  const authedUser: VerifiedAuthUser | null = req.user || null;
 
   // Enforce server-side VIP / Early Access protection when requested policy requires it
   const nowMs = Date.now();
@@ -1777,6 +1807,12 @@ const vipCheckoutVerifySchema = z.object({
 });
 
 app.post('/api/vip/checkout/verify', requireAuth, (req: AuthedRequest, res: Response) => {
+  // The current verification handler is a development/sandbox simulator, not a
+  // live gateway verifier. Never issue membership proofs in production.
+  if (IS_PROD) {
+    res.status(503).json({ error: 'VIP payment verification is not production-enabled. Configure and verify a payment gateway before activating memberships.' });
+    return;
+  }
   const parsed = vipCheckoutVerifySchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Invalid payment verification payload.' });
@@ -1972,6 +2008,13 @@ const vipOrderCompleteSchema = z.object({
 });
 
 app.post('/api/vip/orders/complete', requireAuth, (req: AuthedRequest, res: Response) => {
+  // This handler currently creates signed order receipts without a captured
+  // provider payment. Keep it unavailable in production until server-side
+  // payment capture and authoritative order persistence are implemented.
+  if (IS_PROD) {
+    res.status(503).json({ error: 'VIP product checkout is not production-enabled. A verified payment capture is required.' });
+    return;
+  }
   const parsed = vipOrderCompleteSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Invalid VIP order completion request.' });
@@ -2181,6 +2224,12 @@ const sellerCheckoutVerifySchema = z.object({
 });
 
 app.post('/api/seller/subscription/verify', requireAuth, (req: AuthedRequest, res: Response) => {
+  // This endpoint currently simulates successful verification. Fail closed in
+  // production until a provider transaction is independently verified.
+  if (IS_PROD) {
+    res.status(503).json({ error: 'Seller payment verification is not production-enabled. Configure and verify a payment gateway before activating seller access.' });
+    return;
+  }
   const parsed = sellerCheckoutVerifySchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Invalid seller payment verification payload.' });
@@ -2439,7 +2488,7 @@ async function sendWhatsAppPaymentAlert(payload: WhatsAppAlertPayload): Promise<
   }
 }
 
-app.get('/api/payments/whatsapp/status', (_req, res) => {
+app.get('/api/payments/whatsapp/status', requireAdmin, (_req, res) => {
   const mode = getWhatsAppProviderMode();
   res.json({
     recipient: getWhatsAppNotifyPhone(),
@@ -2714,7 +2763,7 @@ app.get('/api/payments/gateways/status', (_req, res) => {
   });
 });
 
-app.get('/api/payments/webhooks/status', requireAuth, (_req: AuthedRequest, res: Response) => {
+app.get('/api/payments/webhooks/status', requireAdmin, (_req: AuthedRequest, res: Response) => {
   res.json({
     webhooks: {
       mobileMoney: {
@@ -2741,7 +2790,7 @@ app.get('/api/payments/webhooks/status', requireAuth, (_req: AuthedRequest, res:
   });
 });
 
-app.get('/api/storage/status', requireAuth, async (_req: AuthedRequest, res: Response) => {
+app.get('/api/storage/status', requireAdmin, async (_req: AuthedRequest, res: Response) => {
   try {
     const gcsBucketName = cleanEnvValue(process.env.GCS_BUCKET_NAME);
     const publicStorageBaseUrl = cleanEnvValue(process.env.PUBLIC_STORAGE_BASE_URL);
@@ -2827,6 +2876,11 @@ app.post(
 
     const azamAvailable = !forceSandbox && carrier.gateway === 'azampay' && isAzamPayConfigured();
     const flwAvailable = !forceSandbox && isFlutterwaveConfigured();
+
+    if (IS_PROD && (forceSandbox || (!azamAvailable && !flwAvailable))) {
+      res.status(503).json({ error: 'Live mobile-money payment gateway is not available. Sandbox payments are disabled in production.' });
+      return;
+    }
 
     if ((azamAvailable || flwAvailable) && parsed.data.amountUsd < 0.49) {
       res.status(400).json({ error: 'Minimum payable amount is $0.49 USD.' });
@@ -3114,6 +3168,10 @@ app.post(
     const { methodKind, provider, itemTitle, amountUsd, currency, accountHint, forceSandbox } = parsed.data;
     const reference = `VTX-${crypto.randomBytes(5).toString('hex').toUpperCase()}`;
 
+    if (IS_PROD && (amountUsd <= 0 || forceSandbox)) {
+      res.status(400).json({ error: 'Zero-value and sandbox payment requests are not accepted in production.' });
+      return;
+    }
     if (amountUsd <= 0 || forceSandbox) {
       res.json({
         mode: 'sandbox',
@@ -3271,6 +3329,12 @@ app.post(
       }
     }
 
+    // Never silently downgrade a production payment into a sandbox success.
+    if (IS_PROD) {
+      res.status(503).json({ error: 'No live payment provider is configured for this method. Sandbox fallback is disabled in production.' });
+      return;
+    }
+
     // Standard sandbox / manual reference confirmation for Card, PayPal, Bank, Crypto, or Wallet
     res.json({
       mode: 'sandbox',
@@ -3312,6 +3376,10 @@ const sandboxConfirmSchema = z.object({
 });
 
 app.post('/api/payments/mobile-money/sandbox-confirm', requireAuth, async (req: AuthedRequest, res: Response) => {
+  if (IS_PROD) {
+    res.status(403).json({ error: 'Sandbox payment confirmation is disabled in production.' });
+    return;
+  }
   const parsed = sandboxConfirmSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Enter a valid 4-digit confirmation PIN.' });
@@ -3453,36 +3521,45 @@ app.post('/api/payments/mobile-money/webhook', (req: Request, res: Response) => 
   res.json({ received: true, status: matched.status });
 });
 
-app.post('/api/payments/webhook/stripe', (req: Request, res: Response) => {
+app.post('/api/payments/webhook/stripe', (req: RawBodyRequest, res: Response) => {
   const secret = cleanEnvValue(process.env.STRIPE_WEBHOOK_SECRET);
   if (!secret) {
     res.status(503).json({ error: 'STRIPE_WEBHOOK_SECRET not configured on server.' });
     return;
   }
   const sigHeader = String(req.headers['stripe-signature'] || '');
-  const parts = Object.fromEntries(
-    sigHeader.split(',').map((kv) => {
-      const [k, v] = kv.split('=');
-      return [k?.trim(), v?.trim()];
-    })
-  );
-  if (!parts.t || !parts.v1) {
+  const parts = sigHeader.split(',').map((kv) => {
+    const [key, value] = kv.split('=');
+    return [key?.trim(), value?.trim()] as const;
+  });
+  const timestamp = parts.find(([key]) => key === 't')?.[1] || '';
+  const signatures = parts.filter(([key]) => key === 'v1').map(([, value]) => value || '');
+  const timestampSeconds = Number(timestamp);
+  if (!timestamp || !Number.isFinite(timestampSeconds) || signatures.length === 0 || !req.rawBody) {
     recordWebhookEvent({
       gateway: 'stripe',
-      eventType: 'signature_missing',
+      eventType: 'signature_missing_or_raw_body_unavailable',
       reference: 'unknown',
       status: 'rejected',
       verified: false,
     });
-    res.status(401).json({ error: 'Missing Stripe-Signature header.' });
+    res.status(401).json({ error: 'Missing or invalid Stripe signature payload.' });
     return;
   }
-  const rawPayload = JSON.stringify(req.body || {});
-  const signedPayload = `${parts.t}.${rawPayload}`;
-  const expectedSig = crypto.createHmac('sha256', secret).update(signedPayload).digest('hex');
+  if (Math.abs(Math.floor(Date.now() / 1000) - timestampSeconds) > 300) {
+    res.status(401).json({ error: 'Stripe webhook timestamp is outside the allowed tolerance.' });
+    return;
+  }
+  const expectedSig = crypto.createHmac('sha256', secret)
+    .update(`${timestamp}.`)
+    .update(req.rawBody)
+    .digest('hex');
   const expectedBuf = Buffer.from(expectedSig, 'utf-8');
-  const providedBuf = Buffer.from(parts.v1, 'utf-8');
-  if (expectedBuf.length !== providedBuf.length || !crypto.timingSafeEqual(expectedBuf, providedBuf)) {
+  const signatureValid = signatures.some((value) => {
+    const providedBuf = Buffer.from(value, 'utf-8');
+    return expectedBuf.length === providedBuf.length && crypto.timingSafeEqual(expectedBuf, providedBuf);
+  });
+  if (!signatureValid) {
     recordWebhookEvent({
       gateway: 'stripe',
       eventType: 'signature_invalid',
@@ -3557,40 +3634,10 @@ app.post('/api/payments/webhook/flutterwave', (req: Request, res: Response) => {
   res.json({ received: true, reference: txRef });
 });
 
-app.post('/api/payments/webhook/paypal', (req: Request, res: Response) => {
-  const expectedWebhookId = cleanEnvValue(process.env.PAYPAL_WEBHOOK_ID);
-  if (!expectedWebhookId) {
-    res.status(503).json({ error: 'PAYPAL_WEBHOOK_ID not configured on server.' });
-    return;
-  }
-  const transmissionId = String(req.headers['paypal-transmission-id'] || '').trim();
-  const transmissionSig = String(req.headers['paypal-transmission-sig'] || '').trim();
-  if (!transmissionId || !transmissionSig) {
-    recordWebhookEvent({
-      gateway: 'paypal',
-      eventType: 'headers_missing',
-      reference: 'unknown',
-      status: 'rejected',
-      verified: false,
-    });
-    res.status(401).json({ error: 'Missing PayPal transmission verification headers.' });
-    return;
-  }
-  const body = (req.body || {}) as {
-    event_type?: string;
-    resource?: { id?: string; purchase_units?: Array<{ reference_id?: string }> };
-  };
-  const ref = String(
-    body.resource?.purchase_units?.[0]?.reference_id || body.resource?.id || 'paypal'
-  );
-  recordWebhookEvent({
-    gateway: 'paypal',
-    eventType: String(body.event_type || 'PAYMENT.CAPTURE.COMPLETED'),
-    reference: ref,
-    status: 'verified',
-    verified: true,
-  });
-  res.json({ received: true, reference: ref });
+app.post('/api/payments/webhook/paypal', (_req: Request, res: Response) => {
+  // Header presence is not PayPal signature verification. Reject callbacks until
+  // the official PayPal webhook verification API is integrated.
+  res.status(503).json({ error: 'PayPal webhook verification is not configured. Callback was not accepted.' });
 });
 
 // ================== ADMIN PASSWORD RECOVERY OTP (RESTRICTED TO ADMIN EMAIL ONLY) ==================
@@ -3747,7 +3794,7 @@ app.post('/api/notifications/email', requireAuth, async (req: AuthedRequest, res
     return;
   }
   const callerEmail = (req.user?.email || '').trim().toLowerCase();
-  const isAdminCaller = callerEmail === getAuthorizedAdminEmail();
+  const isAdminCaller = Boolean(req.user?.emailVerified) && callerEmail === getAuthorizedAdminEmail();
   const targetEmail = parsed.data.recipientEmail.trim().toLowerCase();
 
   // Only verified admin can dispatch emails to third parties; regular users can only trigger self-receipts
@@ -3795,7 +3842,7 @@ app.get('/api/auth/admin-otp/status', (_req, res) => {
   const provider = getOtpEmailProviderMode();
   const adminEmail = getAuthorizedAdminEmail();
   res.json({
-    restrictedEmail: adminEmail,
+    // Never disclose the full privileged account address through a public endpoint.
     maskedEmail: maskEmailAddress(adminEmail),
     emailProviderConfigured: provider !== 'unconfigured',
     provider,
@@ -3818,7 +3865,7 @@ app.post('/api/auth/admin-otp/request', adminOtpRequestLimiter, async (req: Requ
 
   if (requestedEmail !== adminEmail) {
     res.status(403).json({
-      error: `OTP recovery is restricted strictly to the authorized administrator email (${adminEmail}) only.`,
+      error: 'OTP recovery is restricted to the configured administrator account.',
     });
     return;
   }
@@ -3885,7 +3932,7 @@ app.post('/api/auth/admin-otp/verify', adminOtpVerifyLimiter, (req: Request, res
 
   if (requestedEmail !== adminEmail) {
     res.status(403).json({
-      error: `OTP verification is restricted strictly to ${adminEmail} only.`,
+      error: 'OTP verification is restricted to the configured administrator account.',
     });
     return;
   }
@@ -4025,14 +4072,16 @@ async function startServer(): Promise<void> {
     });
   } else {
     const distDir = path.resolve(__dirname, 'dist');
-    app.use(express.static(distDir, { index: false }));
 
-    // Block the old predictable route and direct HTML access before static files.
+    // Block predictable Admin entry points before static middleware can serve
+    // the standalone admin.html file directly.
     app.get(/^\/admin(?:\/.*|\.html)?$/, (_req, res) => {
       res.status(404).send('Not found');
     });
 
-    // Non-obvious Admin entry point. This does not replace Firebase admin auth.
+    app.use(express.static(distDir, { index: false }));
+
+    // Non-obvious Admin entry point. Firebase authorization remains mandatory.
     app.get(/^\/vortex-ops-7d91c4e8b2f64a1f(?:\/.*)?$/, (_req, res) => {
       res.setHeader('Cache-Control', 'no-store');
       res.sendFile(path.join(distDir, 'admin.html'));
