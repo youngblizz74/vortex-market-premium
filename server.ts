@@ -48,15 +48,26 @@ try {
   // Fall back to default project ID if config unreadable
 }
 
-// Signing secret for temporary download URLs (ephemeral fallback if unset)
+// Production signing keys must be persistent across Cloud Run instances and restarts.
+// Random fallbacks are permitted only in local development.
+const configuredDownloadSecret = (process.env.DOWNLOAD_TOKEN_SECRET || '').trim();
+const configuredVipReceiptSecret = (process.env.VIP_RECEIPT_SECRET || '').trim();
+
+if (IS_PROD && configuredDownloadSecret.length < 32) {
+  throw new Error('Production startup blocked: set DOWNLOAD_TOKEN_SECRET to a persistent random secret of at least 32 characters.');
+}
+if (IS_PROD && configuredVipReceiptSecret.length < 32) {
+  throw new Error('Production startup blocked: set VIP_RECEIPT_SECRET to a separate persistent random secret of at least 32 characters.');
+}
+
 const DOWNLOAD_SECRET =
-  process.env.DOWNLOAD_TOKEN_SECRET && process.env.DOWNLOAD_TOKEN_SECRET.length >= 16
-    ? process.env.DOWNLOAD_TOKEN_SECRET
+  configuredDownloadSecret.length >= 32
+    ? configuredDownloadSecret
     : crypto.randomBytes(32).toString('hex');
 
 const VIP_RECEIPT_SECRET =
-  process.env.VIP_RECEIPT_SECRET && process.env.VIP_RECEIPT_SECRET.length >= 16
-    ? process.env.VIP_RECEIPT_SECRET
+  configuredVipReceiptSecret.length >= 32
+    ? configuredVipReceiptSecret
     : DOWNLOAD_SECRET;
 
 const MAX_LEDGER_ENTRIES = 2000;
