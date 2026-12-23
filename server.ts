@@ -3989,13 +3989,18 @@ async function startServer(): Promise<void> {
     const stripViteClient = (html: string) =>
       html.replace(/<script\s+type="module"\s+src="\/@vite\/client"><\/script>\s*/gi, '');
 
-    // Serve standalone Admin Console app for /admin and /admin/*
-    app.get(/^\/admin(\/.*)?$/, async (req, res, next) => {
+    // Keep the legacy Admin URLs closed and expose the console only at its
+    // non-obvious route. AdminApp still requires an authorized Firebase admin.
+    app.get(/^\/admin(?:\/.*|\.html)?$/, (_req, res) => {
+      res.status(404).send('Not found');
+    });
+
+    app.get(/^\/vortex-ops-7d91c4e8b2f64a1f(?:\/.*)?$/, async (req, res, next) => {
       try {
         const htmlPath = path.resolve(__dirname, 'admin.html');
         const template = fs.readFileSync(htmlPath, 'utf-8');
         const html = stripViteClient(await vite.transformIndexHtml(req.originalUrl, template));
-        res.status(200).set({ 'Content-Type': 'text/html' }).end(html);
+        res.status(200).set({ 'Content-Type': 'text/html', 'Cache-Control': 'no-store' }).end(html);
       } catch (err) {
         next(err);
       }
@@ -4022,8 +4027,14 @@ async function startServer(): Promise<void> {
     const distDir = path.resolve(__dirname, 'dist');
     app.use(express.static(distDir, { index: false }));
 
-    // Standalone Admin Console independent app
-    app.get(/^\/admin(\/.*)?$/, (_req, res) => {
+    // Block the old predictable route and direct HTML access before static files.
+    app.get(/^\/admin(?:\/.*|\.html)?$/, (_req, res) => {
+      res.status(404).send('Not found');
+    });
+
+    // Non-obvious Admin entry point. This does not replace Firebase admin auth.
+    app.get(/^\/vortex-ops-7d91c4e8b2f64a1f(?:\/.*)?$/, (_req, res) => {
+      res.setHeader('Cache-Control', 'no-store');
       res.sendFile(path.join(distDir, 'admin.html'));
     });
 
