@@ -987,7 +987,16 @@ app.use(
     frameguard: false,
   })
 );
-app.use(express.json({ limit: '1mb' }));
+interface RawBodyRequest extends Request {
+  rawBody?: Buffer;
+}
+
+app.use(express.json({
+  limit: '1mb',
+  verify: (req, _res, buffer) => {
+    (req as RawBodyRequest).rawBody = Buffer.from(buffer);
+  },
+}));
 
 // Rate limiting
 const apiLimiter = rateLimit({
@@ -2855,6 +2864,11 @@ app.post(
     const azamAvailable = !forceSandbox && carrier.gateway === 'azampay' && isAzamPayConfigured();
     const flwAvailable = !forceSandbox && isFlutterwaveConfigured();
 
+    if (IS_PROD && (forceSandbox || (!azamAvailable && !flwAvailable))) {
+      res.status(503).json({ error: 'Live mobile-money payment gateway is not available. Sandbox payments are disabled in production.' });
+      return;
+    }
+
     if ((azamAvailable || flwAvailable) && parsed.data.amountUsd < 0.49) {
       res.status(400).json({ error: 'Minimum payable amount is $0.49 USD.' });
       return;
@@ -3141,6 +3155,10 @@ app.post(
     const { methodKind, provider, itemTitle, amountUsd, currency, accountHint, forceSandbox } = parsed.data;
     const reference = `VTX-${crypto.randomBytes(5).toString('hex').toUpperCase()}`;
 
+    if (IS_PROD && (amountUsd <= 0 || forceSandbox)) {
+      res.status(400).json({ error: 'Zero-value and sandbox payment requests are not accepted in production.' });
+      return;
+    }
     if (amountUsd <= 0 || forceSandbox) {
       res.json({
         mode: 'sandbox',
@@ -3339,6 +3357,10 @@ const sandboxConfirmSchema = z.object({
 });
 
 app.post('/api/payments/mobile-money/sandbox-confirm', requireAuth, async (req: AuthedRequest, res: Response) => {
+  if (IS_PROD) {
+    res.status(403).json({ error: 'Sandbox payment confirmation is disabled in production.' });
+    return;
+  }
   const parsed = sandboxConfirmSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Enter a valid 4-digit confirmation PIN.' });
@@ -3480,36 +3502,45 @@ app.post('/api/payments/mobile-money/webhook', (req: Request, res: Response) => 
   res.json({ received: true, status: matched.status });
 });
 
-app.post('/api/payments/webhook/stripe', (req: Request, res: Response) => {
+app.post('/api/payments/webhook/stripe', (req: RawBodyRequest, res: Response) => {
   const secret = cleanEnvValue(process.env.STRIPE_WEBHOOK_SECRET);
   if (!secret) {
     res.status(503).json({ error: 'STRIPE_WEBHOOK_SECRET not configured on server.' });
     return;
   }
   const sigHeader = String(req.headers['stripe-signature'] || '');
-  const parts = Object.fromEntries(
-    sigHeader.split(',').map((kv) => {
-      const [k, v] = kv.split('=');
-      return [k?.trim(), v?.trim()];
-    })
-  );
-  if (!parts.t || !parts.v1) {
+  const parts = sigHeader.split(',').map((kv) => {
+    const [key, value] = kv.split('=');
+    return [key?.trim(), value?.trim()] as const;
+  });
+  const timestamp = parts.find(([key]) => key === 't')?.[1] || '';
+  const signatures = parts.filter(([key]) => key === 'v1').map(([, value]) => value || '');
+  const timestampSeconds = Number(timestamp);
+  if (!timestamp || !Number.isFinite(timestampSeconds) || signatures.length === 0 || !req.rawBody) {
     recordWebhookEvent({
       gateway: 'stripe',
-      eventType: 'signature_missing',
+      eventType: 'signature_missing_or_raw_body_unavailable',
       reference: 'unknown',
       status: 'rejected',
       verified: false,
     });
-    res.status(401).json({ error: 'Missing Stripe-Signature header.' });
+    res.status(401).json({ error: 'Missing or invalid Stripe signature payload.' });
     return;
   }
-  const rawPayload = JSON.stringify(req.body || {});
-  const signedPayload = `${parts.t}.${rawPayload}`;
-  const expectedSig = crypto.createHmac('sha256', secret).update(signedPayload).digest('hex');
+  if (Math.abs(Math.floor(Date.now() / 1000) - timestampSeconds) > 300) {
+    res.status(401).json({ error: 'Stripe webhook timestamp is outside the allowed tolerance.' });
+    return;
+  }
+  const expectedSig = crypto.createHmac('sha256', secret)
+    .update(`${timestamp}.`)
+    .update(req.rawBody)
+    .digest('hex');
   const expectedBuf = Buffer.from(expectedSig, 'utf-8');
-  const providedBuf = Buffer.from(parts.v1, 'utf-8');
-  if (expectedBuf.length !== providedBuf.length || !crypto.timingSafeEqual(expectedBuf, providedBuf)) {
+  const signatureValid = signatures.some((value) => {
+    const providedBuf = Buffer.from(value, 'utf-8');
+    return expectedBuf.length === providedBuf.length && crypto.timingSafeEqual(expectedBuf, providedBuf);
+  });
+  if (!signatureValid) {
     recordWebhookEvent({
       gateway: 'stripe',
       eventType: 'signature_invalid',
