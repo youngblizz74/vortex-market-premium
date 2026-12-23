@@ -34,8 +34,9 @@ service cloud.firestore {
     }
 
     function isAdmin() {
+      // The bootstrap administrator must have a verified email. Additional
+      // admins are granted only through the server-controlled admins collection.
       return isSignedIn() && (
-        request.auth.token.email == 'youngblizz74@gmail.com' ||
         (isVerified() && request.auth.token.email == 'youngblizz74@gmail.com') ||
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
@@ -787,7 +788,8 @@ service cloud.firestore {
               && incoming().diff(existing()).affectedKeys().hasOnly(['tokenBalance', 'totalEarned', 'totalSpent', 'referredByCode', 'claimedAchievements', 'updatedAt'])
             ) ||
             (
-              incoming().diff(existing()).affectedKeys().hasOnly(['referralCount', 'tokenBalance', 'totalEarned', 'updatedAt'])
+              isOwner(uid)
+              && incoming().diff(existing()).affectedKeys().hasOnly(['referralCount', 'tokenBalance', 'totalEarned', 'updatedAt'])
               && incoming().referralCount == existing().referralCount + 1
               && incoming().tokenBalance == existing().tokenBalance + 30
               && incoming().totalEarned == existing().totalEarned + 30
@@ -1315,16 +1317,10 @@ service cloud.firestore {
         && incoming().sellerUid == request.auth.uid
         && isValidSellerPayout(incoming(), payoutId)
         && incoming().createdAt == request.time
-        && (
-          (incoming().status == 'pending' && (!( 'autoApproved' in incoming()) || incoming().autoApproved == false)) ||
-          (
-            incoming().status == 'completed'
-            && incoming().autoApproved == true
-            && exists(/databases/$(database)/documents/users/$(request.auth.uid))
-            && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.autoPayoutEnabled == true
-            && incoming().processedAt == request.time
-          )
-        );
+        // Users may only submit pending requests. Completion requires an
+        // administrator-controlled payout workflow after an actual transfer.
+        && incoming().status == 'pending'
+        && (!( 'autoApproved' in incoming()) || incoming().autoApproved == false);
       allow update: if isAdmin() && isValidId(payoutId)
         && isValidSellerPayout(incoming(), payoutId)
         && incoming().id == existing().id
