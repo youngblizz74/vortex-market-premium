@@ -1,7 +1,6 @@
 export const AUTHORIZED_ADMIN_OTP_EMAIL = 'youngblizz74@gmail.com';
 
 export interface AdminOtpStatusResponse {
-  restrictedEmail: string;
   maskedEmail: string;
   emailProviderConfigured: boolean;
   provider: 'resend' | 'sendgrid' | 'unconfigured';
