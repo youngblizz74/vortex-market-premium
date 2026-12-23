@@ -420,19 +420,34 @@ interface AuthedRequest extends Request {
 }
 
 async function requireAuth(req: AuthedRequest, res: Response, next: NextFunction): Promise<void> {
-  const header = req.headers.authorization || '';
-  const match = header.match(/^Bearer\s+(.+)$/i);
-  if (!match) {
-    res.status(401).json({ error: 'Authentication required' });
-    return;
+  try {
+    const header = req.headers.authorization || '';
+    const match = header.match(/^Bearer\s+(.+)$/i);
+    if (!match) {
+      res.status(401).json({ error: 'Authentication required' });
+      return;
+    }
+    const user = await verifyFirebaseIdToken(match[1]);
+    if (!user) {
+      res.status(401).json({ error: 'Invalid or expired authentication token' });
+      return;
+    }
+    req.user = user;
+    next();
+  } catch {
+    res.status(503).json({ error: 'Authentication service temporarily unavailable.' });
   }
-  const user = await verifyFirebaseIdToken(match[1]);
-  if (!user) {
-    res.status(401).json({ error: 'Invalid or expired authentication token' });
-    return;
-  }
-  req.user = user;
-  next();
+}
+
+async function requireAdmin(req: AuthedRequest, res: Response, next: NextFunction): Promise<void> {
+  await requireAuth(req, res, () => {
+    const email = (req.user?.email || '').trim().toLowerCase();
+    if (!req.user?.emailVerified || !email || email !== getAuthorizedAdminEmail()) {
+      res.status(403).json({ error: 'Administrator access required.' });
+      return;
+    }
+    next();
+  });
 }
 
 // HMAC-signed download token helpers
@@ -1777,6 +1792,12 @@ const vipCheckoutVerifySchema = z.object({
 });
 
 app.post('/api/vip/checkout/verify', requireAuth, (req: AuthedRequest, res: Response) => {
+  // The current verification handler is a development/sandbox simulator, not a
+  // live gateway verifier. Never issue membership proofs in production.
+  if (IS_PROD) {
+    res.status(503).json({ error: 'VIP payment verification is not production-enabled. Configure and verify a payment gateway before activating memberships.' });
+    return;
+  }
   const parsed = vipCheckoutVerifySchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Invalid payment verification payload.' });
@@ -2181,6 +2202,12 @@ const sellerCheckoutVerifySchema = z.object({
 });
 
 app.post('/api/seller/subscription/verify', requireAuth, (req: AuthedRequest, res: Response) => {
+  // This endpoint currently simulates successful verification. Fail closed in
+  // production until a provider transaction is independently verified.
+  if (IS_PROD) {
+    res.status(503).json({ error: 'Seller payment verification is not production-enabled. Configure and verify a payment gateway before activating seller access.' });
+    return;
+  }
   const parsed = sellerCheckoutVerifySchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Invalid seller payment verification payload.' });
@@ -2714,7 +2741,7 @@ app.get('/api/payments/gateways/status', (_req, res) => {
   });
 });
 
-app.get('/api/payments/webhooks/status', requireAuth, (_req: AuthedRequest, res: Response) => {
+app.get('/api/payments/webhooks/status', requireAdmin, (_req: AuthedRequest, res: Response) => {
   res.json({
     webhooks: {
       mobileMoney: {
@@ -2741,7 +2768,7 @@ app.get('/api/payments/webhooks/status', requireAuth, (_req: AuthedRequest, res:
   });
 });
 
-app.get('/api/storage/status', requireAuth, async (_req: AuthedRequest, res: Response) => {
+app.get('/api/storage/status', requireAdmin, async (_req: AuthedRequest, res: Response) => {
   try {
     const gcsBucketName = cleanEnvValue(process.env.GCS_BUCKET_NAME);
     const publicStorageBaseUrl = cleanEnvValue(process.env.PUBLIC_STORAGE_BASE_URL);
@@ -3557,40 +3584,10 @@ app.post('/api/payments/webhook/flutterwave', (req: Request, res: Response) => {
   res.json({ received: true, reference: txRef });
 });
 
-app.post('/api/payments/webhook/paypal', (req: Request, res: Response) => {
-  const expectedWebhookId = cleanEnvValue(process.env.PAYPAL_WEBHOOK_ID);
-  if (!expectedWebhookId) {
-    res.status(503).json({ error: 'PAYPAL_WEBHOOK_ID not configured on server.' });
-    return;
-  }
-  const transmissionId = String(req.headers['paypal-transmission-id'] || '').trim();
-  const transmissionSig = String(req.headers['paypal-transmission-sig'] || '').trim();
-  if (!transmissionId || !transmissionSig) {
-    recordWebhookEvent({
-      gateway: 'paypal',
-      eventType: 'headers_missing',
-      reference: 'unknown',
-      status: 'rejected',
-      verified: false,
-    });
-    res.status(401).json({ error: 'Missing PayPal transmission verification headers.' });
-    return;
-  }
-  const body = (req.body || {}) as {
-    event_type?: string;
-    resource?: { id?: string; purchase_units?: Array<{ reference_id?: string }> };
-  };
-  const ref = String(
-    body.resource?.purchase_units?.[0]?.reference_id || body.resource?.id || 'paypal'
-  );
-  recordWebhookEvent({
-    gateway: 'paypal',
-    eventType: String(body.event_type || 'PAYMENT.CAPTURE.COMPLETED'),
-    reference: ref,
-    status: 'verified',
-    verified: true,
-  });
-  res.json({ received: true, reference: ref });
+app.post('/api/payments/webhook/paypal', (_req: Request, res: Response) => {
+  // Header presence is not PayPal signature verification. Reject callbacks until
+  // the official PayPal webhook verification API is integrated.
+  res.status(503).json({ error: 'PayPal webhook verification is not configured. Callback was not accepted.' });
 });
 
 // ================== ADMIN PASSWORD RECOVERY OTP (RESTRICTED TO ADMIN EMAIL ONLY) ==================
@@ -3747,7 +3744,7 @@ app.post('/api/notifications/email', requireAuth, async (req: AuthedRequest, res
     return;
   }
   const callerEmail = (req.user?.email || '').trim().toLowerCase();
-  const isAdminCaller = callerEmail === getAuthorizedAdminEmail();
+  const isAdminCaller = Boolean(req.user?.emailVerified) && callerEmail === getAuthorizedAdminEmail();
   const targetEmail = parsed.data.recipientEmail.trim().toLowerCase();
 
   // Only verified admin can dispatch emails to third parties; regular users can only trigger self-receipts
@@ -3795,7 +3792,7 @@ app.get('/api/auth/admin-otp/status', (_req, res) => {
   const provider = getOtpEmailProviderMode();
   const adminEmail = getAuthorizedAdminEmail();
   res.json({
-    restrictedEmail: adminEmail,
+    // Never disclose the full privileged account address through a public endpoint.
     maskedEmail: maskEmailAddress(adminEmail),
     emailProviderConfigured: provider !== 'unconfigured',
     provider,
@@ -3818,7 +3815,7 @@ app.post('/api/auth/admin-otp/request', adminOtpRequestLimiter, async (req: Requ
 
   if (requestedEmail !== adminEmail) {
     res.status(403).json({
-      error: `OTP recovery is restricted strictly to the authorized administrator email (${adminEmail}) only.`,
+      error: 'OTP recovery is restricted to the configured administrator account.',
     });
     return;
   }
@@ -3885,7 +3882,7 @@ app.post('/api/auth/admin-otp/verify', adminOtpVerifyLimiter, (req: Request, res
 
   if (requestedEmail !== adminEmail) {
     res.status(403).json({
-      error: `OTP verification is restricted strictly to ${adminEmail} only.`,
+      error: 'OTP verification is restricted to the configured administrator account.',
     });
     return;
   }
