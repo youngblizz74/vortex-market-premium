@@ -1495,7 +1495,7 @@ const downloadTokenSchema = z.object({
 });
 
 // Generate signed, time-limited download token after live integrity & VIP access checks
-app.post('/api/apks/download-token', async (req: AuthedRequest, res: Response) => {
+app.post('/api/apks/download-token', requireAuth, async (req: AuthedRequest, res: Response) => {
   const parsed = downloadTokenSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Invalid download request parameters' });
@@ -1504,13 +1504,8 @@ app.post('/api/apks/download-token', async (req: AuthedRequest, res: Response) =
   const { storageId, fileName, expectedSha256, appId, membershipProof, unlockProof, accessPolicy } =
     parsed.data;
 
-  // Optional auth identification when Authorization header is provided
-  let authedUser: VerifiedAuthUser | null = null;
-  const authHeader = req.headers.authorization || '';
-  const authMatch = authHeader.match(/^Bearer\s+(.+)$/i);
-  if (authMatch) {
-    authedUser = await verifyFirebaseIdToken(authMatch[1]);
-  }
+  // Authentication is mandatory before issuing any download token.
+  const authedUser: VerifiedAuthUser | null = req.user || null;
 
   // Enforce server-side VIP / Early Access protection when requested policy requires it
   const nowMs = Date.now();
@@ -2493,7 +2488,7 @@ async function sendWhatsAppPaymentAlert(payload: WhatsAppAlertPayload): Promise<
   }
 }
 
-app.get('/api/payments/whatsapp/status', (_req, res) => {
+app.get('/api/payments/whatsapp/status', requireAdmin, (_req, res) => {
   const mode = getWhatsAppProviderMode();
   res.json({
     recipient: getWhatsAppNotifyPhone(),
