@@ -1,0 +1,28 @@
+{
+  "id": "/",
+  "name": "Vortex Premium Market",
+  "short_name": "Vortex Market",
+  "description": "Discover and manage apps in Vortex Premium Market.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
+  "orientation": "portrait-primary",
+  "background_color": "#0D0F13",
+  "theme_color": "#0D0F13",
+  "categories": ["shopping", "utilities"],
+  "icons": [
+    {
+      "src": "/vortex-icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    },
+    {
+      "src": "/vortex-icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "maskable"
+    }
+  ]
+}
