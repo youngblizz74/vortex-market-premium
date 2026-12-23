@@ -7,7 +7,6 @@ export interface ResolvedPricing {
   label: string;
 }
 
-// Showcase pricing defaults for existing seeded apps without explicit pricingType stored in Firestore
 const SHOWCASE_PRICING: Record<string, { type: AppPricingType; priceUsd?: number; tokenPrice?: number }> = {
   'nocturne-studio': { type: 'token', tokenPrice: 45 },
   'monolith-camera': { type: 'token', tokenPrice: 60 },
@@ -92,7 +91,7 @@ export function clearPendingReferral(): void {
   }
 }
 
-export const ACHIEVEMENTS: AchievementDefinition[] = [
+export const DEFAULT_ACHIEVEMENTS: AchievementDefinition[] = [
   {
     id: 'welcome-bonus',
     title: 'Welcome Member',
@@ -100,6 +99,7 @@ export const ACHIEVEMENTS: AchievementDefinition[] = [
     rewardTokens: 25,
     target: 1,
     metric: 'signin',
+    tier: 'standard',
   },
   {
     id: 'first-install',
@@ -108,6 +108,7 @@ export const ACHIEVEMENTS: AchievementDefinition[] = [
     rewardTokens: 20,
     target: 1,
     metric: 'downloads',
+    tier: 'standard',
   },
   {
     id: 'collector-5',
@@ -116,6 +117,7 @@ export const ACHIEVEMENTS: AchievementDefinition[] = [
     rewardTokens: 60,
     target: 5,
     metric: 'downloads',
+    tier: 'standard',
   },
   {
     id: 'curator-3',
@@ -124,6 +126,7 @@ export const ACHIEVEMENTS: AchievementDefinition[] = [
     rewardTokens: 20,
     target: 3,
     metric: 'saved',
+    tier: 'standard',
   },
   {
     id: 'invite-1',
@@ -132,6 +135,7 @@ export const ACHIEVEMENTS: AchievementDefinition[] = [
     rewardTokens: 50,
     target: 1,
     metric: 'referrals',
+    tier: 'standard',
   },
   {
     id: 'reviewer-2',
@@ -140,6 +144,7 @@ export const ACHIEVEMENTS: AchievementDefinition[] = [
     rewardTokens: 35,
     target: 2,
     metric: 'reviews',
+    tier: 'standard',
   },
   {
     id: 'ambassador-3',
@@ -148,8 +153,54 @@ export const ACHIEVEMENTS: AchievementDefinition[] = [
     rewardTokens: 120,
     target: 3,
     metric: 'referrals',
+    tier: 'standard',
+  },
+  {
+    id: 'vip-elite-collector',
+    title: 'VIP Elite Collector',
+    description: 'VIP Exclusive: Download 10 APKs to unlock elite bonus.',
+    rewardTokens: 150,
+    target: 10,
+    metric: 'downloads',
+    tier: 'vip',
+  },
+  {
+    id: 'vip-super-ambassador',
+    title: 'VIP Super Ambassador',
+    description: 'VIP Exclusive: Refer 10 friends to earn massive rewards.',
+    rewardTokens: 300,
+    target: 10,
+    metric: 'referrals',
+    tier: 'vip',
   },
 ];
+
+const ACHIEVEMENTS_STORAGE_KEY = 'vortex_custom_achievements_v1';
+
+export function getStoredAchievements(): AchievementDefinition[] {
+  try {
+    const raw = window.localStorage.getItem(ACHIEVEMENTS_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        return parsed;
+      }
+    }
+  } catch {
+    // fallback
+  }
+  return DEFAULT_ACHIEVEMENTS;
+}
+
+export function saveStoredAchievements(items: AchievementDefinition[]): void {
+  try {
+    window.localStorage.setItem(ACHIEVEMENTS_STORAGE_KEY, JSON.stringify(items));
+  } catch {
+    // ignore
+  }
+}
+
+export let ACHIEVEMENTS: AchievementDefinition[] = getStoredAchievements();
 
 export interface AchievementProgressItem {
   def: AchievementDefinition;
@@ -167,9 +218,11 @@ export function evaluateAchievements(params: {
   referralCount: number;
   reviewCount: number;
   claimedIds: string[];
+  isVipUser?: boolean;
 }): AchievementProgressItem[] {
+  const currentList = getStoredAchievements();
   const claimedSet = new Set(params.claimedIds);
-  return ACHIEVEMENTS.map((def) => {
+  return currentList.map((def) => {
     let raw = 0;
     if (def.metric === 'signin') raw = params.signedIn ? 1 : 0;
     else if (def.metric === 'downloads') raw = params.downloadCount;

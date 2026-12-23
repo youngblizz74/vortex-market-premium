@@ -100,6 +100,9 @@ import { UploadTowerModal } from '../components/admin/UploadTowerModal';
 import { ApkEditorModal } from '../components/admin/ApkEditorModal';
 import { ApkHealthAnalysisModal } from '../components/admin/ApkHealthAnalysisModal';
 import { adminDeleteHomeAd, adminSaveHomeAd, fetchActiveHomeAds } from '../lib/homeAdsService';
+import { AdminAppManagementTab } from '../components/admin/AdminAppManagementTab';
+import { AdminAchievementsTab } from '../components/admin/AdminAchievementsTab';
+import { AdminDiagnosticsTab } from '../components/admin/AdminDiagnosticsTab';
 
 export default function AdminApp() {
   const [authReady, setAuthReady] = useState(false);
@@ -1024,6 +1027,37 @@ export default function AdminApp() {
                   onRefresh={() => loadAdminData()}
                   onBack={() => setCurrentTab('home')}
                 />
+              )}
+              {currentTab === 'app-management' && (
+                <AdminAppManagementTab
+                  allApps={allApps}
+                  users={users}
+                  currencyCode={platformSettings.currencyCode}
+                  onRefresh={() => loadAdminData()}
+                  onUpdateApp={async (appId, title, iconUrl) => {
+                    const target = allApps.find((a) => a.id === appId);
+                    if (target && userProfile) {
+                      await adminUpdateAppListing(userProfile, appId, {
+                        ...target,
+                        title,
+                        iconUrl,
+                        updatedAt: serverTimestamp() as any,
+                      });
+                      await loadAdminData();
+                    }
+                  }}
+                  onDeleteApp={async (appId) => {
+                    const target = allApps.find((a) => a.id === appId);
+                    if (target && userProfile) {
+                      await adminDeleteApp(userProfile, target);
+                      await loadAdminData();
+                    }
+                  }}
+                />
+              )}
+              {currentTab === 'achievements' && <AdminAchievementsTab />}
+              {currentTab === 'diagnostics' && (
+                <AdminDiagnosticsTab adminUser={userProfile} onRefresh={() => loadAdminData()} />
               )}
               {currentTab === 'settings' && (
                 <AdminPlatformSettingsPage

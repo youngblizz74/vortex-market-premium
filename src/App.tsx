@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { InAppChatModal } from './components/chat/InAppChatModal';
+import { InstallAppBanner } from './components/InstallAppBanner';
 import { auth, testFirestoreConnection } from './lib/firebase';
 import { fetchCatalogIntegrity } from './lib/api';
 import {
@@ -1637,6 +1638,9 @@ export default function App() {
             initialRecipientName={chatParams?.recipientName}
           />
         )}
+
+        {/* Browser PWA Install / Update Notification Banner */}
+        <InstallAppBanner />
       </div>
     </ErrorBoundary>
   );

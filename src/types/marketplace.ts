@@ -535,6 +535,7 @@ export interface AchievementDefinition {
   rewardTokens: number;
   target: number;
   metric: 'signin' | 'downloads' | 'saved' | 'reviews' | 'referrals';
+  tier?: 'standard' | 'vip';
 }
 
 export type SellerSubscriptionStatus = 'active' | 'expired' | 'cancelled' | 'suspended';

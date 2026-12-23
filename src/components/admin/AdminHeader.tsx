@@ -13,12 +13,26 @@ import {
   Settings,
   Globe,
   ShieldAlert,
+  HardDrive,
+  Award,
 } from 'lucide-react';
 import type { UserPrivate } from '../../types/marketplace';
 import { isSafeUrl } from '../../lib/format';
 import { CURRENCY_MAP, type CurrencyCode } from '../../lib/platformSettings';
 
-export type AdminTab = 'home' | 'users' | 'upload' | 'ads' | 'vip' | 'safety' | 'utility' | 'payouts' | 'settings';
+export type AdminTab =
+  | 'home'
+  | 'users'
+  | 'upload'
+  | 'app-management'
+  | 'achievements'
+  | 'diagnostics'
+  | 'ads'
+  | 'vip'
+  | 'safety'
+  | 'utility'
+  | 'payouts'
+  | 'settings';
 
 interface AdminHeaderProps {
   user: UserPrivate | null;
@@ -31,14 +45,21 @@ interface AdminHeaderProps {
   safetyCount?: number;
 }
 
-const NAV_ITEMS: { id: AdminTab; label: string; shortLabel: string; Icon: React.ComponentType<{ className?: string }> }[] = [
+const NAV_ITEMS: {
+  id: AdminTab;
+  label: string;
+  shortLabel: string;
+  Icon: React.ComponentType<{ className?: string }>;
+}[] = [
   { id: 'home', label: 'Home', shortLabel: 'Home', Icon: Home },
   { id: 'users', label: 'Users', shortLabel: 'Users', Icon: Users },
   { id: 'upload', label: 'Uploads', shortLabel: 'APKs', Icon: UploadCloud },
+  { id: 'app-management', label: 'Apps', shortLabel: 'Manage', Icon: HardDrive },
+  { id: 'achievements', label: 'Awards', shortLabel: 'Awards', Icon: Award },
+  { id: 'diagnostics', label: 'Diagnostics', shortLabel: 'Health', Icon: Activity },
   { id: 'ads', label: 'Ads & Alerts', shortLabel: 'Ads', Icon: Megaphone },
   { id: 'vip', label: 'VIP', shortLabel: 'VIP', Icon: Crown },
-  { id: 'safety', label: 'Safety & Refunds', shortLabel: 'Safety', Icon: ShieldAlert },
-  { id: 'utility', label: 'System', shortLabel: 'System', Icon: Activity },
+  { id: 'safety', label: 'Safety', shortLabel: 'Safety', Icon: ShieldAlert },
 ];
 
 export function AdminHeader({
@@ -82,7 +103,7 @@ export function AdminHeader({
           </div>
         </div>
 
-        {/* Center: Navigation Tabs for Desktop (bounded & scrollable so buttons never overflow) */}
+        {/* Center: Navigation Tabs for Desktop */}
         <nav className="hidden lg:flex items-center gap-1 bg-[#161922] p-1 rounded-xl border border-white/[0.08] min-w-0 overflow-x-auto no-scrollbar">
           {NAV_ITEMS.map(({ id, label, Icon }) => {
             const active = currentTab === id;
