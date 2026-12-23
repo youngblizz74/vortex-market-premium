@@ -942,10 +942,17 @@ export default function App() {
                   setSearchActive(false);
                   setShowSidePanel(true);
                 }}
-                className="p-2 text-[#F3F4F6] hover:text-[#10B981] rounded-xl hover:bg-white/5 transition-all active:scale-95 shrink-0"
-                aria-label="Open menu panel"
+                className="relative p-2 text-[#F3F4F6] hover:text-[#10B981] rounded-xl hover:bg-white/5 transition-all active:scale-95 shrink-0"
+                aria-label={unreadCount > 0 ? `Open menu panel, ${unreadCount} unread notifications` : 'Open menu panel'}
+                aria-haspopup="dialog"
               >
                 <Menu className="w-5 h-5" />
+                {unreadCount > 0 && (
+                  <span
+                    aria-label={`${unreadCount} unread notifications`}
+                    className="absolute top-1 right-1 w-2.5 h-2.5 rounded-full bg-[#EF4444] ring-2 ring-[#0D0F13] shadow-[0_0_8px_rgba(239,68,68,0.55)]"
+                  />
+                )}
               </button>
 
               {searchActive ? (
@@ -1639,8 +1646,8 @@ export default function App() {
           />
         )}
 
-        {/* Browser PWA Install / Update Notification Banner */}
-        <InstallAppBanner />
+        {/* Shared-origin PWA install is available to authenticated Admin and User sessions. */}
+        <InstallAppBanner appMode={isAdmin ? 'admin' : 'user'} />
       </div>
     </ErrorBoundary>
   );
