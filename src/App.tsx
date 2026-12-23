@@ -540,9 +540,13 @@ export default function App() {
     [selectedApp, developers]
   );
 
+  // Count only unread notifications addressed to the currently signed-in user.
+  // Broadcast announcements are intentionally excluded from the personal unread dot.
   const unreadCount = useMemo(
-    () => notifications.filter((n) => !n.read && n.recipientUid !== 'broadcast').length,
-    [notifications]
+    () => userProfile?.uid
+      ? notifications.filter((n) => n.recipientUid === userProfile.uid && n.read !== true).length
+      : 0,
+    [notifications, userProfile?.uid]
   );
 
   useEffect(() => {
