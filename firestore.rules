@@ -977,7 +977,6 @@ service cloud.firestore {
         && incoming().createdAt == request.time
         && (
           isAdmin() ||
-          incoming().type in ['release', 'update', 'refund_request'] ||
           (incoming().recipientUid == request.auth.uid && incoming().type in [
             'account', 'vip_welcome', 'vip_renewal', 'vip_expiry_warning', 'vip_expired',
             'vip_upgrade', 'vip_offer', 'vip_early_access', 'vip_payment', 'payout_update'
@@ -1013,7 +1012,8 @@ service cloud.firestore {
     // Immutable audit logs
     match /auditLogs/{logId} {
       allow get, list: if isAdmin();
-      allow create: if isSignedIn() && isValidId(logId)
+      // Audit history is security-sensitive and must not be user-forgeable.
+      allow create: if isAdmin() && isValidId(logId)
         && isValidAuditLog(incoming(), logId)
         && incoming().actorUid == request.auth.uid
         && incoming().createdAt == request.time;
@@ -1295,8 +1295,8 @@ service cloud.firestore {
         isAdmin() ||
         (resource != null && (resource.data.buyerUid == request.auth.uid || resource.data.developerOwnerUid == request.auth.uid))
       );
-      allow create: if isSignedIn() && isValidId(orderId)
-        && incoming().buyerUid == request.auth.uid;
+      // Orders are created only by trusted payment/order processing.
+      allow create: if isAdmin() && isValidId(orderId);
       allow update: if isAdmin();
       allow delete: if isAdmin();
     }
