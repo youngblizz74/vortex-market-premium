@@ -1,0 +1,1643 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { onAuthStateChanged } from 'firebase/auth';
+import {
+  Bell,
+  Bookmark,
+  Compass,
+  Crown,
+  Gamepad2,
+  Home,
+  Menu,
+  MessageSquare,
+  Search,
+  User as UserIcon,
+  X,
+} from 'lucide-react';
+import { InAppChatModal } from './components/chat/InAppChatModal';
+import { auth, testFirestoreConnection } from './lib/firebase';
+import { fetchCatalogIntegrity } from './lib/api';
+import {
+  buildInitialApps,
+  INITIAL_CATEGORIES,
+  INITIAL_DEVELOPERS,
+} from './data/seedCatalog';
+import {
+  ensureUserDocuments,
+  fetchApprovedApps,
+  fetchCategories,
+  fetchDevelopers,
+  fetchNotificationsForUser,
+  fetchUserLibrary,
+  fetchUserRefundRequests,
+  markAllNotificationsRead,
+  markNotificationRead,
+  recordRecentView,
+  toggleFollowDeveloper,
+  toggleSavedApp,
+  touchUserPresence,
+} from './lib/marketplaceService';
+import type {
+  ActiveView,
+  AppEntry,
+  AppVersion,
+  DeveloperProfile,
+  DownloadRecord,
+  FollowedDeveloper,
+  HomeAd,
+  MarketplaceCategory,
+  NotificationItem,
+  RecentView,
+  RefundRequest,
+  SavedItem,
+  SellerSubscription,
+  UnlockedAppRecord,
+  UserPrivate,
+  UserRewardsSummary,
+  VipCampaign,
+  VipEligibilitySettings,
+  VipMembership,
+  VipMembershipEvent,
+  VipMembershipPayment,
+  VipOffer,
+  VipOrder,
+  VipPlan,
+  VipRedemption,
+  VipSupportTicket,
+} from './types/marketplace';
+import { HomeView } from './components/HomeView';
+import { CatalogView } from './components/CatalogView';
+import { AppDetailView } from './components/AppDetailView';
+import { LibraryView } from './components/LibraryView';
+import { ProfileView } from './components/ProfileView';
+import { DeveloperPortalView } from './components/DeveloperPortalView';
+import { SellerSubscriptionModal } from './components/SellerSubscriptionModal';
+import { ProductCheckoutModal } from './components/ProductCheckoutModal';
+import { DownloadModal } from './components/DownloadModal';
+import { AuthModal } from './components/AuthModal';
+import { InfoPageView } from './components/InfoPageView';
+import { isLegalPageKey } from './data/legalPages';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { AppIcon } from './components/AppIcon';
+import { SidePanel, type ProfileSettingsSection } from './components/SidePanel';
+import { VipMarketView } from './components/VipMarketView';
+import { AchievementBar } from './components/AchievementBar';
+import { RewardsCenterView } from './components/RewardsCenterView';
+import { formatDate, isSafeUrl } from './lib/format';
+import {
+  evaluateAchievements,
+  getAppPricing,
+  savePendingReferralFromUrl,
+} from './lib/rewards';
+import {
+  claimAchievementTokens,
+  countUserReviews,
+  ensureUserRewards,
+  fetchUnlockedApps,
+  redeemReferralCode,
+  unlockAppWithTokens,
+} from './lib/rewardsService';
+import {
+  buildAdminVipMembership,
+  createDefaultVipCampaigns,
+  createDefaultVipOffers,
+  createDefaultVipPlans,
+  createDefaultVipSettings,
+  evaluateMembershipState,
+  isAdminAccount,
+  resolveAppVipAccess,
+  TIER_LABEL,
+} from './lib/vipEngine';
+import {
+  checkSellerHasActiveVip,
+  fetchUserVipState,
+  fetchVipCatalogData,
+  isSellerAccount,
+  purchaseVipProduct,
+  redeemVipTokenOffer,
+  syncUserMembershipLifecycle,
+} from './lib/vipService';
+import { fetchSellerSubscription, isSellerSubscriptionActive } from './lib/sellerService';
+import { fetchActiveHomeAds } from './lib/homeAdsService';
+import { usePreferences } from './contexts/PreferencesContext';
+import { PreferencesCard } from './components/PreferencesCard';
+
+const VIEW_PATHS: Record<ActiveView, string> = {
+  home: '/',
+  apps: '/apps',
+  games: '/games',
+  categories: '/categories',
+  updates: '/updates',
+  library: '/library',
+  profile: '/profile',
+  developer: '/developer',
+  seller: '/seller',
+  messages: '/messages',
+  vip: '/vip',
+  rewards: '/rewards',
+  detail: '/app',
+  about: '/about',
+  privacy: '/privacy',
+  terms: '/terms',
+  dmca: '/dmca',
+  guidelines: '/guidelines',
+  faq: '/faq',
+  contact: '/contact',
+  'report-issue': '/report-issue',
+};
+
+function parseRouteFromLocation(isInitial = false): { view: ActiveView; appId: string | null } {
+  const path = window.location.pathname.replace(/\/+$/, '') || '/';
+  if (path.startsWith('/app/')) {
+    return { view: 'detail', appId: decodeURIComponent(path.slice(5)) };
+  }
+  if (isInitial && path === '/') {
+    return { view: 'seller', appId: null };
+  }
+  const match = (Object.entries(VIEW_PATHS) as Array<[ActiveView, string]>).find(
+    ([k, p]) => k !== 'detail' && p === path
+  );
+  return { view: match ? match[0] : 'home', appId: null };
+}
+
+export default function App() {
+  const { t } = usePreferences();
+  const initialRoute = parseRouteFromLocation(true);
+  const [view, setView] = useState<ActiveView>(initialRoute.view);
+  const [selectedAppId, setSelectedAppId] = useState<string | null>(initialRoute.appId);
+  const [detailActionMode, setDetailActionMode] = useState<'download' | 'update'>('download');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [selectedCategory, setSelectedCategory] = useState('All');
+
+  // Data state
+  const [apps, setApps] = useState<AppEntry[]>([]);
+  const [categories, setCategories] = useState<MarketplaceCategory[]>(INITIAL_CATEGORIES);
+  const [developers, setDevelopers] = useState<DeveloperProfile[]>(
+    INITIAL_DEVELOPERS as DeveloperProfile[]
+  );
+  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  const [homeAds, setHomeAds] = useState<HomeAd[]>([]);
+  const [loadingCatalog, setLoadingCatalog] = useState(true);
+
+  // Auth & user library state
+  const [authReady, setAuthReady] = useState(false);
+  const [userProfile, setUserProfile] = useState<UserPrivate | null>(null);
+  const [sellerSubscription, setSellerSubscription] = useState<SellerSubscription | null>(null);
+  const [showSellerSubModal, setShowSellerSubModal] = useState(false);
+  const [sellerSubInitialPlanId, setSellerSubInitialPlanId] = useState<string | undefined>(undefined);
+  const [profileFocusSection, setProfileFocusSection] = useState<ProfileSettingsSection | null>(null);
+  const [saved, setSaved] = useState<SavedItem[]>([]);
+  const [downloads, setDownloads] = useState<DownloadRecord[]>([]);
+  const [recent, setRecent] = useState<RecentView[]>([]);
+  const [following, setFollowing] = useState<FollowedDeveloper[]>([]);
+  const [rewards, setRewards] = useState<UserRewardsSummary | null>(null);
+  const [unlockedApps, setUnlockedApps] = useState<UnlockedAppRecord[]>([]);
+  const [userReviewCount, setUserReviewCount] = useState(0);
+
+  // VIP Ecosystem state
+  const [vipPlans, setVipPlans] = useState<VipPlan[]>(() => createDefaultVipPlans());
+  const [vipSettings, setVipSettings] = useState<VipEligibilitySettings>(() =>
+    createDefaultVipSettings()
+  );
+  const vipSettingsRef = useRef(vipSettings);
+  vipSettingsRef.current = vipSettings;
+  const [vipOffers, setVipOffers] = useState<VipOffer[]>(() => createDefaultVipOffers());
+  const [vipCampaigns, setVipCampaigns] = useState<VipCampaign[]>(() =>
+    createDefaultVipCampaigns()
+  );
+  const [vipMembership, setVipMembership] = useState<VipMembership | null>(null);
+  const [vipPayments, setVipPayments] = useState<VipMembershipPayment[]>([]);
+  const [vipEvents, setVipEvents] = useState<VipMembershipEvent[]>([]);
+  const [vipOrders, setVipOrders] = useState<VipOrder[]>([]);
+  const [vipRedemptions, setVipRedemptions] = useState<VipRedemption[]>([]);
+  const [vipSupportTickets, setVipSupportTickets] = useState<VipSupportTicket[]>([]);
+  const [refundRequests, setRefundRequests] = useState<RefundRequest[]>([]);
+  const [notifFilter, setNotifFilter] = useState<'all' | 'unread'>('all');
+  const seenNotifIdsRef = useRef<Set<string>>(new Set());
+
+  // Overlays
+  const [downloadTarget, setDownloadTarget] = useState<{
+    app: AppEntry;
+    version?: AppVersion | null;
+  } | null>(null);
+  const [productCheckoutTarget, setProductCheckoutTarget] = useState<{
+    app: AppEntry;
+    bundledApps?: AppEntry[];
+    resolve: (res: {
+      ok: boolean;
+      message: string;
+      order?: VipOrder;
+      unlocked?: UnlockedAppRecord[];
+    }) => void;
+  } | null>(null);
+  const [showAuthModal, setShowAuthModal] = useState(false);
+  const [searchActive, setSearchActive] = useState(false);
+  const [showNotifPanel, setShowNotifPanel] = useState(false);
+  const [showSidePanel, setShowSidePanel] = useState(false);
+  const [showChatModal, setShowChatModal] = useState(false);
+  const [chatParams, setChatParams] = useState<{
+    appId?: string;
+    appTitle?: string;
+    recipientUid?: string;
+    recipientName?: string;
+  } | undefined>(undefined);
+  const [headerVisible, setHeaderVisible] = useState(true);
+  const headerRef = useRef<HTMLElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (searchActive) {
+      setHeaderVisible(true);
+      const id = window.requestAnimationFrame(() => {
+        searchInputRef.current?.focus();
+      });
+      return () => window.cancelAnimationFrame(id);
+    }
+  }, [searchActive]);
+
+  useEffect(() => {
+    if (!searchActive) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (headerRef.current && !headerRef.current.contains(e.target as Node)) {
+        setSearchActive(false);
+      }
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    return () => document.removeEventListener('pointerdown', onPointerDown);
+  }, [searchActive]);
+
+  useEffect(() => {
+    let lastY = window.scrollY;
+    let ticking = false;
+    const onScroll = () => {
+      if (ticking) return;
+      ticking = true;
+      window.requestAnimationFrame(() => {
+        const currentY = window.scrollY;
+        const delta = currentY - lastY;
+        if (currentY <= 24 || searchActive) {
+          setHeaderVisible(true);
+        } else if (delta > 4 && currentY > 40) {
+          setHeaderVisible(false);
+          setShowNotifPanel(false);
+        } else if (delta < -4) {
+          setHeaderVisible(true);
+        }
+        lastY = currentY;
+        ticking = false;
+      });
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, [searchActive]);
+
+  const loadCatalog = useCallback(async (uid?: string) => {
+    try {
+      const [integrityMap, remoteApps, remoteCats, remoteDevs, remoteNotifs, vipCatalog, remoteHomeAds] =
+        await Promise.all([
+          fetchCatalogIntegrity().catch(
+            () => ({} as Record<string, import('./types/marketplace').ApkIntegrityMeta>)
+          ),
+          fetchApprovedApps().catch(() => [] as AppEntry[]),
+          fetchCategories().catch(() => INITIAL_CATEGORIES),
+          fetchDevelopers().catch(() => [] as DeveloperProfile[]),
+          fetchNotificationsForUser(uid).catch(() => [] as NotificationItem[]),
+          fetchVipCatalogData().catch(() => null),
+          fetchActiveHomeAds().catch(() => [] as HomeAd[]),
+        ]);
+
+      if (remoteApps.length > 0) {
+        const merged = remoteApps.map((item) => {
+          const live = integrityMap[item.apkStorageId];
+          if (live && live.available) {
+            return {
+              ...item,
+              fileSizeBytes: live.fileSizeBytes,
+              fileSizeLabel: live.fileSizeLabel,
+              sha256: live.sha256,
+            };
+          }
+          return item;
+        });
+        setApps(merged);
+      } else {
+        setApps(buildInitialApps(integrityMap) as AppEntry[]);
+      }
+
+      if (remoteCats.length > 0) setCategories(remoteCats);
+      if (remoteDevs.length > 0) setDevelopers(remoteDevs);
+      setNotifications(remoteNotifs);
+      setHomeAds(remoteHomeAds);
+      if (vipCatalog) {
+        setVipPlans(vipCatalog.plans);
+        setVipSettings(vipCatalog.settings);
+        setVipOffers(vipCatalog.offers);
+        setVipCampaigns(vipCatalog.campaigns);
+      }
+      return vipCatalog?.settings;
+    } finally {
+      setLoadingCatalog(false);
+    }
+  }, []);
+
+  const loadLibrary = useCallback(async (uid: string) => {
+    try {
+      const lib = await fetchUserLibrary(uid);
+      setSaved(lib.saved);
+      setDownloads(lib.downloads);
+      setRecent(lib.recent);
+      setFollowing(lib.following);
+    } catch {
+      // Leave empty library on read error
+    }
+  }, []);
+
+  const catalogLoadedOnceRef = useRef(false);
+
+  useEffect(() => {
+    savePendingReferralFromUrl();
+    testFirestoreConnection();
+    loadCatalog().then(() => {
+      catalogLoadedOnceRef.current = true;
+    });
+  }, [loadCatalog]);
+
+  const loadRewards = useCallback(async (uid: string) => {
+    try {
+      const [summary, unlocked] = await Promise.all([
+        ensureUserRewards(uid),
+        fetchUnlockedApps(uid),
+      ]);
+      setRewards(summary);
+      setUnlockedApps(unlocked);
+    } catch {
+      // Keep graceful defaults if rewards read fails
+    }
+  }, []);
+
+  const loadUserVip = useCallback(
+    async (uid: string, activeSettings: VipEligibilitySettings) => {
+      try {
+        const [vipState, userRefunds] = await Promise.all([
+          fetchUserVipState(uid),
+          fetchUserRefundRequests(uid),
+        ]);
+        const syncedMembership = await syncUserMembershipLifecycle({
+          membership: vipState.membership,
+          settings: activeSettings,
+        });
+        setVipMembership(syncedMembership);
+        setVipPayments(vipState.payments);
+        setVipEvents(vipState.events);
+        setVipOrders(vipState.orders);
+        setVipRedemptions(vipState.redemptions);
+        setVipSupportTickets(vipState.supportTickets);
+        setRefundRequests(userRefunds);
+      } catch {
+        // Leave graceful defaults
+      }
+    },
+    []
+  );
+
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, async (fbUser) => {
+      if (!fbUser) {
+        setUserProfile(null);
+        setSellerSubscription(null);
+        setSaved([]);
+        setDownloads([]);
+        setRecent([]);
+        setFollowing([]);
+        setRewards(null);
+        setUnlockedApps([]);
+        setUserReviewCount(0);
+        setVipMembership(null);
+        setVipPayments([]);
+        setVipEvents([]);
+        setVipOrders([]);
+        setVipRedemptions([]);
+        setVipSupportTickets([]);
+        setRefundRequests([]);
+        seenNotifIdsRef.current.clear();
+        setAuthReady(true);
+        return;
+      }
+
+      try {
+        const profile = await ensureUserDocuments(fbUser);
+        setUserProfile(profile);
+
+        const catalogOrNotifsPromise = catalogLoadedOnceRef.current
+          ? fetchNotificationsForUser(fbUser.uid)
+              .then((notifs) => {
+                setNotifications(notifs);
+                return vipSettingsRef.current;
+              })
+              .catch(() => vipSettingsRef.current)
+          : loadCatalog(fbUser.uid).then((s) => {
+              catalogLoadedOnceRef.current = true;
+              return s;
+            });
+
+        const [fetchedSettings, fetchedSellerSub] = await Promise.all([
+          catalogOrNotifsPromise,
+          fetchSellerSubscription(fbUser.uid),
+          loadLibrary(fbUser.uid),
+          loadRewards(fbUser.uid),
+        ]);
+        setSellerSubscription(fetchedSellerSub);
+        await loadUserVip(fbUser.uid, fetchedSettings || vipSettingsRef.current);
+      } catch (err) {
+        console.error('Auth hydration error:', err);
+      } finally {
+        setAuthReady(true);
+      }
+    });
+    return () => unsub();
+  }, [loadCatalog, loadLibrary, loadRewards, loadUserVip]);
+
+  useEffect(() => {
+    if (!userProfile || apps.length === 0) return;
+    countUserReviews(
+      apps.map((a) => a.id),
+      userProfile.uid
+    )
+      .then(setUserReviewCount)
+      .catch(() => {});
+  }, [apps, userProfile]);
+
+  useEffect(() => {
+    if (!userProfile?.uid) return;
+    const uid = userProfile.uid;
+    void touchUserPresence(uid);
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void touchUserPresence(uid);
+      }
+    }, 5 * 60_000);
+    return () => window.clearInterval(interval);
+  }, [userProfile?.uid]);
+
+  const savedIds = useMemo(() => new Set(saved.map((s) => s.appId)), [saved]);
+  const followedDevIds = useMemo(() => new Set(following.map((f) => f.developerId)), [following]);
+  const downloadedIds = useMemo(() => new Set(downloads.map((d) => d.appId)), [downloads]);
+  const unlockedIds = useMemo(() => new Set(unlockedApps.map((u) => u.appId)), [unlockedApps]);
+
+  const achievementItems = useMemo(
+    () =>
+      evaluateAchievements({
+        signedIn: Boolean(userProfile),
+        downloadCount: downloadedIds.size,
+        savedCount: savedIds.size,
+        referralCount: rewards?.referralCount || 0,
+        reviewCount: userReviewCount,
+        claimedIds: rewards?.claimedAchievements || [],
+      }),
+    [downloadedIds.size, rewards?.claimedAchievements, rewards?.referralCount, savedIds.size, userProfile, userReviewCount]
+  );
+
+  const tokenBalance = rewards?.tokenBalance || 0;
+  const claimableCount = useMemo(
+    () => achievementItems.filter((i) => i.claimable).length,
+    [achievementItems]
+  );
+  const affordableTokenCount = useMemo(
+    () =>
+      apps.filter((app) => {
+        const p = getAppPricing(app);
+        return p.type === 'token' && (unlockedIds.has(app.id) || tokenBalance >= p.tokenPrice);
+      }).length,
+    [apps, tokenBalance, unlockedIds]
+  );
+
+  const isAdmin = useMemo(() => isAdminAccount(userProfile), [userProfile]);
+
+  const effectiveVipMembership = useMemo(
+    () => (isAdmin && userProfile ? buildAdminVipMembership(userProfile) : vipMembership),
+    [isAdmin, userProfile, vipMembership]
+  );
+
+  const vipEval = useMemo(
+    () => evaluateMembershipState(effectiveVipMembership, vipSettings),
+    [effectiveVipMembership, vipSettings]
+  );
+  const isSeller = useMemo(
+    () =>
+      isAdmin ||
+      isSellerSubscriptionActive(sellerSubscription) ||
+      isSellerAccount(userProfile, developers),
+    [developers, isAdmin, sellerSubscription, userProfile]
+  );
+
+  const selectedApp = useMemo(
+    () => apps.find((a) => a.id === selectedAppId) || null,
+    [apps, selectedAppId]
+  );
+
+  const selectedAppDev = useMemo(
+    () => (selectedApp ? developers.find((d) => d.id === selectedApp.developerId) : undefined),
+    [selectedApp, developers]
+  );
+
+  const unreadCount = useMemo(
+    () => notifications.filter((n) => !n.read && n.recipientUid !== 'broadcast').length,
+    [notifications]
+  );
+
+  useEffect(() => {
+    if (notifications.length === 0) return;
+    if (seenNotifIdsRef.current.size === 0) {
+      notifications.forEach((n) => seenNotifIdsRef.current.add(n.id));
+      return;
+    }
+    const freshUnread = notifications.filter(
+      (n) => !seenNotifIdsRef.current.has(n.id) && !n.read && n.recipientUid !== 'broadcast'
+    );
+    notifications.forEach((n) => seenNotifIdsRef.current.add(n.id));
+    if (
+      freshUnread.length > 0 &&
+      typeof window !== 'undefined' &&
+      'Notification' in window &&
+      Notification.permission === 'granted'
+    ) {
+      const top = freshUnread[0];
+      try {
+        new Notification(top.title, { body: top.message });
+      } catch {
+        // Ignore browser notification restrictions
+      }
+    }
+  }, [notifications]);
+
+  const quickSearchResults = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return apps.slice(0, 5);
+    return apps
+      .filter((a) =>
+        [a.title, a.developerName, a.category, ...(a.tags || [])]
+          .join(' ')
+          .toLowerCase()
+          .includes(q)
+      )
+      .slice(0, 6);
+  }, [apps, searchQuery]);
+
+  useEffect(() => {
+    const onPopState = () => {
+      const next = parseRouteFromLocation();
+      setView(next.view);
+      setSelectedAppId(next.appId);
+      setDetailActionMode('download');
+      setHeaderVisible(true);
+      setShowNotifPanel(false);
+      window.scrollTo(0, 0);
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  const navigate = (nextView: ActiveView, category?: string) => {
+    if (category) setSelectedCategory(category);
+    const nextPath = VIEW_PATHS[nextView] || '/';
+    if (window.location.pathname !== nextPath) {
+      window.history.pushState({ view: nextView }, '', nextPath);
+    }
+    setView(nextView);
+    if (nextView !== 'detail') {
+      setSelectedAppId(null);
+      setDetailActionMode('download');
+    }
+    setShowNotifPanel(false);
+    setSearchActive(false);
+    setHeaderVisible(true);
+    window.scrollTo(0, 0);
+  };
+
+  const handleSelectApp = (app: AppEntry, mode: 'download' | 'update' = 'download') => {
+    const nextPath = `/app/${encodeURIComponent(app.id)}`;
+    if (window.location.pathname !== nextPath) {
+      window.history.pushState({ view: 'detail', appId: app.id }, '', nextPath);
+    }
+    setSelectedAppId(app.id);
+    setDetailActionMode(mode);
+    setView('detail');
+    setSearchActive(false);
+    setHeaderVisible(true);
+    window.scrollTo(0, 0);
+    if (userProfile) {
+      recordRecentView(userProfile.uid, app).then(() => loadLibrary(userProfile.uid));
+    }
+  };
+
+  const handleOpenInternalPath = (rawPath: string) => {
+    const cleanPath = rawPath.split('?')[0].replace(/\/+$/, '') || '/';
+    if (cleanPath.startsWith('/app/')) {
+      const targetId = decodeURIComponent(cleanPath.slice(5));
+      const found = apps.find((a) => a.id === targetId);
+      if (found) {
+        handleSelectApp(found);
+        return;
+      }
+    }
+    const matched = (Object.entries(VIEW_PATHS) as Array<[ActiveView, string]>).find(
+      ([k, p]) => k !== 'detail' && p === cleanPath
+    );
+    navigate(matched ? matched[0] : 'home');
+  };
+
+  const handleToggleSave = async (app: AppEntry) => {
+    if (!userProfile) {
+      setShowAuthModal(true);
+      return;
+    }
+    const isNowSaved = await toggleSavedApp(userProfile.uid, app, savedIds.has(app.id));
+    setSaved((prev) =>
+      isNowSaved
+        ? [
+            {
+              appId: app.id,
+              type: app.type,
+              title: app.title,
+              iconUrl: app.iconUrl,
+              category: app.category,
+              savedAt: new Date(),
+            },
+            ...prev,
+          ]
+        : prev.filter((s) => s.appId !== app.id)
+    );
+  };
+
+  const handleToggleFollow = async (dev: DeveloperProfile) => {
+    if (!userProfile) {
+      setShowAuthModal(true);
+      return;
+    }
+    const nowFollowing = await toggleFollowDeveloper(
+      userProfile.uid,
+      dev,
+      followedDevIds.has(dev.id)
+    );
+    setFollowing((prev) =>
+      nowFollowing
+        ? [{ developerId: dev.id, studioName: dev.studioName, followedAt: new Date() }, ...prev]
+        : prev.filter((f) => f.developerId !== dev.id)
+    );
+    setDevelopers((prev) =>
+      prev.map((d) =>
+        d.id === dev.id
+          ? { ...d, followerCount: Math.max(0, d.followerCount + (nowFollowing ? 1 : -1)) }
+          : d
+      )
+    );
+  };
+
+  const handleDownloaded = (appId: string) => {
+    setApps((prev) =>
+      prev.map((a) => (a.id === appId ? { ...a, downloadCount: (a.downloadCount || 0) + 1 } : a))
+    );
+    if (userProfile) {
+      loadLibrary(userProfile.uid);
+    }
+  };
+
+  const handleRequestDownload = (app: AppEntry, version?: AppVersion | null) => {
+    if (isAdmin) {
+      setDownloadTarget({ app, version });
+      return;
+    }
+    const p = getAppPricing(app);
+    const unlocked = unlockedIds.has(app.id);
+    const vipRes = resolveAppVipAccess({
+      app,
+      membership: effectiveVipMembership,
+      plans: vipPlans,
+      offers: vipOffers,
+      settings: vipSettings,
+      isUnlocked: unlocked,
+    });
+    if ((!vipRes.canAccess && !unlocked) || (p.type !== 'free' && !unlocked)) {
+      handleSelectApp(app);
+      return;
+    }
+    setDownloadTarget({ app, version });
+  };
+
+  const handleClaimAchievement = async (achievementId: string) => {
+    if (!userProfile || !rewards) {
+      setShowAuthModal(true);
+      return;
+    }
+    const updated = await claimAchievementTokens({
+      uid: userProfile.uid,
+      achievementId,
+      current: rewards,
+    });
+    setRewards(updated);
+  };
+
+  const handleRedeemReferral = async (code: string) => {
+    if (!userProfile || !rewards) {
+      setShowAuthModal(true);
+      return { ok: false, message: 'Sign in first to redeem a referral code.' };
+    }
+    const res = await redeemReferralCode({
+      uid: userProfile.uid,
+      code,
+      current: rewards,
+    });
+    if (res.ok && res.updated) setRewards(res.updated);
+    return { ok: res.ok, message: res.message };
+  };
+
+  const handleUnlockWithTokens = async (app: AppEntry, customCost?: number) => {
+    if (!userProfile || !rewards) {
+      setShowAuthModal(true);
+      return { ok: false, message: 'Sign in to unlock apps with tokens.' };
+    }
+    const pricing = getAppPricing(app);
+    if (pricing.type !== 'token') {
+      return { ok: false, message: 'This app does not use token unlocking.' };
+    }
+    const cost = typeof customCost === 'number' && customCost > 0 ? customCost : pricing.tokenPrice;
+    const res = await unlockAppWithTokens({
+      uid: userProfile.uid,
+      appId: app.id,
+      tokenCost: cost,
+      current: rewards,
+    });
+    if (res.ok && res.updated) {
+      setRewards(res.updated);
+      setUnlockedApps((prev) =>
+        prev.some((u) => u.appId === app.id)
+          ? prev
+          : [
+              ...prev,
+              {
+                appId: app.id,
+                pricingType: 'token',
+                tokenCost: cost,
+                source: 'token',
+                unlockedAt: new Date(),
+              },
+            ]
+      );
+    }
+    return { ok: res.ok, message: res.message };
+  };
+
+  const executePurchaseVipProduct = async (app: AppEntry, bundledApps?: AppEntry[]) => {
+    if (!userProfile) {
+      setShowAuthModal(true);
+      return { ok: false, message: 'Sign in to complete purchase.' };
+    }
+    const sellerMembershipActive = await checkSellerHasActiveVip(app.developerOwnerUid);
+    const res = await purchaseVipProduct({
+      user: userProfile,
+      app,
+      bundledApps,
+      membership: effectiveVipMembership,
+      plans: vipPlans,
+      offers: vipOffers,
+      settings: vipSettings,
+      sellerMembershipActive,
+      isUnlocked: isAdmin || unlockedIds.has(app.id),
+    });
+    if (res.ok) {
+      if (res.order) {
+        setVipOrders((prev) => [res.order!, ...prev]);
+      }
+      if (res.unlocked && res.unlocked.length > 0) {
+        setUnlockedApps((prev) => {
+          const existing = new Set(prev.map((u) => u.appId));
+          const additions = res.unlocked!.filter((u) => !existing.has(u.appId));
+          return [...prev, ...additions];
+        });
+      }
+      loadCatalog(userProfile.uid);
+    }
+    return res;
+  };
+
+  const handlePurchaseVipProduct = (
+    app: AppEntry,
+    bundledApps?: AppEntry[]
+  ): Promise<{
+    ok: boolean;
+    message: string;
+    order?: VipOrder;
+    unlocked?: UnlockedAppRecord[];
+  }> => {
+    if (!userProfile) {
+      setShowAuthModal(true);
+      return Promise.resolve({ ok: false, message: 'Sign in to complete purchase.' });
+    }
+    return new Promise((resolve) => {
+      setProductCheckoutTarget({ app, bundledApps, resolve });
+    });
+  };
+
+  const handleRedeemVipTokenOffer = async (offer: VipOffer, targetApps: AppEntry[]) => {
+    if (!userProfile || !rewards) {
+      setShowAuthModal(true);
+      return { ok: false, message: 'Sign in to redeem VIP token offers.' };
+    }
+    const res = await redeemVipTokenOffer({
+      uid: userProfile.uid,
+      membership: effectiveVipMembership,
+      settings: vipSettings,
+      offer,
+      targetApps,
+      rewards,
+    });
+    if (res.ok) {
+      if (res.updatedRewards) setRewards(res.updatedRewards);
+      if (res.unlockedApps && res.unlockedApps.length > 0) {
+        setUnlockedApps((prev) => {
+          const existing = new Set(prev.map((u) => u.appId));
+          const additions = res.unlockedApps!.filter((u) => !existing.has(u.appId));
+          return [...prev, ...additions];
+        });
+      }
+      await Promise.all([
+        loadUserVip(userProfile.uid, vipSettings),
+        loadCatalog(userProfile.uid),
+      ]);
+    }
+    return { ok: res.ok, message: res.message };
+  };
+
+  const handleMarkNotifRead = async (notif: NotificationItem) => {
+    if (notif.recipientUid !== 'broadcast' && !notif.read) {
+      await markNotificationRead(notif.id);
+      setNotifications((prev) =>
+        prev.map((n) => (n.id === notif.id ? { ...n, read: true } : n))
+      );
+    }
+    if (notif.linkAppId) {
+      const target = apps.find((a) => a.id === notif.linkAppId);
+      if (target) {
+        setShowNotifPanel(false);
+        handleSelectApp(target);
+      }
+    }
+  };
+
+  const handleMarkAllNotifsRead = async () => {
+    if (!userProfile || unreadCount === 0) return;
+    setNotifications((prev) =>
+      prev.map((n) => (n.recipientUid === userProfile.uid ? { ...n, read: true } : n))
+    );
+    await markAllNotificationsRead(userProfile.uid, notifications);
+  };
+
+  const navButtons: Array<{ id: ActiveView; label: string; Icon: typeof Home }> = [
+    { id: 'home', label: t('nav.home'), Icon: Home },
+    { id: 'apps', label: t('nav.apps'), Icon: Compass },
+    { id: 'games', label: t('nav.games'), Icon: Gamepad2 },
+    { id: 'library', label: t('nav.library'), Icon: Bookmark },
+  ];
+
+  if (isLegalPageKey(view)) {
+    return (
+      <ErrorBoundary>
+        <InfoPageView
+          pageKey={view}
+          user={userProfile}
+          onBack={() => navigate('home')}
+          onOpenPage={(key) => navigate(key)}
+          onRequestAuth={() => setShowAuthModal(true)}
+        />
+        {showAuthModal && (
+          <AuthModal
+            onClose={() => setShowAuthModal(false)}
+            onSuccess={() => {
+              // onAuthStateChanged handles profile & library sync
+            }}
+          />
+        )}
+      </ErrorBoundary>
+    );
+  }
+
+  return (
+    <ErrorBoundary>
+      <div className="min-h-screen flex flex-col bg-[#0D0F13] text-[#F3F4F6]">
+        {/* Floating Scroll-Aware Header */}
+        <header
+          ref={headerRef}
+          className={`fixed top-3 left-3 right-3 sm:left-6 sm:right-6 max-w-[1280px] mx-auto z-40 rounded-2xl vault-glass border border-white/10 shadow-2xl transition-all duration-300 ease-out ${
+            headerVisible
+              ? 'translate-y-0 opacity-100'
+              : '-translate-y-24 opacity-0 pointer-events-none'
+          }`}
+        >
+          <div className="px-3.5 sm:px-5 h-14 flex items-center justify-between gap-2.5 sm:gap-3">
+            {/* Left Zone: 3-bar Menu + Profile Pic / Username OR Inline Search Bar */}
+            <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchActive(false);
+                  setShowSidePanel(true);
+                }}
+                className="p-2 text-[#F3F4F6] hover:text-[#10B981] rounded-xl hover:bg-white/5 transition-all active:scale-95 shrink-0"
+                aria-label="Open menu panel"
+              >
+                <Menu className="w-5 h-5" />
+              </button>
+
+              {searchActive ? (
+                <div className="flex-1 min-w-0 max-w-md flex items-center gap-2 h-9 px-3 rounded-xl bg-white/[0.06] border border-[#10B981]/50 focus-within:border-[#10B981] transition-all">
+                  <Search className="w-4 h-4 text-[#10B981] shrink-0" />
+                  <input
+                    ref={searchInputRef}
+                    type="search"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        setSearchActive(false);
+                        navigate('categories');
+                      } else if (e.key === 'Escape') {
+                        setSearchQuery('');
+                        setSearchActive(false);
+                      }
+                    }}
+                    placeholder={t('nav.searchAppsPlaceholder')}
+                    aria-label={t('nav.searchAppsPlaceholder')}
+                    className="w-full min-w-0 bg-transparent text-sm text-[#F3F4F6] placeholder:text-[#9CA3AF] outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchQuery('');
+                      setSearchActive(false);
+                    }}
+                    className="p-0.5 text-[#9CA3AF] hover:text-[#F3F4F6] transition-colors shrink-0"
+                    aria-label="Close search"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => (userProfile ? navigate('profile') : setShowAuthModal(true))}
+                  disabled={!authReady && !userProfile}
+                  className="flex items-center gap-2.5 min-w-0 pr-2 py-1 rounded-full hover:bg-white/5 transition-all active:scale-[0.98]"
+                  aria-label={userProfile ? t('nav.accountSettings') : t('nav.signIn')}
+                >
+                  <div className="w-8 h-8 rounded-full overflow-hidden bg-[#222631] flex items-center justify-center border border-[#10B981]/40 shrink-0">
+                    {userProfile?.photoURL && isSafeUrl(userProfile.photoURL) ? (
+                      <img
+                        src={userProfile.photoURL}
+                        alt={userProfile.displayName}
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <UserIcon className="w-4 h-4 text-[#10B981]" />
+                    )}
+                  </div>
+                  <span className="text-sm font-medium text-[#F3F4F6] truncate max-w-[120px] sm:max-w-[200px]">
+                    {userProfile ? userProfile.displayName : t('nav.signIn')}
+                  </span>
+                </button>
+              )}
+            </div>
+
+            {/* Right Zone: Search Icon + Notification Icon + Premium VIP Crown Icon */}
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+              {!searchActive && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowNotifPanel(false);
+                    setHeaderVisible(true);
+                    setSearchActive(true);
+                  }}
+                  className="p-2 text-[#D1D5DB] hover:text-[#10B981] rounded-xl hover:bg-white/5 transition-all active:scale-95"
+                  aria-label="Search apps and games"
+                  title="Search apps & games"
+                >
+                  <Search className="w-5 h-5" />
+                </button>
+              )}
+
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchActive(false);
+                    setShowNotifPanel((v) => !v);
+                  }}
+                  className="p-2 text-[#D1D5DB] hover:text-[#10B981] rounded-xl hover:bg-white/5 transition-all active:scale-95 relative"
+                  aria-label="Notifications"
+                >
+                  <Bell className="w-5 h-5" />
+                  {unreadCount > 0 && (
+                    <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-[#10B981]" />
+                  )}
+                </button>
+
+                {showNotifPanel && (
+                  <div className="modal-enter absolute right-0 mt-3 w-80 sm:w-96 max-w-[92vw] bg-[#171A22] border border-white/10 rounded-2xl shadow-2xl overflow-hidden z-50">
+                    <div className="px-4 py-3 border-b border-white/[0.07] space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-[#F3F4F6]">
+                          {t('nav.notifications')}{unreadCount > 0 ? ` (${unreadCount})` : ''}
+                        </span>
+                        <div className="flex items-center gap-2">
+                          {unreadCount > 0 && (
+                            <button
+                              type="button"
+                              onClick={handleMarkAllNotifsRead}
+                              className="text-[11px] font-medium text-[#34D399] hover:text-[#6EE7B7]"
+                            >
+                              Mark all read
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => setShowNotifPanel(false)}
+                            className="text-[#9CA3AF] hover:text-[#F3F4F6]"
+                            aria-label="Close notifications"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5 text-[11px]">
+                        <button
+                          type="button"
+                          onClick={() => setNotifFilter('all')}
+                          className={`px-2.5 py-1 rounded-lg font-medium transition-colors ${
+                            notifFilter === 'all'
+                              ? 'bg-white/12 text-white'
+                              : 'text-[#9CA3AF] hover:text-white'
+                          }`}
+                        >
+                          All ({notifications.length})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setNotifFilter('unread')}
+                          className={`px-2.5 py-1 rounded-lg font-medium transition-colors ${
+                            notifFilter === 'unread'
+                              ? 'bg-emerald-500/20 text-[#34D399]'
+                              : 'text-[#9CA3AF] hover:text-white'
+                          }`}
+                        >
+                          Unread ({unreadCount})
+                        </button>
+                      </div>
+                    </div>
+                    <div className="max-h-80 overflow-y-auto divide-y divide-white/[0.05]">
+                      {(() => {
+                        const visible =
+                          notifFilter === 'unread'
+                            ? notifications.filter((n) => !n.read && n.recipientUid !== 'broadcast')
+                            : notifications;
+                        if (visible.length === 0) {
+                          return (
+                            <p className="p-4 text-xs text-[#9CA3AF]">
+                              {notifFilter === 'unread' ? 'All caught up!' : t('nav.noAnnouncements')}
+                            </p>
+                          );
+                        }
+                        return visible.slice(0, 14).map((n) => {
+                          const isUnread = !n.read && n.recipientUid !== 'broadcast';
+                          return (
+                            <button
+                              key={n.id}
+                              type="button"
+                              onClick={() => handleMarkNotifRead(n)}
+                              className={`w-full text-left p-4 hover:bg-white/[0.03] transition-colors ${
+                                isUnread ? 'bg-[#10B981]/[0.05]' : ''
+                              }`}
+                            >
+                              <div className="flex items-baseline justify-between gap-2">
+                                <span className={`text-xs font-semibold ${isUnread ? 'text-[#34D399]' : 'text-[#F3F4F6]'}`}>
+                                  {n.title}
+                                </span>
+                                <span className="font-mono-nums text-[10px] text-[#9CA3AF] shrink-0">
+                                  {formatDate(n.createdAt)}
+                                </span>
+                              </div>
+                              <p className="text-xs text-[#9CA3AF] mt-1 leading-relaxed">{n.message}</p>
+                            </button>
+                          );
+                        });
+                      })()}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setChatParams(undefined);
+                  setShowChatModal(true);
+                }}
+                className={`p-2 rounded-xl transition-all active:scale-95 relative ${
+                  showChatModal || view === 'messages'
+                    ? 'bg-emerald-500 text-[#090A0F]'
+                    : 'text-[#D1D5DB] hover:text-[#10B981] hover:bg-white/5'
+                }`}
+                aria-label="In-App Messages & Broadcast Alerts"
+                title="In-App Messages & Broadcast Alerts"
+              >
+                <MessageSquare className="w-5 h-5" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => navigate('vip')}
+                className={`p-2 rounded-xl border transition-all active:scale-95 relative ${
+                  view === 'vip'
+                    ? 'bg-[#D4AF37] text-[#080808] border-[#D4AF37]'
+                    : 'bg-[#D4AF37]/12 text-[#D4AF37] border-[#D4AF37]/35 hover:bg-[#D4AF37]/25'
+                }`}
+                aria-label="Open Premium VIP Market"
+                title={vipEval.isActiveVip && vipEval.tier ? `VIP Market (${TIER_LABEL[vipEval.tier]})` : 'Premium VIP Market'}
+              >
+                <Crown className="w-5 h-5" />
+                {vipEval.isActiveVip && (
+                  <span className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-emerald-400 ring-2 ring-[#0D0F13]" />
+                )}
+              </button>
+            </div>
+          </div>
+
+          {searchActive &&
+            searchQuery.trim().length > 0 &&
+            !['apps', 'games', 'categories', 'updates'].includes(view) && (
+              <div className="border-t border-white/[0.07] max-h-72 overflow-y-auto divide-y divide-white/[0.05]">
+                {quickSearchResults.length === 0 ? (
+                  <p className="px-4 py-3 text-xs text-[#9CA3AF]">
+                    {t('nav.noAppsMatch')} &ldquo;{searchQuery.trim()}&rdquo;.
+                  </p>
+                ) : (
+                  <>
+                    {quickSearchResults.map((app) => (
+                      <button
+                        key={app.id}
+                        type="button"
+                        onClick={() => handleSelectApp(app)}
+                        className="w-full px-4 py-2.5 flex items-center justify-between gap-3 hover:bg-white/[0.04] text-left transition-colors"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <AppIcon appId={app.id} title={app.title} iconUrl={app.iconUrl} size="sm" />
+                          <div className="min-w-0">
+                            <p className="text-sm font-medium text-[#F3F4F6] truncate">{app.title}</p>
+                            <p className="text-xs text-[#9CA3AF] truncate">
+                              {app.developerName} · {app.category}
+                            </p>
+                          </div>
+                        </div>
+                        <span className="font-mono-nums text-[11px] text-[#10B981] shrink-0">
+                          v{app.currentVersion}
+                        </span>
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSearchActive(false);
+                        navigate('categories');
+                      }}
+                      className="w-full px-4 py-2.5 text-center text-xs font-medium text-[#10B981] hover:bg-white/[0.03] transition-colors"
+                    >
+                      {t('nav.viewAllResults')} &ldquo;{searchQuery.trim()}&rdquo;
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+        </header>
+
+        {/* Main Content Viewport */}
+        <main className="flex-1 w-full max-w-[1320px] mx-auto px-5 sm:px-8 pt-24 pb-24">
+          {view !== 'rewards' && (
+            <AchievementBar
+              items={achievementItems}
+              tokenBalance={tokenBalance}
+              signedIn={Boolean(userProfile)}
+              onOpenRewards={() => navigate('rewards')}
+            />
+          )}
+
+          {loadingCatalog ? (
+            <div className="space-y-8 animate-pulse">
+              <div className="h-[380px] rounded-3xl bg-[#171A22]" />
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+                {[1, 2, 3].map((n) => (
+                  <div key={n} className="h-44 rounded-2xl bg-[#171A22]" />
+                ))}
+              </div>
+            </div>
+          ) : (
+            <div
+              key={view === 'detail' ? `detail-${selectedAppId ?? 'none'}` : view}
+              className="page-enter"
+            >
+              {view === 'home' ? (
+                <HomeView
+                  apps={apps}
+                  developers={developers}
+                  categories={categories}
+                  homeAds={homeAds}
+                  followedDevIds={followedDevIds}
+                  onSelectApp={handleSelectApp}
+                  onDownloadApp={handleRequestDownload}
+                  onNavigate={navigate}
+                  onOpenInternalPath={handleOpenInternalPath}
+                  onToggleFollow={handleToggleFollow}
+                />
+              ) : view === 'detail' && selectedApp ? (
+                <AppDetailView
+                  app={selectedApp}
+                  allApps={apps}
+                  developer={selectedAppDev}
+                  user={userProfile}
+                  userDownloads={downloads}
+                  isSaved={savedIds.has(selectedApp.id)}
+                  isFollowingDev={selectedAppDev ? followedDevIds.has(selectedAppDev.id) : false}
+                  hasDownloaded={downloadedIds.has(selectedApp.id)}
+                  actionMode={detailActionMode}
+                  tokenBalance={tokenBalance}
+                  isUnlocked={isAdmin || unlockedIds.has(selectedApp.id)}
+                  vipMembership={effectiveVipMembership}
+                  vipPlans={vipPlans}
+                  vipOffers={vipOffers}
+                  vipSettings={vipSettings}
+                  userVipOrders={vipOrders}
+                  userRefundRequests={refundRequests}
+                  onRefundSubmitted={(req) => setRefundRequests((prev) => [req, ...prev])}
+                  onUnlockWithTokens={handleUnlockWithTokens}
+                  onPurchaseVipProduct={handlePurchaseVipProduct}
+                  onRedeemVipTokenOffer={handleRedeemVipTokenOffer}
+                  onOpenVipMarket={() => navigate('vip')}
+                  onOpenRewards={() => navigate('rewards')}
+                  onBack={() => navigate('home')}
+                  onSelectApp={handleSelectApp}
+                  onDownload={handleRequestDownload}
+                  onDownloaded={handleDownloaded}
+                  onToggleSave={handleToggleSave}
+                  onToggleFollow={handleToggleFollow}
+                  onRequestAuth={() => setShowAuthModal(true)}
+                  onOpenChat={(targetApp) => {
+                    setChatParams({
+                      appId: targetApp.id,
+                      appTitle: targetApp.title,
+                      recipientUid: targetApp.developerOwnerUid,
+                      recipientName: targetApp.developerName,
+                    });
+                    setShowChatModal(true);
+                  }}
+                  onReviewUpdated={() => {
+                    loadCatalog(userProfile?.uid);
+                    if (userProfile) {
+                      countUserReviews(
+                        apps.map((a) => a.id),
+                        userProfile.uid
+                      )
+                        .then(setUserReviewCount)
+                        .catch(() => {});
+                    }
+                  }}
+                />
+              ) : view === 'apps' || view === 'games' || view === 'categories' || view === 'updates' ? (
+                <CatalogView
+                  mode={view}
+                  apps={apps}
+                  categories={categories}
+                  searchQuery={searchQuery}
+                  selectedCategory={selectedCategory}
+                  onSearchChange={setSearchQuery}
+                  onCategoryChange={setSelectedCategory}
+                  onSelectApp={handleSelectApp}
+                  onDownloadApp={handleRequestDownload}
+                />
+              ) : view === 'library' ? (
+                <LibraryView
+                  user={userProfile}
+                  apps={apps}
+                  developers={developers}
+                  saved={saved}
+                  downloads={downloads}
+                  recent={recent}
+                  following={following}
+                  onSelectApp={handleSelectApp}
+                  onDownloadApp={handleRequestDownload}
+                  onToggleFollow={handleToggleFollow}
+                  onRequestAuth={() => setShowAuthModal(true)}
+                />
+              ) : view === 'rewards' ? (
+                <RewardsCenterView
+                  user={userProfile}
+                  rewards={rewards}
+                  achievements={achievementItems}
+                  apps={apps}
+                  unlockedIds={unlockedIds}
+                  onBack={() => navigate('home')}
+                  onRequestAuth={() => setShowAuthModal(true)}
+                  onClaimAchievement={handleClaimAchievement}
+                  onRedeemReferral={handleRedeemReferral}
+                  onUnlockWithTokens={handleUnlockWithTokens}
+                  onSelectApp={handleSelectApp}
+                />
+              ) : view === 'profile' ? (
+                userProfile ? (
+                  <ProfileView
+                    user={userProfile}
+                    sellerSubscription={sellerSubscription}
+                    vipMembership={effectiveVipMembership}
+                    vipSettings={vipSettings}
+                    refundRequests={refundRequests}
+                    focusSection={profileFocusSection}
+                    onProfileSaved={(updated) => setUserProfile(updated)}
+                    onRefundSubmitted={(req) => setRefundRequests((prev) => [req, ...prev])}
+                    onNavigate={navigate}
+                    onOpenSellerSub={() => setShowSellerSubModal(true)}
+                  />
+                ) : (
+                  <div className="max-w-4xl space-y-6 pb-16">
+                    <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-white/[0.08] pb-6">
+                      <div>
+                        <h1 className="font-display text-4xl sm:text-5xl font-semibold text-[#F3F4F6]">
+                          {t('settings.preferencesTitle')}
+                        </h1>
+                        <p className="text-sm text-[#9CA3AF] mt-2">
+                          {t('settings.preferencesSubtitle')}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setShowAuthModal(true)}
+                        className="self-start px-5 py-2.5 text-xs font-semibold text-[#0D0F13] bg-[#10B981] hover:bg-[#34D399] rounded-xl transition-colors"
+                      >
+                        {t('nav.signIn')}
+                      </button>
+                    </div>
+                    <PreferencesCard />
+                  </div>
+                )
+              ) : view === 'developer' || view === 'seller' ? (
+                <DeveloperPortalView
+                  user={userProfile}
+                  developers={developers}
+                  categories={categories}
+                  sellerSubscription={sellerSubscription}
+                  vipMembership={effectiveVipMembership}
+                  vipSettings={vipSettings}
+                  onDeveloperRegistered={(dev) => {
+                    setDevelopers((prev) => [dev, ...prev]);
+                    setUserProfile((prev) => (prev ? { ...prev, role: prev.role === 'admin' ? 'admin' : 'developer' } : prev));
+                  }}
+                  onRequestAuth={() => setShowAuthModal(true)}
+                  onRequestSellerSub={(planId) => {
+                    setSellerSubInitialPlanId(planId);
+                    setShowSellerSubModal(true);
+                  }}
+                  onSellerSubUpdated={(nextSub) => setSellerSubscription(nextSub)}
+                  onOpenVipMarket={() => navigate('vip')}
+                />
+              ) : view === 'messages' ? (
+                <InAppChatModal
+                  currentUser={userProfile}
+                  isAdmin={isAdmin}
+                  developers={developers}
+                  onClose={() => navigate('home')}
+                  onRequestAuth={() => setShowAuthModal(true)}
+                  initialAppId={chatParams?.appId}
+                  initialAppTitle={chatParams?.appTitle}
+                  initialRecipientUid={chatParams?.recipientUid}
+                  initialRecipientName={chatParams?.recipientName}
+                />
+              ) : view === 'vip' ? (
+                <VipMarketView
+                  apps={apps}
+                  user={userProfile}
+                  isSeller={isSeller}
+                  rewards={rewards}
+                  unlockedIds={unlockedIds}
+                  plans={vipPlans}
+                  settings={vipSettings}
+                  offers={vipOffers}
+                  campaigns={vipCampaigns}
+                  membership={effectiveVipMembership}
+                  payments={vipPayments}
+                  events={vipEvents}
+                  orders={vipOrders}
+                  redemptions={vipRedemptions}
+                  supportTickets={vipSupportTickets}
+                  onBack={() => navigate('home')}
+                  onSelectApp={handleSelectApp}
+                  onDownloadApp={handleRequestDownload}
+                  onOpenRewards={() => navigate('rewards')}
+                  onRequestAuth={() => setShowAuthModal(true)}
+                  onMembershipUpdated={(nextMem, payment) => {
+                    setVipMembership(nextMem);
+                    if (payment) {
+                      setVipPayments((prev) => [payment, ...prev]);
+                    }
+                    if (userProfile) {
+                      loadUserVip(userProfile.uid, vipSettings);
+                      loadCatalog(userProfile.uid);
+                    }
+                  }}
+                  onPurchaseVipProduct={handlePurchaseVipProduct}
+                  onRedeemVipTokenOffer={handleRedeemVipTokenOffer}
+                  onSupportTicketCreated={(ticket) => {
+                    setVipSupportTickets((prev) => [ticket, ...prev]);
+                  }}
+                />
+              ) : (
+                <HomeView
+                  apps={apps}
+                  developers={developers}
+                  categories={categories}
+                  homeAds={homeAds}
+                  followedDevIds={followedDevIds}
+                  onSelectApp={handleSelectApp}
+                  onDownloadApp={handleRequestDownload}
+                  onNavigate={navigate}
+                  onOpenInternalPath={handleOpenInternalPath}
+                  onToggleFollow={handleToggleFollow}
+                />
+              )}
+            </div>
+          )}
+        </main>
+
+        {/* Floating 4-Button Navigation Bar */}
+        <nav
+          aria-label="Primary navigation"
+          className="fixed bottom-2 left-1/2 -translate-x-1/2 z-40 w-[calc(100%-1.5rem)] max-w-md vault-glass border border-white/10 rounded-2xl px-2 py-2 grid grid-cols-4 gap-1 shadow-2xl"
+        >
+          {navButtons.map(({ id, label, Icon }) => {
+            const active = view === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => navigate(id)}
+                className={`relative flex flex-col items-center justify-center gap-1 py-2 rounded-xl transition-all duration-200 active:scale-95 ${
+                  active
+                    ? 'bg-[#10B981]/14 text-[#10B981]'
+                    : 'text-[#9CA3AF] hover:text-[#F3F4F6] hover:bg-white/[0.03]'
+                }`}
+              >
+                {active && (
+                  <span
+                    aria-hidden="true"
+                    className="nav-pill-enter absolute top-1 w-5 h-[2.5px] rounded-full bg-[#10B981]"
+                  />
+                )}
+                <Icon className={`w-[19px] h-[19px] transition-transform duration-200 ${active ? 'scale-105' : ''}`} />
+                <span className="text-[11px] font-medium leading-none">{label}</span>
+              </button>
+            );
+          })}
+        </nav>
+
+        {/* Slide-Out Side Panel */}
+        <SidePanel
+          open={showSidePanel}
+          activeView={view}
+          user={userProfile}
+          sellerSubscription={sellerSubscription}
+          vipMembership={effectiveVipMembership}
+          vipSettings={vipSettings}
+          tokenBalance={tokenBalance}
+          affordableTokenCount={affordableTokenCount}
+          claimableCount={claimableCount}
+          onClose={() => setShowSidePanel(false)}
+          onNavigate={navigate}
+          onOpenProfileSection={(section) => {
+            setProfileFocusSection(section);
+            navigate('profile');
+          }}
+          onOpenSellerSub={() => setShowSellerSubModal(true)}
+          onRequestAuth={() => setShowAuthModal(true)}
+          onOpenInfo={(key) => navigate(key)}
+        />
+
+        {/* Download Verification Modal */}
+        {downloadTarget && (
+          <DownloadModal
+            app={downloadTarget.app}
+            version={downloadTarget.version}
+            userUid={userProfile?.uid}
+            membershipProof={effectiveVipMembership?.verificationProof}
+            accessPolicy={(() => {
+              if (isAdmin) {
+                return {
+                  vipOnly: false,
+                  eligibleTiers: ['silver', 'gold', 'platinum'] as Array<'silver' | 'gold' | 'platinum'>,
+                };
+              }
+              const vipRes = resolveAppVipAccess({
+                app: downloadTarget.app,
+                membership: effectiveVipMembership,
+                plans: vipPlans,
+                offers: vipOffers,
+                settings: vipSettings,
+                isUnlocked: unlockedIds.has(downloadTarget.app.id),
+              });
+              return {
+                vipOnly: vipRes.isVipOnly || vipRes.isVipTokenExclusive,
+                eligibleTiers: vipRes.eligibleTiers,
+                earlyAccessStartAt: vipRes.earlyAccessStartMs
+                  ? new Date(vipRes.earlyAccessStartMs).toISOString()
+                  : downloadTarget.app.earlyAccessStartAt,
+                publicReleaseAt: vipRes.publicReleaseMs
+                  ? new Date(vipRes.publicReleaseMs).toISOString()
+                  : downloadTarget.app.publicReleaseAt,
+              };
+            })()}
+            onClose={() => setDownloadTarget(null)}
+            onDownloaded={handleDownloaded}
+          />
+        )}
+
+        {/* Auth Modal */}
+        {showAuthModal && (
+          <AuthModal
+            onClose={() => setShowAuthModal(false)}
+            onSuccess={() => {
+              // onAuthStateChanged handles profile & library sync
+            }}
+          />
+        )}
+
+        {/* Seller Subscription Checkout Modal */}
+        {showSellerSubModal && userProfile && (
+          <SellerSubscriptionModal
+            user={userProfile}
+            currentSubscription={sellerSubscription}
+            initialPlanId={sellerSubInitialPlanId}
+            onClose={() => {
+              setShowSellerSubModal(false);
+              setSellerSubInitialPlanId(undefined);
+            }}
+            onSuccess={(nextSub) => {
+              setSellerSubscription(nextSub);
+              setShowSellerSubModal(false);
+              setSellerSubInitialPlanId(undefined);
+              navigate('developer');
+            }}
+          />
+        )}
+
+        {/* Product Purchase Bento Checkout Modal */}
+        {productCheckoutTarget && userProfile && (
+          <ProductCheckoutModal
+            user={userProfile}
+            app={productCheckoutTarget.app}
+            bundledApps={productCheckoutTarget.bundledApps}
+            membership={effectiveVipMembership}
+            plans={vipPlans}
+            offers={vipOffers}
+            settings={vipSettings}
+            isUnlocked={isAdmin || unlockedIds.has(productCheckoutTarget.app.id)}
+            onConfirmPurchase={() =>
+              executePurchaseVipProduct(
+                productCheckoutTarget.app,
+                productCheckoutTarget.bundledApps
+              )
+            }
+            onComplete={(res) => {
+              const resolver = productCheckoutTarget.resolve;
+              setProductCheckoutTarget(null);
+              resolver(res);
+            }}
+            onClose={() => {
+              const resolver = productCheckoutTarget.resolve;
+              setProductCheckoutTarget(null);
+              resolver({ ok: false, message: '' });
+            }}
+          />
+        )}
+
+        {/* In-App Encrypted Chat & Broadcast Communications Modal */}
+        {showChatModal && (
+          <InAppChatModal
+            currentUser={userProfile}
+            isAdmin={isAdmin}
+            developers={developers}
+            onClose={() => setShowChatModal(false)}
+            onRequestAuth={() => setShowAuthModal(true)}
+            initialAppId={chatParams?.appId}
+            initialAppTitle={chatParams?.appTitle}
+            initialRecipientUid={chatParams?.recipientUid}
+            initialRecipientName={chatParams?.recipientName}
+          />
+        )}
+      </div>
+    </ErrorBoundary>
+  );
+}

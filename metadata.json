@@ -1,0 +1,8 @@
+{
+  "name": "Remix VORTEX PREMIUM MARKET ",
+  "description": "Premium Android APK marketplace for discovering, verifying, downloading, reviewing, and managing authorized Android applications and games.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

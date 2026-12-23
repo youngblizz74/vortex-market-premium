@@ -1,0 +1,747 @@
+import { auth } from './firebase';
+import type {
+  ApkExtractedMetadata,
+  ApkIntegrityMeta,
+  AppEntry,
+  VipEligibilitySettings,
+  VipMembership,
+  VipOffer,
+  VipPlan,
+  VipTier,
+} from '../types/marketplace';
+import type { AppVipResolution, EvaluatedMembershipState } from './vipEngine';
+
+async function authHeaders(forceRefresh = false): Promise<Record<string, string>> {
+  const user = auth.currentUser;
+  if (!user) throw new Error('Please sign in to continue.');
+  const token = await user.getIdToken(forceRefresh);
+  return { Authorization: `Bearer ${token}` };
+}
+
+async function optionalAuthHeaders(): Promise<Record<string, string>> {
+  const user = auth.currentUser;
+  if (!user) return {};
+  try {
+    const token = await user.getIdToken();
+    return { Authorization: `Bearer ${token}` };
+  } catch {
+    return {};
+  }
+}
+
+async function parseJsonSafe<T = Record<string, unknown>>(res: Response): Promise<T & { error?: string }> {
+  const text = await res.text();
+  if (!text) return {} as T & { error?: string };
+  try {
+    return JSON.parse(text) as T & { error?: string };
+  } catch {
+    if (res.status === 413) {
+      return { error: 'File exceeds single-request size limit.' } as T & { error?: string };
+    }
+    return { error: `Server error (HTTP ${res.status})` } as T & { error?: string };
+  }
+}
+
+async function fetchWithAuthRetry(input: string, buildInit: (headers: Record<string, string>) => RequestInit): Promise<Response> {
+  let headers = await authHeaders(false);
+  let res = await fetch(input, buildInit(headers));
+  if (res.status === 401 && auth.currentUser) {
+    headers = await authHeaders(true);
+    res = await fetch(input, buildInit(headers));
+  }
+  return res;
+}
+
+export async function fetchCatalogIntegrity(): Promise<Record<string, ApkIntegrityMeta>> {
+  const res = await fetch('/api/catalog/integrity');
+  if (!res.ok) return {};
+  const data = (await res.json()) as { items?: Record<string, ApkIntegrityMeta> };
+  return data.items || {};
+}
+
+export async function checkApkAvailability(storageId: string): Promise<ApkIntegrityMeta> {
+  const res = await fetch(`/api/apks/meta/${encodeURIComponent(storageId)}`);
+  if (!res.ok) {
+    return {
+      storageId,
+      available: false,
+      fileSizeBytes: 0,
+      fileSizeLabel: 'Unavailable',
+      sha256: '',
+    };
+  }
+  return (await res.json()) as ApkIntegrityMeta;
+}
+
+export async function requestSignedDownload(params: {
+  storageId: string;
+  fileName: string;
+  expectedSha256?: string;
+  appId?: string;
+  membershipProof?: string;
+  unlockProof?: string;
+  accessPolicy?: {
+    vipOnly?: boolean;
+    eligibleTiers?: VipTier[];
+    earlyAccessStartAt?: string;
+    publicReleaseAt?: string;
+  };
+}): Promise<{
+  downloadUrl: string;
+  sha256: string;
+  fileSizeBytes: number;
+  fileSizeLabel: string;
+  integrityVerified: boolean;
+  expiresAt: string;
+}> {
+  const extraAuth = await optionalAuthHeaders();
+  const res = await fetch('/api/apks/download-token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...extraAuth },
+    body: JSON.stringify(params),
+  });
+  const data = await parseJsonSafe<{
+    downloadUrl: string;
+    sha256: string;
+    fileSizeBytes: number;
+    fileSizeLabel: string;
+    integrityVerified: boolean;
+    expiresAt: string;
+  }>(res);
+  if (!res.ok) {
+    throw new Error(data.error || 'Could not generate secure download link.');
+  }
+  return data;
+}
+
+const MAX_APK_UPLOAD_BYTES = 500 * 1024 * 1024;
+const DIRECT_APK_THRESHOLD_BYTES = 4 * 1024 * 1024;
+
+export interface PackageScanReport {
+  passed: boolean;
+  checks: string[];
+  isAndroidApk: boolean;
+  archiveValid: boolean;
+  scannedAt: string;
+  reason?: string;
+  apkMetadata?: ApkExtractedMetadata;
+}
+
+export interface UploadedApkResult {
+  storageId: string;
+  fileSizeBytes: number;
+  fileSizeLabel: string;
+  sha256: string;
+  verifiedArchive: boolean;
+  scanReport?: PackageScanReport;
+}
+
+export async function uploadApkFile(
+  file: File,
+  onProgress?: (percent: number) => void
+): Promise<UploadedApkResult> {
+  if (file.size < 1) {
+    throw new Error('The selected file is empty.');
+  }
+  if (file.size > MAX_APK_UPLOAD_BYTES) {
+    throw new Error('File exceeds the 500 MB maximum limit.');
+  }
+
+  const normalizedName = (file.name || '').trim() || 'package.bin';
+
+  // Fast single-request upload for smaller files (<= 4 MB)
+  if (file.size <= DIRECT_APK_THRESHOLD_BYTES) {
+    onProgress?.(20);
+    const res = await fetchWithAuthRetry('/api/apks/upload', (headers) => {
+      const form = new FormData();
+      form.append('apk', file, normalizedName);
+      return { method: 'POST', headers, body: form };
+    });
+    const data = await parseJsonSafe<UploadedApkResult>(res);
+    if (!res.ok) {
+      throw new Error(data.error || 'File upload failed.');
+    }
+    onProgress?.(100);
+    return data;
+  }
+
+  // Chunked upload for larger files (> 4 MB, bypasses 32 MiB proxy limits cleanly)
+  onProgress?.(2);
+  const initRes = await fetchWithAuthRetry('/api/apks/upload/init', (headers) => ({
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...headers },
+    body: JSON.stringify({
+      fileName: normalizedName,
+      fileSizeBytes: file.size,
+      mimeType: file.type || 'application/octet-stream',
+    }),
+  }));
+  const initData = await parseJsonSafe<{ uploadId: string; chunkSizeBytes: number }>(initRes);
+  if (!initRes.ok || !initData.uploadId) {
+    throw new Error(initData.error || 'Could not start file upload.');
+  }
+
+  const chunkSize = initData.chunkSizeBytes || DIRECT_APK_THRESHOLD_BYTES;
+  const totalChunks = Math.ceil(file.size / chunkSize);
+
+  for (let idx = 0; idx < totalChunks; idx += 1) {
+    const start = idx * chunkSize;
+    const end = Math.min(file.size, start + chunkSize);
+    const blob = file.slice(start, end);
+
+    let lastErr: Error | null = null;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        const chunkRes = await fetchWithAuthRetry('/api/apks/upload/chunk', (headers) => {
+          const form = new FormData();
+          form.append('uploadId', initData.uploadId);
+          form.append('chunkIndex', String(idx));
+          form.append('chunk', blob, `chunk-${idx}.bin`);
+          return { method: 'POST', headers, body: form };
+        });
+        const chunkJson = await parseJsonSafe(chunkRes);
+        if (!chunkRes.ok) {
+          throw new Error(chunkJson.error || `Chunk ${idx + 1} failed (HTTP ${chunkRes.status})`);
+        }
+        lastErr = null;
+        break;
+      } catch (err) {
+        lastErr = err instanceof Error ? err : new Error('Chunk upload failed');
+        if (attempt < 2) {
+          await new Promise((r) => setTimeout(r, 500 * (attempt + 1)));
+        }
+      }
+    }
+
+    if (lastErr) {
+      throw lastErr;
+    }
+
+    const pct = Math.min(95, Math.round(((idx + 1) / totalChunks) * 95));
+    onProgress?.(pct);
+  }
+
+  const completeRes = await fetchWithAuthRetry('/api/apks/upload/complete', (headers) => ({
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...headers },
+    body: JSON.stringify({ uploadId: initData.uploadId }),
+  }));
+  const completeData = await parseJsonSafe<UploadedApkResult>(completeRes);
+  if (!completeRes.ok) {
+    throw new Error(completeData.error || 'Could not finalize APK upload.');
+  }
+  onProgress?.(100);
+  return completeData;
+}
+
+export async function uploadImageAsset(file: File): Promise<{ url: string }> {
+  const res = await fetchWithAuthRetry('/api/assets/upload', (headers) => {
+    const form = new FormData();
+    form.append('image', file);
+    return { method: 'POST', headers, body: form };
+  });
+  const data = await parseJsonSafe<{ url: string }>(res);
+  if (!res.ok) {
+    throw new Error(data.error || 'Image upload failed.');
+  }
+  return data;
+}
+
+// ================== VIP SERVER VERIFICATION API WRAPPERS ==================
+
+export async function createVipCheckoutIntent(params: {
+  plan: VipPlan;
+  durationMonths: number;
+  termsAccepted: boolean;
+  provider: string;
+  idempotencyKey: string;
+  isRenewal?: boolean;
+  isUpgrade?: boolean;
+  countryOverride?: string;
+  settings: VipEligibilitySettings;
+  userMeta?: {
+    emailVerified?: boolean;
+    phoneVerified?: boolean;
+    country?: string;
+    vipBlocked?: boolean;
+    createdAtMs?: number;
+  };
+  currentMembership?: VipMembership | null;
+}): Promise<{
+  paymentId: string;
+  idempotencyKey: string;
+  amount: number;
+  taxAmount: number;
+  totalAmount: number;
+  currency: string;
+  provider: string;
+  estimatedStartAtMs: number;
+  estimatedExpiresAtMs: number;
+  graceEndsAtMs: number;
+  intentToken: string;
+}> {
+  const headers = await authHeaders();
+  const res = await fetch('/api/vip/checkout/create', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...headers },
+    body: JSON.stringify(params),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Unable to initiate VIP checkout.');
+  }
+  return data;
+}
+
+export async function verifyVipCheckoutPayment(params: {
+  intentToken: string;
+  simulateFailure?: boolean;
+  sandboxReference?: string;
+}): Promise<{
+  verified: boolean;
+  status: 'active' | 'payment_failed';
+  paymentId: string;
+  planId?: string;
+  planName?: string;
+  tier?: VipTier;
+  durationMonths?: number;
+  amount?: number;
+  taxAmount?: number;
+  totalAmount?: number;
+  currency?: string;
+  provider?: string;
+  idempotencyKey?: string;
+  transactionRef: string;
+  activatedAtMs?: number;
+  expiresAtMs?: number;
+  graceEndsAtMs?: number;
+  isRenewal?: boolean;
+  isUpgrade?: boolean;
+  previousTier?: VipTier;
+  verificationProof?: string;
+  verificationSignature: string;
+  verifiedAtMs?: number;
+  failureReason?: string;
+}> {
+  const headers = await authHeaders();
+  const res = await fetch('/api/vip/checkout/verify', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...headers },
+    body: JSON.stringify(params),
+  });
+  const data = await res.json();
+  if (!res.ok && res.status !== 402) {
+    throw new Error(data.error || 'Payment verification failed.');
+  }
+  return data;
+}
+
+export async function evaluateMembershipOnServer(params: {
+  membership: VipMembership | null;
+  settings: VipEligibilitySettings;
+}): Promise<EvaluatedMembershipState> {
+  const headers = await authHeaders();
+  const res = await fetch('/api/vip/membership/evaluate', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...headers },
+    body: JSON.stringify(params),
+  });
+  if (!res.ok) {
+    throw new Error('Could not evaluate VIP membership on server.');
+  }
+  return (await res.json()) as EvaluatedMembershipState;
+}
+
+export async function requestVipPriceQuote(params: {
+  app: AppEntry;
+  membership: VipMembership | null;
+  plans: VipPlan[];
+  offers: VipOffer[];
+  settings: VipEligibilitySettings;
+  isUnlocked: boolean;
+}): Promise<AppVipResolution & { quoteToken: string }> {
+  const headers = await authHeaders();
+  const res = await fetch('/api/vip/offers/quote', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...headers },
+    body: JSON.stringify(params),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Could not compute VIP price quote.');
+  }
+  return data;
+}
+
+export async function completeVipProductOrder(params: {
+  quoteToken: string;
+  idempotencyKey: string;
+  isVipSellerActive: boolean;
+  vipSellerCommissionRate: number;
+  standardSellerCommissionRate: number;
+  simulateFailure?: boolean;
+}): Promise<{
+  orderId: string;
+  appId: string;
+  listPriceUsd: number;
+  discountAppliedUsd: number;
+  finalPaidUsd: number;
+  vipOfferId: string;
+  vipTierAtPurchase: VipTier | 'none';
+  isVipSellerAtPurchase: boolean;
+  platformCommissionRate: number;
+  platformFeeUsd: number;
+  sellerNetEarningsUsd: number;
+  verificationSignature: string;
+  unlockProof: string;
+  status: 'completed';
+}> {
+  const headers = await authHeaders();
+  const res = await fetch('/api/vip/orders/complete', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...headers },
+    body: JSON.stringify(params),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Order payment failed.');
+  }
+  return data;
+}
+
+// ================== SELLER SUBSCRIPTION SERVER API WRAPPERS ==================
+
+export async function createSellerCheckoutIntent(params: {
+  planId: string;
+  provider: string;
+  termsAccepted: boolean;
+  idempotencyKey: string;
+  currentExpiresAtMs?: number;
+}): Promise<{
+  paymentId: string;
+  planId: string;
+  planName: string;
+  billingMonths: number;
+  amount: number;
+  currency: string;
+  provider: string;
+  activatedAtMs: number;
+  expiresAtMs: number;
+  intentToken: string;
+}> {
+  const headers = await authHeaders();
+  const res = await fetch('/api/seller/subscription/create', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...headers },
+    body: JSON.stringify(params),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Unable to initiate Seller Subscription checkout.');
+  }
+  return data;
+}
+
+export async function verifySellerCheckoutPayment(params: {
+  intentToken: string;
+  simulateFailure?: boolean;
+}): Promise<{
+  verified: boolean;
+  status: 'active' | 'payment_failed';
+  paymentId: string;
+  planId?: string;
+  planName?: string;
+  billingMonths?: number;
+  amount?: number;
+  currency?: string;
+  provider?: string;
+  activatedAtMs?: number;
+  expiresAtMs?: number;
+  transactionRef: string;
+  verificationProof?: string;
+  failureReason?: string;
+}> {
+  const headers = await authHeaders();
+  const res = await fetch('/api/seller/subscription/verify', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...headers },
+    body: JSON.stringify(params),
+  });
+  const data = await res.json();
+  if (!res.ok && res.status !== 402) {
+    throw new Error(data.error || 'Seller payment verification failed.');
+  }
+  return data;
+}
+
+// ================== MOBILE MONEY STK PUSH / PIN CONFIRMATION WRAPPERS ==================
+
+export interface MobileMoneyPushResponse {
+  txId: string;
+  status: 'pending_pin' | 'succeeded' | 'failed' | 'expired';
+  mode: 'live' | 'sandbox';
+  carrierName: string;
+  carrierCode?: string;
+  maskedPhone: string;
+  reference: string;
+  message?: string;
+  failureReason?: string;
+}
+
+export class GatewayInitiationError extends Error {
+  canUseSandboxFallback: boolean;
+  gateway?: string;
+
+  constructor(message: string, options?: { canUseSandboxFallback?: boolean; gateway?: string }) {
+    super(message);
+    this.name = 'GatewayInitiationError';
+    this.canUseSandboxFallback = Boolean(options?.canUseSandboxFallback);
+    this.gateway = options?.gateway;
+  }
+}
+
+export async function initiateMobileMoneyPush(params: {
+  provider: string;
+  phoneNumber: string;
+  itemTitle: string;
+  amountUsd: number;
+  currency?: string;
+  forceSandbox?: boolean;
+}): Promise<MobileMoneyPushResponse> {
+  const headers = await authHeaders();
+  const res = await fetch('/api/payments/mobile-money/initiate', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...headers },
+    body: JSON.stringify(params),
+  });
+  const data = (await res.json()) as Partial<MobileMoneyPushResponse> & {
+    error?: string;
+    canUseSandboxFallback?: boolean;
+    gateway?: string;
+  };
+  if (!res.ok) {
+    throw new GatewayInitiationError(data.error || 'Could not send mobile money PIN prompt.', {
+      canUseSandboxFallback: data.canUseSandboxFallback,
+      gateway: data.gateway,
+    });
+  }
+  return data as MobileMoneyPushResponse;
+}
+
+export async function pollMobileMoneyStatus(txId: string): Promise<MobileMoneyPushResponse> {
+  const headers = await authHeaders();
+  const res = await fetch(`/api/payments/mobile-money/status/${encodeURIComponent(txId)}`, {
+    method: 'GET',
+    headers,
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Could not check payment status.');
+  }
+  return data as MobileMoneyPushResponse;
+}
+
+export async function confirmSandboxMobileMoneyPin(params: {
+  txId: string;
+  action: 'confirm' | 'cancel';
+  pin?: string;
+}): Promise<MobileMoneyPushResponse> {
+  const headers = await authHeaders();
+  const res = await fetch('/api/payments/mobile-money/sandbox-confirm', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...headers },
+    body: JSON.stringify(params),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Could not confirm PIN.');
+  }
+  return data as MobileMoneyPushResponse;
+}
+
+// ================== UNIFIED GATEWAY INITIATION & STATUS WRAPPERS ==================
+
+export interface UnifiedGatewayResponse {
+  mode: 'live' | 'sandbox';
+  gateway: string;
+  reference: string;
+  provider: string;
+  message: string;
+}
+
+export async function initiateUnifiedGatewayPayment(params: {
+  methodKind: 'card' | 'paypal' | 'bank' | 'crypto' | 'wallet' | 'custom';
+  provider: string;
+  itemTitle: string;
+  amountUsd: number;
+  currency?: string;
+  accountHint?: string;
+  forceSandbox?: boolean;
+}): Promise<UnifiedGatewayResponse> {
+  const headers = await authHeaders();
+  const res = await fetch('/api/payments/gateway/initiate', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...headers },
+    body: JSON.stringify(params),
+  });
+  const data = (await res.json()) as Partial<UnifiedGatewayResponse> & {
+    error?: string;
+    canUseSandboxFallback?: boolean;
+    gateway?: string;
+  };
+  if (!res.ok) {
+    throw new GatewayInitiationError(data.error || 'Payment gateway authentication failed.', {
+      canUseSandboxFallback: data.canUseSandboxFallback,
+      gateway: data.gateway,
+    });
+  }
+  return data as UnifiedGatewayResponse;
+}
+
+export interface PaymentGatewayEntry {
+  label: string;
+  live: boolean;
+  mode: string;
+}
+
+export interface AllGatewaysStatus {
+  gateways: {
+    azampay: PaymentGatewayEntry;
+    flutterwave: PaymentGatewayEntry;
+    stripe: PaymentGatewayEntry;
+    paypal: PaymentGatewayEntry;
+    bankCrypto: PaymentGatewayEntry;
+    whatsapp: PaymentGatewayEntry;
+  };
+}
+
+export async function fetchPaymentGatewaysStatus(): Promise<AllGatewaysStatus> {
+  const res = await fetch('/api/payments/gateways/status', { method: 'GET' });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Could not load gateway status.');
+  }
+  return data as AllGatewaysStatus;
+}
+
+// ================== WHATSAPP PAYMENT ALERTS WRAPPERS ==================
+
+export interface WhatsAppAlertStatus {
+  recipient: string;
+  autoDeliveryConfigured: boolean;
+  mode: 'meta_cloud' | 'twilio' | 'callmebot' | 'unconfigured';
+}
+
+export interface WhatsAppTestAlertResult extends WhatsAppAlertStatus {
+  sent: boolean;
+  message: string;
+}
+
+export async function fetchWhatsAppStatus(): Promise<WhatsAppAlertStatus> {
+  const res = await fetch('/api/payments/whatsapp/status', { method: 'GET' });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Could not load WhatsApp alert status.');
+  }
+  return data as WhatsAppAlertStatus;
+}
+
+export async function sendWhatsAppTestAlert(): Promise<WhatsAppTestAlertResult> {
+  const headers = await authHeaders();
+  const res = await fetch('/api/payments/whatsapp/test', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...headers },
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Could not send test alert.');
+  }
+  return data as WhatsAppTestAlertResult;
+}
+
+// ================== WEBHOOK DIAGNOSTICS, STORAGE VAULT & EMAIL NOTIFICATIONS ==================
+
+export interface WebhookLogEntry {
+  id: string;
+  gateway: 'stripe' | 'paypal' | 'flutterwave' | 'mobile_money';
+  eventType: string;
+  reference: string;
+  status: string;
+  verified: boolean;
+  receivedAt: string;
+}
+
+export interface WebhookDiagnosticsStatus {
+  webhooks: {
+    mobileMoney: { endpoint: string; secretConfigured: boolean };
+    stripe: { endpoint: string; secretConfigured: boolean };
+    paypal: { endpoint: string; secretConfigured: boolean };
+    flutterwave: { endpoint: string; secretConfigured: boolean };
+  };
+  recentEvents: WebhookLogEntry[];
+}
+
+export async function fetchWebhookDiagnostics(): Promise<WebhookDiagnosticsStatus> {
+  const headers = await authHeaders();
+  const res = await fetch('/api/payments/webhooks/status', {
+    method: 'GET',
+    headers,
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Could not load webhook diagnostics.');
+  }
+  return data as WebhookDiagnosticsStatus;
+}
+
+export interface StorageVaultStatus {
+  backend: 'gcs' | 'local_vault';
+  cloudBucketConfigured: boolean;
+  gcsBucketName: string;
+  publicStorageBaseUrl: string;
+  apkCount: number;
+  apkTotalBytes: number;
+  apkTotalLabel: string;
+  assetCount: number;
+  assetTotalBytes: number;
+  assetTotalLabel: string;
+  showcaseVerifiedCount: number;
+  checkedAt: string;
+}
+
+export async function fetchStorageStatus(): Promise<StorageVaultStatus> {
+  const headers = await authHeaders();
+  const res = await fetch('/api/storage/status', {
+    method: 'GET',
+    headers,
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Could not load storage vault diagnostics.');
+  }
+  return data as StorageVaultStatus;
+}
+
+export async function sendNotificationEmail(params: {
+  recipientEmail: string;
+  subject: string;
+  title: string;
+  message: string;
+  ctaLabel?: string;
+}): Promise<{ sent: boolean; provider: string }> {
+  try {
+    const headers = await authHeaders();
+    const res = await fetch('/api/notifications/email', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...headers },
+      body: JSON.stringify(params),
+    });
+    const data = await res.json().catch(() => ({}));
+    return {
+      sent: Boolean(res.ok && data.sent),
+      provider: String(data.provider || 'unconfigured'),
+    };
+  } catch {
+    return { sent: false, provider: 'unconfigured' };
+  }
+}
