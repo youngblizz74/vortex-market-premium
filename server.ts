@@ -984,7 +984,7 @@ app.use(
     contentSecurityPolicy: false,
     crossOriginEmbedderPolicy: false,
     crossOriginOpenerPolicy: false,
-    frameguard: false,
+    frameguard: { action: 'deny' },
   })
 );
 interface RawBodyRequest extends Request {
@@ -2002,6 +2002,13 @@ const vipOrderCompleteSchema = z.object({
 });
 
 app.post('/api/vip/orders/complete', requireAuth, (req: AuthedRequest, res: Response) => {
+  // This handler currently creates signed order receipts without a captured
+  // provider payment. Keep it unavailable in production until server-side
+  // payment capture and authoritative order persistence are implemented.
+  if (IS_PROD) {
+    res.status(503).json({ error: 'VIP product checkout is not production-enabled. A verified payment capture is required.' });
+    return;
+  }
   const parsed = vipOrderCompleteSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Invalid VIP order completion request.' });
@@ -3314,6 +3321,12 @@ app.post(
         });
         return;
       }
+    }
+
+    // Never silently downgrade a production payment into a sandbox success.
+    if (IS_PROD) {
+      res.status(503).json({ error: 'No live payment provider is configured for this method. Sandbox fallback is disabled in production.' });
+      return;
     }
 
     // Standard sandbox / manual reference confirmation for Card, PayPal, Bank, Crypto, or Wallet
