@@ -1331,6 +1331,13 @@ service cloud.firestore {
         && incoming().buyerUid == request.auth.uid
         && incoming().status == 'pending'
         && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/vipOrders/$(incoming().orderId))
+        && get(/databases/$(database)/documents/vipOrders/$(incoming().orderId)).data.uid == request.auth.uid
+        && get(/databases/$(database)/documents/vipOrders/$(incoming().orderId)).data.status == 'completed'
+        && get(/databases/$(database)/documents/vipOrders/$(incoming().orderId)).data.appId == incoming().appId
+        && get(/databases/$(database)/documents/vipOrders/$(incoming().orderId)).data.developerOwnerUid == incoming().developerOwnerUid
+        && get(/databases/$(database)/documents/vipOrders/$(incoming().orderId)).data.finalPaidUsd == incoming().amountUsd
+        && incoming().orderCreatedAtMs == get(/databases/$(database)/documents/vipOrders/$(incoming().orderId)).data.createdAt.toMillis()
         && (request.time.toMillis() - incoming().orderCreatedAtMs) <= 86400000;
       allow update: if isAdmin() && isValidId(refundId)
         && isValidRefundRequest(incoming(), refundId)
