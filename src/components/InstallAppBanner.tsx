@@ -31,7 +31,7 @@ export function InstallAppBanner({ appMode = 'user' }: InstallAppBannerProps) {
   const appTitle = appMode === 'admin' ? 'Install Vortex Admin' : 'Install Vortex Market';
   const appDescription = appMode === 'admin'
     ? 'Add the Vortex Admin workspace to your home screen for quick, full-screen access.'
-    : '{appDescription}';
+    : 'Add Vortex to your home screen for a full-screen app experience.';
   const [showBanner, setShowBanner] = useState(false);
   const [showInstructions, setShowInstructions] = useState(false);
   const [deferredPrompt, setDeferredPrompt] = useState<InstallPromptEvent | null>(null);
@@ -96,7 +96,7 @@ export function InstallAppBanner({ appMode = 'user' }: InstallAppBannerProps) {
   return (
     <>
       {showBanner && (
-        <aside className="fixed bottom-4 left-4 right-4 sm:left-auto sm:right-6 sm:max-w-md z-[100] rounded-2xl border border-emerald-500/35 bg-[#13161D]/95 p-4 shadow-2xl backdrop-blur-xl" aria-label="Install Vortex Market">
+        <aside className="fixed bottom-4 left-4 right-4 sm:left-auto sm:right-6 sm:max-w-md z-[100] rounded-2xl border border-emerald-500/35 bg-[#13161D]/95 p-4 shadow-2xl backdrop-blur-xl" aria-label={appTitle}>
           <div className="flex items-start gap-3.5">
             <div className="w-11 h-11 rounded-xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400 shrink-0">
               <Download className="w-5 h-5" />
@@ -109,7 +109,7 @@ export function InstallAppBanner({ appMode = 'user' }: InstallAppBannerProps) {
                 </button>
               </div>
               <p className="text-xs text-[#9CA3AF] mt-1 leading-relaxed">
-                Add Vortex to your home screen for a full-screen app experience.
+                {appDescription}
               </p>
               <div className="mt-3 flex items-center gap-2">
                 <button type="button" onClick={handleInstall} className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-[#0D0F13] text-xs font-bold transition-colors flex items-center gap-1.5">
