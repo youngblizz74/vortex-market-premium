@@ -14,6 +14,7 @@ This review covers the public marketplace, standalone Admin Console, Express API
 - Prevent clients from directly creating VIP/Seller memberships, payment ledger entries, completed VIP orders, token redemptions, and non-free app unlocks.
 - Restrict reward-wallet mutations and VIP offer quota changes to trusted Admin/backend writers.
 - Restrict user-created notifications to the user's own supported notification types; public release/update notices are Admin-only.
+- Require sign-in before issuing an APK download token and restrict merchant WhatsApp diagnostics to Admin.
 - Restrict audit-log creation and order creation to Admin/backend workflows.
 - Restrict payout requests to pending status; a client can no longer mark a payout as completed.
 - Disable simulated VIP/Seller payment verification and VIP product-order completion in production.
@@ -57,7 +58,7 @@ Before production uploads, migrate files to Cloud Storage, store upload/session 
 
 ### 5. Download authorization
 
-The download-token endpoint currently accepts optional authentication and relies partly on access-policy fields supplied by the client. Production authorization must load the canonical app/package record on the server and derive pricing, VIP policy, release windows, ownership, and entitlement from trusted data. Never trust client-provided access policy as the source of truth.
+The download-token endpoint now requires a signed-in Firebase user. However, it still relies partly on app/access-policy fields supplied by the client and does not load the canonical app/package record server-side. Production authorization must derive pricing, VIP policy, release windows, ownership, and entitlement from trusted data. Never trust client-provided access policy as the source of truth.
 
 ### 6. Admin security
 
