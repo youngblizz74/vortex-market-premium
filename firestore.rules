@@ -771,48 +771,27 @@ service cloud.firestore {
           && incoming().claimedAchievements is list
           && incoming().claimedAchievements.size() == 0
           && incoming().updatedAt == request.time;
-        allow update: if isSignedIn() && docId == 'summary'
+        // Token balances, achievements and referral credits are authoritative
+        // entitlements. Only trusted Admin/backend workflows may mutate them.
+        allow update: if isAdmin() && docId == 'summary'
           && incoming().uid == existing().uid
           && incoming().referralCode == existing().referralCode
-          && (
-            isAdmin() ||
-            (
-              isOwner(uid)
-              && incoming().tokenBalance is number && incoming().tokenBalance >= 0
-              && incoming().totalEarned is number && incoming().totalEarned >= existing().totalEarned
-              && incoming().totalEarned - existing().totalEarned <= 150
-              && incoming().totalSpent is number && incoming().totalSpent >= existing().totalSpent
-              && incoming().referralCount == existing().referralCount
-              && incoming().claimedAchievements is list && incoming().claimedAchievements.size() <= 50
-              && incoming().updatedAt == request.time
-              && incoming().diff(existing()).affectedKeys().hasOnly(['tokenBalance', 'totalEarned', 'totalSpent', 'referredByCode', 'claimedAchievements', 'updatedAt'])
-            ) ||
-            (
-              isOwner(uid)
-              && incoming().diff(existing()).affectedKeys().hasOnly(['referralCount', 'tokenBalance', 'totalEarned', 'updatedAt'])
-              && incoming().referralCount == existing().referralCount + 1
-              && incoming().tokenBalance == existing().tokenBalance + 30
-              && incoming().totalEarned == existing().totalEarned + 30
-              && incoming().updatedAt == request.time
-            )
-          );
+          && incoming().updatedAt == request.time;
         allow delete: if isAdmin();
       }
 
       // Apps unlocked permanently by user via tokens, VIP offers, or purchase
       match /unlockedApps/{appId} {
         allow get, list: if isOwner(uid) || isAdmin();
-        allow create, update: if isOwner(uid) && isValidId(appId)
+        // Users may mark only genuinely free apps as unlocked. Paid, token and
+        // VIP entitlements must be granted by a trusted backend/Admin workflow.
+        allow create: if isValidId(appId) && incoming().appId == appId
+          && isOwner(uid)
           && incoming().keys().hasAll(['appId', 'pricingType', 'unlockedAt'])
-          && incoming().keys().hasOnly(['appId', 'pricingType', 'tokenCost', 'source', 'orderId', 'amountPaidUsd', 'vipOfferId', 'unlockedAt'])
-          && incoming().appId == appId
-          && incoming().pricingType in ['free', 'paid', 'token']
-          && (!( 'tokenCost' in incoming()) || (incoming().tokenCost is number && incoming().tokenCost >= 0))
-          && (!( 'source' in incoming()) || incoming().source in ['token', 'paid', 'vip_token_offer', 'vip_bundle', 'vip_bonus'])
-          && isOptStr(incoming(), 'orderId', 128)
-          && (!( 'amountPaidUsd' in incoming()) || (incoming().amountPaidUsd is number && incoming().amountPaidUsd >= 0))
-          && isOptStr(incoming(), 'vipOfferId', 128)
+          && incoming().keys().hasOnly(['appId', 'pricingType', 'unlockedAt'])
+          && incoming().pricingType == 'free'
           && incoming().unlockedAt == request.time;
+        allow update: if isAdmin();
         allow delete: if isAdmin();
       }
     }
@@ -1076,17 +1055,9 @@ service cloud.firestore {
     match /vipMemberships/{uid} {
       allow get: if isOwner(uid) || isAdmin();
       allow list: if isAdmin();
-      allow create: if isValidId(uid) && isValidVipMembership(incoming(), uid)
-        && (
-          isAdmin() ||
-          (
-            isOwner(uid)
-            && incoming().blockedFromVip != true
-            && incoming().verificationProof.size() >= 32
-            && incoming().createdAt == request.time
-            && incoming().updatedAt == request.time
-          )
-        );
+      // Membership creation/activation is privileged. Firestore Rules cannot
+      // cryptographically verify a client-supplied proof string.
+      allow create: if isAdmin() && isValidId(uid) && isValidVipMembership(incoming(), uid);
       allow update: if isValidId(uid) && isValidVipMembership(incoming(), uid)
         && incoming().uid == existing().uid
         && incoming().createdAt == existing().createdAt
@@ -1105,12 +1076,6 @@ service cloud.firestore {
                 && incoming().expiresAtMs == existing().expiresAtMs
                 && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'autoRenew', 'cancelledAtMs', 'sentReminderDays', 'renewalRequestedAtMs', 'updatedAt'])
                 && incoming().status in ['active', 'expiring_soon', 'expired', 'cancelled', 'renewal_pending']
-              ) ||
-              // Server-verified renewal or tier upgrade (requires fresh verificationProof & lastPaymentId)
-              (
-                incoming().verificationProof != existing().verificationProof
-                && incoming().lastPaymentId != existing().lastPaymentId
-                && incoming().verificationProof.size() >= 32
               )
             )
           )
@@ -1122,9 +1087,8 @@ service cloud.firestore {
     match /vipPayments/{paymentId} {
       allow get: if isAdmin() || (isSignedIn() && resource != null && resource.data.uid == request.auth.uid);
       allow list: if isAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid);
-      allow create: if isSignedIn() && isValidId(paymentId)
+      allow create: if isAdmin() && isValidId(paymentId)
         && isValidVipPayment(incoming(), paymentId)
-        && (isAdmin() || incoming().uid == request.auth.uid)
         && incoming().createdAt == request.time;
       allow update: if isAdmin() && isValidId(paymentId) && isValidVipPayment(incoming(), paymentId);
       allow delete: if false;
@@ -1150,17 +1114,8 @@ service cloud.firestore {
         && isValidVipOffer(incoming(), offerId)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isValidId(offerId) && isValidVipOffer(incoming(), offerId)
-        && (
-          isAdmin() ||
-          (
-            isSignedIn()
-            && incoming().diff(existing()).affectedKeys().hasOnly(['claimedCount', 'updatedAt'])
-            && incoming().claimedCount == existing().claimedCount + 1
-            && (existing().maxQuantity == 0 || incoming().claimedCount <= existing().maxQuantity)
-            && incoming().updatedAt == request.time
-          )
-        );
+      allow update: if isAdmin() && isValidId(offerId)
+        && isValidVipOffer(incoming(), offerId);
       allow delete: if isAdmin();
     }
 
@@ -1177,9 +1132,8 @@ service cloud.firestore {
     match /vipOrders/{orderId} {
       allow get: if isAdmin() || (isSignedIn() && resource != null && (resource.data.uid == request.auth.uid || resource.data.developerOwnerUid == request.auth.uid));
       allow list: if isAdmin() || (isSignedIn() && (resource.data.uid == request.auth.uid || resource.data.developerOwnerUid == request.auth.uid));
-      allow create: if isSignedIn() && isValidId(orderId)
+      allow create: if isAdmin() && isValidId(orderId)
         && isValidVipOrder(incoming(), orderId)
-        && (isAdmin() || incoming().uid == request.auth.uid)
         && incoming().createdAt == request.time;
       allow update: if isAdmin()
         && incoming().diff(existing()).affectedKeys().hasOnly(['status'])
@@ -1191,11 +1145,10 @@ service cloud.firestore {
     match /vipRedemptions/{redemptionId} {
       allow get: if isAdmin() || (isSignedIn() && resource != null && resource.data.uid == request.auth.uid);
       allow list: if isAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid);
-      allow create: if isSignedIn() && isValidId(redemptionId)
+      allow create: if isAdmin() && isValidId(redemptionId)
         && incoming().keys().hasAll(['id', 'uid', 'offerId', 'offerTitle', 'appId', 'appTitle', 'redemptionType', 'tokensSpent', 'discountUsd', 'createdAt'])
         && incoming().keys().hasOnly(['id', 'uid', 'offerId', 'offerTitle', 'appId', 'appTitle', 'redemptionType', 'tokensSpent', 'discountUsd', 'vipTierAtRedemption', 'createdAt'])
         && incoming().id == redemptionId
-        && (isAdmin() || incoming().uid == request.auth.uid)
         && incoming().tokensSpent is number && incoming().tokensSpent >= 0
         && incoming().discountUsd is number && incoming().discountUsd >= 0
         && incoming().createdAt == request.time;
@@ -1227,17 +1180,7 @@ service cloud.firestore {
     match /sellerSubscriptions/{uid} {
       allow get: if isOwner(uid) || isAdmin();
       allow list: if isAdmin();
-      allow create: if isValidId(uid) && isValidSellerSubscription(incoming(), uid)
-        && (
-          isAdmin() ||
-          (
-            isOwner(uid)
-            && incoming().status == 'active'
-            && incoming().verificationProof.size() >= 32
-            && incoming().createdAt == request.time
-            && incoming().updatedAt == request.time
-          )
-        );
+      allow create: if isAdmin() && isValidId(uid) && isValidSellerSubscription(incoming(), uid);
       allow update: if isValidId(uid) && isValidSellerSubscription(incoming(), uid)
         && incoming().uid == existing().uid
         && incoming().createdAt == existing().createdAt
@@ -1253,11 +1196,6 @@ service cloud.firestore {
                 && incoming().expiresAtMs == existing().expiresAtMs
                 && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'autoRenew', 'cancelledAtMs', 'updatedAt'])
                 && incoming().status in ['active', 'cancelled', 'expired']
-              ) ||
-              (
-                incoming().verificationProof != existing().verificationProof
-                && incoming().lastPaymentId != existing().lastPaymentId
-                && incoming().verificationProof.size() >= 32
               )
             )
           )
