@@ -23,7 +23,15 @@ function wasRecentlyDismissed() {
   }
 }
 
-export function InstallAppBanner() {
+interface InstallAppBannerProps {
+  appMode?: 'admin' | 'user';
+}
+
+export function InstallAppBanner({ appMode = 'user' }: InstallAppBannerProps) {
+  const appTitle = appMode === 'admin' ? 'Install Vortex Admin' : 'Install Vortex Market';
+  const appDescription = appMode === 'admin'
+    ? 'Add the Vortex Admin workspace to your home screen for quick, full-screen access.'
+    : '{appDescription}';
   const [showBanner, setShowBanner] = useState(false);
   const [showInstructions, setShowInstructions] = useState(false);
   const [deferredPrompt, setDeferredPrompt] = useState<InstallPromptEvent | null>(null);
@@ -95,7 +103,7 @@ export function InstallAppBanner() {
             </div>
             <div className="flex-1 min-w-0">
               <div className="flex items-center justify-between gap-2">
-                <h4 className="font-display text-sm font-bold text-white">Install Vortex Market</h4>
+                <h4 className="font-display text-sm font-bold text-white">{appTitle}</h4>
                 <button type="button" onClick={dismiss} className="text-[#9CA3AF] hover:text-white p-1" aria-label="Close install banner">
                   <X className="w-4 h-4" />
                 </button>
@@ -125,7 +133,7 @@ export function InstallAppBanner() {
             <div className="flex items-center justify-between gap-3">
               <div className="flex items-center gap-2.5">
                 <div className="w-10 h-10 rounded-xl bg-emerald-500/15 flex items-center justify-center text-emerald-400"><Smartphone className="w-5 h-5" /></div>
-                <h3 id="vortex-install-title" className="font-display text-base font-bold text-white">Install Vortex Market</h3>
+                <h3 id="vortex-install-title" className="font-display text-base font-bold text-white">{appTitle}</h3>
               </div>
               <button type="button" onClick={() => setShowInstructions(false)} className="p-2 text-[#9CA3AF] hover:text-white" aria-label="Close instructions"><X className="w-5 h-5" /></button>
             </div>
