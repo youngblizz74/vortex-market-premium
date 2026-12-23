@@ -31,20 +31,13 @@ export async function requestSellerPayout(params: {
 }): Promise<SellerPayout> {
   const payoutId = `payout-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
   const cleanAmountUsd = Math.round(Number(params.amountUsd || 0) * 100) / 100;
+  if (!Number.isFinite(cleanAmountUsd) || cleanAmountUsd < 10 || cleanAmountUsd > 100000) {
+    throw new Error('Payout amount must be between $10 and $100,000.');
+  }
   const amountTzs = Math.round(cleanAmountUsd * USD_TO_TZS_RATE);
 
-  // Authoritative check against user's live Firestore document so stale state never misfires
-  let isAutoEnabled = false;
-  try {
-    const userSnap = await getDoc(doc(db, 'users', params.sellerUid));
-    if (userSnap.exists()) {
-      isAutoEnabled = Boolean((userSnap.data() as UserPrivate).autoPayoutEnabled);
-    }
-  } catch {
-    isAutoEnabled = false;
-  }
-
-  const autoRef = isAutoEnabled ? `AUTO-${payoutId.slice(-8).toUpperCase()}` : '';
+  // A client must never mark its own payout as completed. Automatic disbursement
+  // stays disabled until a server-side payment-provider transfer is confirmed.
   const payload: Record<string, unknown> = {
     id: payoutId,
     sellerUid: params.sellerUid,
@@ -58,11 +51,9 @@ export async function requestSellerPayout(params: {
     accountNumber: (params.accountNumber || '').slice(0, 60),
     accountName: (params.accountName || '').slice(0, 120),
     bankName: (params.bankName || '').slice(0, 80),
-    status: isAutoEnabled ? 'completed' : 'pending',
-    autoApproved: isAutoEnabled,
-    transactionRef: autoRef,
+    status: 'pending',
+    autoApproved: false,
     createdAt: serverTimestamp(),
-    ...(isAutoEnabled ? { processedAt: serverTimestamp() } : {}),
   };
 
   try {
@@ -72,36 +63,22 @@ export async function requestSellerPayout(params: {
     await createNotification({
       recipientUid: params.sellerUid,
       type: 'payout_update',
-      title: isAutoEnabled
-        ? `Auto-Payout Disbursed: $${cleanAmountUsd.toFixed(2)}`
-        : `Payout Request Submitted: $${cleanAmountUsd.toFixed(2)}`,
-      message: isAutoEnabled
-        ? `Auto-Payout approved ($${cleanAmountUsd.toFixed(2)} / ${amountTzs.toLocaleString()} TZS) to ${dest}. Ref: ${autoRef}.`
-        : `Your withdrawal of $${cleanAmountUsd.toFixed(2)} (${amountTzs.toLocaleString()} TZS) to ${dest} is waiting for Admin approval.`,
+      title: `Payout Request Submitted: $${cleanAmountUsd.toFixed(2)}`,
+      message: `Your withdrawal of $${cleanAmountUsd.toFixed(2)} (${amountTzs.toLocaleString()} TZS) to ${dest} is waiting for Admin review. Funds are not marked as sent until a transfer is confirmed.`,
     }).catch(() => {});
-
-    if (params.sellerEmail && isAutoEnabled) {
-      void sendNotificationEmail({
-        recipientEmail: params.sellerEmail,
-        subject: `Auto-Payout Completed ($${cleanAmountUsd.toFixed(2)}) — Vortex Market`,
-        title: 'Your Seller Earnings Have Been Disbursed',
-        message: `Your automatic payout of $${cleanAmountUsd.toFixed(2)} USD (${amountTzs.toLocaleString()} TZS) via ${params.payoutMethod.toUpperCase()} to ${dest} has been processed. Reference: ${autoRef}.`,
-      }).catch(() => {});
-    }
 
     await writeAuditLog({
       actorUid: params.sellerUid,
       actorLabel: params.sellerEmail,
-      action: isAutoEnabled ? 'seller_payout_auto_approved' : 'seller_payout_requested',
+      action: 'seller_payout_requested',
       targetType: 'sellerPayout',
       targetId: payoutId,
-      details: `${isAutoEnabled ? 'Auto-disbursed' : 'Requested'} $${cleanAmountUsd.toFixed(2)} (${amountTzs.toLocaleString()} TZS) via ${params.payoutMethod} -> ${dest}`,
+      details: `Requested $${cleanAmountUsd.toFixed(2)} (${amountTzs.toLocaleString()} TZS) via ${params.payoutMethod} -> ${dest}`,
     }).catch(() => {});
 
     return {
       ...(payload as unknown as SellerPayout),
       createdAt: new Date(),
-      ...(isAutoEnabled ? { processedAt: new Date() } : {}),
     };
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, `sellerPayouts/${payoutId}`);
