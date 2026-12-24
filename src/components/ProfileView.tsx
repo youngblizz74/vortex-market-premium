@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { sendEmailVerification, sendPasswordResetEmail, signOut } from 'firebase/auth';
+import { sendEmailVerification, signOut } from 'firebase/auth';
 import {
   BellRing,
   Camera,
@@ -17,7 +17,8 @@ import {
   Store,
   X,
 } from 'lucide-react';
-import { auth } from '../lib/firebase';
+import { auth, sendPasswordResetEmailSmart } from '../lib/firebase';
+import { formatFriendlyAuthError } from '../lib/adminOtpService';
 import { submitRefundRequest, updateUserProfile } from '../lib/marketplaceService';
 import {
   getNotificationPermission,
@@ -296,10 +297,12 @@ export function ProfileView({
   const handlePasswordReset = async () => {
     if (!user.email) return;
     try {
-      await sendPasswordResetEmail(auth, user.email);
-      setNotice('Link ya kuweka neno jipya la siri imetumwa kwenye email yako. Tafadhali angalia inbox au spam.');
+      await sendPasswordResetEmailSmart(user.email);
+      setNotice(
+        `Link ya kuweka neno jipya la siri imetumwa kwenye ${user.email}. Tafadhali angalia Inbox, Spam au Promotions folder.`
+      );
     } catch (err) {
-      setNotice(err instanceof Error ? err.message : 'Imeshindikana kutuma link ya kuweka neno jipya la siri.');
+      setNotice(formatFriendlyAuthError(err));
     }
   };
 

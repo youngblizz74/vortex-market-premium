@@ -22,7 +22,10 @@ export function OtpCodeInput({
   onComplete,
 }: OtpCodeInputProps) {
   const inputRefs = useRef<Array<HTMLInputElement | null>>([]);
-  const digits = Array.from({ length }, (_, idx) => value[idx] || '');
+  const digits = Array.from({ length }, (_, idx) => {
+    const ch = value[idx];
+    return ch && /\d/.test(ch) ? ch : '';
+  });
 
   useEffect(() => {
     if (autoFocus && !disabled) {
@@ -30,13 +33,16 @@ export function OtpCodeInput({
     }
   }, [autoFocus, disabled]);
 
+  const serializeSlots = (slots: string[]): string =>
+    slots.map((d) => (d && /\d/.test(d) ? d : ' ')).join('').replace(/\s+$/, '');
+
   const updateAt = (index: number, rawDigit: string) => {
     const clean = rawDigit.replace(/\D/g, '');
     const next = [...digits];
 
     if (!clean) {
       next[index] = '';
-      onChange(next.join(''));
+      onChange(serializeSlots(next));
       return;
     }
 
@@ -47,7 +53,7 @@ export function OtpCodeInput({
       cursor++;
     }
 
-    const joined = next.join('');
+    const joined = serializeSlots(next);
     onChange(joined);
 
     if (cursor < length) {
@@ -56,8 +62,9 @@ export function OtpCodeInput({
       inputRefs.current[length - 1]?.focus();
     }
 
-    if (joined.length === length && !joined.includes(' ') && onComplete) {
-      onComplete(joined);
+    const allFilled = next.length === length && next.every((d) => /^\d$/.test(d));
+    if (allFilled && onComplete) {
+      onComplete(next.join(''));
     }
   };
 

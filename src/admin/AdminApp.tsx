@@ -235,7 +235,10 @@ export default function AdminApp() {
 
   useEffect(() => {
     testFirestoreConnection();
-    void consumeGoogleRedirectResult().catch(() => null);
+    void consumeGoogleRedirectResult().catch((err) => {
+      setAuthError(formatFriendlyAuthError(err, 'admin'));
+      return null;
+    });
   }, []);
 
   useEffect(() => {

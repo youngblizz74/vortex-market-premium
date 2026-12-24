@@ -2,12 +2,11 @@ import { useState } from 'react';
 import {
   signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
-  sendPasswordResetEmail,
   sendEmailVerification,
   updateProfile,
 } from 'firebase/auth';
 import { X, Mail, Lock, User, Loader2, ShieldCheck, Eye, EyeOff, KeyRound } from 'lucide-react';
-import { auth, signInWithGoogleSmart } from '../lib/firebase';
+import { auth, sendPasswordResetEmailSmart, signInWithGoogleSmart } from '../lib/firebase';
 import {
   AUTHORIZED_ADMIN_OTP_EMAIL,
   formatFriendlyAuthError,
@@ -27,9 +26,12 @@ export function AuthModal({ initialMode = 'signin', onClose, onSuccess }: AuthMo
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const [googleBusy, setGoogleBusy] = useState(false);
+  const [emailBusy, setEmailBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+
+  const busy = googleBusy || emailBusy;
 
   // Password validation helper: at least 8 chars, uppercase, lowercase, number, symbol
   const validateStrongPassword = (pwd: string): string | null => {
@@ -41,8 +43,17 @@ export function AuthModal({ initialMode = 'signin', onClose, onSuccess }: AuthMo
     return null;
   };
 
+  const switchMode = (next: 'signin' | 'signup' | 'reset' | 'admin-otp') => {
+    setError('');
+    setNotice('');
+    if (next === 'reset' || next === 'admin-otp') {
+      setPassword('');
+    }
+    setMode(next);
+  };
+
   const handleGoogleSignIn = async () => {
-    setBusy(true);
+    setGoogleBusy(true);
     setError('');
     setNotice('');
     try {
@@ -54,7 +65,7 @@ export function AuthModal({ initialMode = 'signin', onClose, onSuccess }: AuthMo
     } catch (err) {
       setError(formatFriendlyAuthError(err));
     } finally {
-      setBusy(false);
+      setGoogleBusy(false);
     }
   };
 
@@ -63,14 +74,14 @@ export function AuthModal({ initialMode = 'signin', onClose, onSuccess }: AuthMo
     setError('');
     setNotice('');
 
-    const trimmedEmail = email.trim();
-    if (!trimmedEmail || !trimmedEmail.includes('@')) {
+    const trimmedEmail = email.trim().toLowerCase();
+    if (!trimmedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
       setError('Please enter a valid email address.');
       return;
     }
 
-    if (mode === 'reset' && isAuthorizedAdminOtpEmail(trimmedEmail)) {
-      setMode('admin-otp');
+    if (mode === 'signin' && !password) {
+      setError('Please enter your password.');
       return;
     }
 
@@ -86,12 +97,12 @@ export function AuthModal({ initialMode = 'signin', onClose, onSuccess }: AuthMo
       }
     }
 
-    setBusy(true);
+    setEmailBusy(true);
     try {
       if (mode === 'reset') {
-        await sendPasswordResetEmail(auth, trimmedEmail);
+        await sendPasswordResetEmailSmart(trimmedEmail);
         setNotice(
-          `Link ya kuweka neno jipya la siri imetumwa kwenye barua pepe yako (${trimmedEmail}). Tafadhali angalia inbox au spam folder yako ili uweke password mpya.`
+          `Link ya kuweka neno jipya la siri imetumwa kwenye (${trimmedEmail}). Tafadhali angalia Inbox, Spam au Promotions folder. Kama akaunti yako iliundwa kwa Google pekee, tumia "Continue with Google".`
         );
       } else if (mode === 'signup') {
         const cred = await createUserWithEmailAndPassword(auth, trimmedEmail, password);
@@ -112,7 +123,7 @@ export function AuthModal({ initialMode = 'signin', onClose, onSuccess }: AuthMo
     } catch (err) {
       setError(formatFriendlyAuthError(err));
     } finally {
-      setBusy(false);
+      setEmailBusy(false);
     }
   };
 
@@ -170,7 +181,7 @@ export function AuthModal({ initialMode = 'signin', onClose, onSuccess }: AuthMo
               disabled={busy}
               className="mt-6 w-full flex items-center justify-center gap-2.5 px-4 py-3 text-sm font-semibold text-[#0D0F13] bg-[#10B981] hover:bg-[#34D399] rounded-xl transition-all active:scale-[0.98] disabled:opacity-60"
             >
-              {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <ShieldCheck className="w-4 h-4" />}
+              {googleBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <ShieldCheck className="w-4 h-4" />}
               Continue with Google
             </button>
 
@@ -264,7 +275,7 @@ export function AuthModal({ initialMode = 'signin', onClose, onSuccess }: AuthMo
                 disabled={busy}
                 className="w-full inline-flex items-center justify-center gap-2 py-3 mt-1 text-sm font-semibold text-[#0D0F13] bg-emerald-500 hover:bg-emerald-400 rounded-xl transition-colors disabled:opacity-60 shadow-lg"
               >
-                {busy && <Loader2 className="w-4 h-4 animate-spin" />}
+                {emailBusy && <Loader2 className="w-4 h-4 animate-spin" />}
                 {mode === 'signin'
                   ? 'Continue with Email & Password'
                   : mode === 'signup'
@@ -276,11 +287,7 @@ export function AuthModal({ initialMode = 'signin', onClose, onSuccess }: AuthMo
             {mode === 'reset' && isAuthorizedAdminOtpEmail(email) && (
               <button
                 type="button"
-                onClick={() => {
-                  setError('');
-                  setNotice('');
-                  setMode('admin-otp');
-                }}
+                onClick={() => switchMode('admin-otp')}
                 className="mt-3 w-full inline-flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-amber-400/10 hover:bg-amber-400/15 border border-amber-400/25 text-xs font-semibold text-amber-300 transition-colors"
               >
                 <KeyRound className="w-4 h-4" />
@@ -293,22 +300,14 @@ export function AuthModal({ initialMode = 'signin', onClose, onSuccess }: AuthMo
                 <>
                   <button
                     type="button"
-                    onClick={() => {
-                      setError('');
-                      setNotice('');
-                      setMode('reset');
-                    }}
+                    onClick={() => switchMode('reset')}
                     className="hover:text-[#10B981] transition-colors"
                   >
                     Forgot password?
                   </button>
                   <button
                     type="button"
-                    onClick={() => {
-                      setError('');
-                      setNotice('');
-                      setMode('signup');
-                    }}
+                    onClick={() => switchMode('signup')}
                     className="hover:text-[#10B981] transition-colors"
                   >
                     Create an account
@@ -317,11 +316,7 @@ export function AuthModal({ initialMode = 'signin', onClose, onSuccess }: AuthMo
               ) : (
                 <button
                   type="button"
-                  onClick={() => {
-                    setError('');
-                    setNotice('');
-                    setMode('signin');
-                  }}
+                  onClick={() => switchMode('signin')}
                   className="hover:text-[#10B981] transition-colors"
                 >
                   Back to sign in

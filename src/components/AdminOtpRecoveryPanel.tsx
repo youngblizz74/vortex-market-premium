@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'react';
-import { sendPasswordResetEmail } from 'firebase/auth';
 import {
   ArrowLeft,
   CheckCircle2,
@@ -10,7 +9,7 @@ import {
   RefreshCw,
   ShieldCheck,
 } from 'lucide-react';
-import { auth } from '../lib/firebase';
+import { sendPasswordResetEmailSmart } from '../lib/firebase';
 import {
   AUTHORIZED_ADMIN_OTP_EMAIL,
   formatFriendlyAuthError,
@@ -105,9 +104,9 @@ export function AdminOtpRecoveryPanel({
 
     setSendingLink(true);
     try {
-      await sendPasswordResetEmail(auth, AUTHORIZED_ADMIN_OTP_EMAIL);
+      await sendPasswordResetEmailSmart(trimmed);
       setNotice(
-        `A secure password reset link has been sent to ${AUTHORIZED_ADMIN_OTP_EMAIL}. Check your inbox and spam folder.`
+        `Link ya kuweka neno jipya la siri imetumwa kwenye ${trimmed}. Angalia Inbox, Spam au Promotions folder.`
       );
       setStep('done');
     } catch (err) {
@@ -125,13 +124,15 @@ export function AdminOtpRecoveryPanel({
       return;
     }
 
+    const targetEmail = email.trim().toLowerCase() || AUTHORIZED_ADMIN_OTP_EMAIL;
+
     setBusy(true);
     setError('');
     setNotice('');
     setOtpError(false);
 
     try {
-      const res = await verifyAdminOtpCode(AUTHORIZED_ADMIN_OTP_EMAIL, codeToCheck);
+      const res = await verifyAdminOtpCode(targetEmail, codeToCheck);
       if (!res.verified) {
         setOtpError(true);
         setError(res.error || 'Invalid OTP code.');
@@ -140,13 +141,13 @@ export function AdminOtpRecoveryPanel({
 
       // OTP verified — trigger real Firebase password reset link so admin sets a new password securely
       try {
-        await sendPasswordResetEmail(auth, AUTHORIZED_ADMIN_OTP_EMAIL);
+        await sendPasswordResetEmailSmart(targetEmail);
         setNotice(
-          `OTP verified. A password reset link has been sent to ${AUTHORIZED_ADMIN_OTP_EMAIL} so you can set a new password right away.`
+          `OTP imethibitishwa! Link ya kuweka neno jipya la siri imetumwa kwenye ${targetEmail}. Angalia Inbox au Spam folder.`
         );
       } catch (err) {
         setNotice(
-          `OTP verified for ${AUTHORIZED_ADMIN_OTP_EMAIL}. Note: ${formatFriendlyAuthError(err, 'admin')}`
+          `OTP verified for ${targetEmail}. Note: ${formatFriendlyAuthError(err, 'admin')}`
         );
       }
       setStep('done');

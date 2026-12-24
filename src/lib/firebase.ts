@@ -3,6 +3,7 @@ import {
   getAuth,
   GoogleAuthProvider,
   createUserWithEmailAndPassword,
+  sendPasswordResetEmail,
   signInWithPopup,
   signInWithRedirect,
   getRedirectResult,
@@ -50,10 +51,10 @@ export async function signInWithGoogleSmart(): Promise<{
     return { credential, redirected: false };
   } catch (err) {
     const code = (err as { code?: string })?.code || '';
+    // Only fall back to redirect when the browser actually cannot use popups.
+    // Do NOT force a full-page redirect if the user intentionally closed the popup.
     if (
       code === 'auth/popup-blocked' ||
-      code === 'auth/cancelled-popup-request' ||
-      code === 'auth/popup-closed-by-user' ||
       code === 'auth/operation-not-supported-in-this-environment'
     ) {
       await signInWithRedirect(auth, googleProvider, browserPopupRedirectResolver);
@@ -66,11 +67,46 @@ export async function signInWithGoogleSmart(): Promise<{
 }
 
 export async function consumeGoogleRedirectResult(): Promise<UserCredential | null> {
-  try {
-    return await getRedirectResult(auth, browserPopupRedirectResolver);
-  } catch {
-    return null;
+  return await getRedirectResult(auth, browserPopupRedirectResolver);
+}
+
+/**
+ * Sends a Firebase password reset email with a continue URL pointing back to the app,
+ * falling back cleanly to the default Firebase action URL if the current origin is not
+ * yet listed in Authorized Domains.
+ */
+export async function sendPasswordResetEmailSmart(rawEmail: string): Promise<void> {
+  const email = rawEmail.trim().toLowerCase();
+  if (!email || !email.includes('@')) {
+    throw new Error('Please enter a valid email address.');
   }
+  const continueUrl =
+    typeof window !== 'undefined' && window.location?.origin
+      ? window.location.origin
+      : undefined;
+
+  if (continueUrl && /^https?:\/\//.test(continueUrl)) {
+    try {
+      await sendPasswordResetEmail(auth, email, {
+        url: continueUrl,
+        handleCodeInApp: false,
+      });
+      return;
+    } catch (err) {
+      const code = (err as { code?: string })?.code || '';
+      if (
+        code === 'auth/unauthorized-continue-uri' ||
+        code === 'auth/invalid-continue-uri' ||
+        code === 'auth/missing-continue-uri'
+      ) {
+        await sendPasswordResetEmail(auth, email);
+        return;
+      }
+      throw err;
+    }
+  }
+
+  await sendPasswordResetEmail(auth, email);
 }
 
 export const INITIAL_ADMIN_EMAIL = 'youngblizz74@gmail.com';
