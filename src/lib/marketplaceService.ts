@@ -13,6 +13,7 @@ import {
   serverTimestamp,
   increment,
   writeBatch,
+  onSnapshot,
 } from 'firebase/firestore';
 import type { User } from 'firebase/auth';
 import {
@@ -575,6 +576,82 @@ export async function fetchNotificationsForUser(uid?: string): Promise<Notificat
   }
 }
 
+export function subscribeToNotificationsForUser(
+  uid: string | undefined,
+  onUpdate: (list: NotificationItem[]) => void
+): () => void {
+  let broadcastItems: NotificationItem[] = [];
+  let userItems: NotificationItem[] = [];
+  let broadcastReady = false;
+  let userReady = !uid;
+
+  const emitMerged = () => {
+    if (!broadcastReady || !userReady) return;
+    const mergedMap = new Map<string, NotificationItem>();
+    for (const item of [...broadcastItems, ...userItems]) {
+      if (item?.id) mergedMap.set(item.id, item);
+    }
+    const sorted = Array.from(mergedMap.values()).sort((a, b) => {
+      const ta =
+        a.createdAt && typeof (a.createdAt as { toMillis?: () => number }).toMillis === 'function'
+          ? (a.createdAt as { toMillis: () => number }).toMillis()
+          : 0;
+      const tb =
+        b.createdAt && typeof (b.createdAt as { toMillis?: () => number }).toMillis === 'function'
+          ? (b.createdAt as { toMillis: () => number }).toMillis()
+          : 0;
+      return tb - ta;
+    });
+    onUpdate(sorted);
+  };
+
+  const broadcastQ = query(
+    collection(db, 'notifications'),
+    where('recipientUid', '==', 'broadcast'),
+    limit(20)
+  );
+  const unsubBroadcast = onSnapshot(
+    broadcastQ,
+    (snap) => {
+      broadcastItems = snap.docs.map((d) => d.data() as NotificationItem);
+      broadcastReady = true;
+      emitMerged();
+    },
+    (err) => {
+      console.warn('Broadcast notifications listener error:', err);
+      broadcastReady = true;
+      emitMerged();
+    }
+  );
+
+  let unsubUser = () => {};
+  if (uid) {
+    const userQ = query(
+      collection(db, 'notifications'),
+      where('recipientUid', '==', uid),
+      limit(30)
+    );
+    unsubUser = onSnapshot(
+      userQ,
+      (snap) => {
+        userItems = snap.docs.map((d) => d.data() as NotificationItem);
+        userReady = true;
+        emitMerged();
+      },
+      (err) => {
+        console.warn('User notifications listener error:', err);
+        userReady = true;
+        emitMerged();
+      }
+    );
+  }
+
+  return () => {
+    unsubBroadcast();
+    unsubUser();
+  };
+}
+
 export async function markNotificationRead(notifId: string): Promise<void> {
   try {
     await updateDoc(doc(db, 'notifications', notifId), { read: true });
@@ -867,6 +944,16 @@ export async function adminSetAppStatus(params: {
         message,
         linkAppId: params.app.id,
       });
+
+      if (params.status === 'approved') {
+        await createNotification({
+          recipientUid: 'broadcast',
+          type: 'release',
+          title: `New App Release: ${params.app.title}`,
+          message: `Version ${params.app.currentVersion} is now available on Vortex Premium Market.`,
+          linkAppId: params.app.id,
+        });
+      }
 
       // Fire-and-forget transactional email notification to seller
       getDoc(doc(db, 'users', params.app.developerOwnerUid))
@@ -1547,6 +1634,13 @@ export async function adminCreateAppListing(
       priceUsd: cleanPrice,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
+    });
+    await createNotification({
+      recipientUid: 'broadcast',
+      type: 'release',
+      title: `New Release: ${cleanTitle}`,
+      message: shortDescription,
+      linkAppId: id,
     });
     return id;
   } catch (err) {

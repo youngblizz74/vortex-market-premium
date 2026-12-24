@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import {
   ArrowLeft,
   Bell,
+  BellRing,
   CheckCheck,
   Crown,
   Megaphone,
@@ -11,11 +12,14 @@ import {
   Wallet,
 } from 'lucide-react';
 import type { NotificationItem, NotificationKind } from '../types/marketplace';
+import type { BrowserNotifPermission } from '../lib/notifications';
 import { formatDate } from '../lib/format';
 
 interface NotificationsCenterViewProps {
   notifications: NotificationItem[];
   unreadCount: number;
+  notificationPermission?: BrowserNotifPermission;
+  onEnableNotifications?: () => void;
   onBack: () => void;
   onNotificationClick: (notif: NotificationItem) => void;
   onMarkAllRead: () => void;
@@ -72,6 +76,8 @@ function getKindMeta(type: NotificationKind) {
 export function NotificationsCenterView({
   notifications,
   unreadCount,
+  notificationPermission = 'unsupported',
+  onEnableNotifications,
   onBack,
   onNotificationClick,
   onMarkAllRead,
@@ -142,6 +148,40 @@ export function NotificationsCenterView({
           </button>
         )}
       </div>
+
+      {notificationPermission !== 'unsupported' &&
+        notificationPermission !== 'granted' &&
+        onEnableNotifications && (
+          <div className="rounded-2xl border border-emerald-500/35 bg-emerald-500/10 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-3 min-w-0">
+              <div className="w-9 h-9 rounded-xl bg-emerald-500/20 border border-emerald-500/35 flex items-center justify-center text-emerald-300 shrink-0">
+                <BellRing className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-sm font-semibold text-white">
+                  {notificationPermission === 'denied'
+                    ? 'Notifications Blocked in Browser'
+                    : 'Turn On Live Event Alerts'}
+                </p>
+                <p className="text-xs text-[#D1D5DB] mt-0.5">
+                  {notificationPermission === 'denied'
+                    ? 'Allow notifications in your browser site settings so new app drops and updates reach your device.'
+                    : 'Get instant device alerts for new app releases, updates, VIP offers, and account activity.'}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={onEnableNotifications}
+              className="self-start sm:self-center inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-[#0D0F13] text-xs font-bold transition-colors shrink-0"
+            >
+              <Bell className="w-3.5 h-3.5" />
+              <span>
+                {notificationPermission === 'denied' ? 'How to Enable' : 'Allow Notifications'}
+              </span>
+            </button>
+          </div>
+        )}
 
       {/* Filter Tabs */}
       <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">

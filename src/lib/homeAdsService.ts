@@ -12,6 +12,7 @@ import {
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from './firebase';
 import { slugifyId } from './format';
+import { createNotification } from './marketplaceService';
 import type { HomeAd } from '../types/marketplace';
 
 const COLLECTION = 'homeAds';
@@ -115,6 +116,14 @@ export async function adminSaveHomeAd(input: {
         ...payload,
         createdAt: serverTimestamp(),
       });
+      if (input.active) {
+        await createNotification({
+          recipientUid: 'broadcast',
+          type: 'announcement',
+          title: cleanTitle,
+          message: cleanDesc,
+        });
+      }
     }
     return adId;
   } catch (err) {

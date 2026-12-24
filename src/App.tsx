@@ -15,11 +15,18 @@ import {
 } from 'lucide-react';
 import { InAppChatModal } from './components/chat/InAppChatModal';
 import { InstallAppBanner } from './components/InstallAppBanner';
+import { NotificationPermissionBar } from './components/NotificationPermissionBar';
 import { NotificationToast } from './components/NotificationToast';
 import { NotificationsCenterView } from './components/NotificationsCenterView';
 import { VortexSplashScreen } from './components/VortexSplashScreen';
 import { auth, consumeGoogleRedirectResult, testFirestoreConnection } from './lib/firebase';
 import { fetchCatalogIntegrity } from './lib/api';
+import {
+  getNotificationPermission,
+  isNotificationAllowedByPrefs,
+  showBrowserNotification,
+  type BrowserNotifPermission,
+} from './lib/notifications';
 import { INITIAL_CATEGORIES } from './data/seedCatalog';
 import {
   ensureUserDocuments,
@@ -32,6 +39,7 @@ import {
   markAllNotificationsRead,
   markNotificationRead,
   recordRecentView,
+  subscribeToNotificationsForUser,
   toggleFollowDeveloper,
   toggleSavedApp,
   touchUserPresence,
@@ -234,6 +242,10 @@ export default function App() {
   const [searchActive, setSearchActive] = useState(false);
   const [showNotifPanel, setShowNotifPanel] = useState(false);
   const [showSidePanel, setShowSidePanel] = useState(false);
+  const [notifPermission, setNotifPermission] = useState<BrowserNotifPermission>(() =>
+    getNotificationPermission()
+  );
+  const [forceNotifPrompt, setForceNotifPrompt] = useState(false);
   const [showChatModal, setShowChatModal] = useState(false);
   const [chatParams, setChatParams] = useState<{
     appId?: string;
@@ -512,6 +524,15 @@ export default function App() {
     return () => window.clearInterval(interval);
   }, [userProfile?.uid]);
 
+  useEffect(() => {
+    if (!authReady) return;
+    seenNotifIdsRef.current.clear();
+    const unsub = subscribeToNotificationsForUser(userProfile?.uid, (liveNotifs) => {
+      setNotifications(liveNotifs);
+    });
+    return () => unsub();
+  }, [authReady, userProfile?.uid]);
+
   const savedIds = useMemo(() => new Set(saved.map((s) => s.appId)), [saved]);
   const followedDevIds = useMemo(() => new Set(following.map((f) => f.developerId)), [following]);
   const downloadedIds = useMemo(() => new Set(downloads.map((d) => d.appId)), [downloads]);
@@ -588,24 +609,24 @@ export default function App() {
       notifications.forEach((n) => seenNotifIdsRef.current.add(n.id));
       return;
     }
-    const freshUnread = notifications.filter(
-      (n) => !seenNotifIdsRef.current.has(n.id) && !n.read && n.recipientUid !== 'broadcast'
+    const freshEvents = notifications.filter(
+      (n) =>
+        !seenNotifIdsRef.current.has(n.id) &&
+        ((userProfile?.uid && n.recipientUid === userProfile.uid && !n.read) ||
+          n.recipientUid === 'broadcast') &&
+        isNotificationAllowedByPrefs(n.type, userProfile)
     );
     notifications.forEach((n) => seenNotifIdsRef.current.add(n.id));
-    if (
-      freshUnread.length > 0 &&
-      typeof window !== 'undefined' &&
-      'Notification' in window &&
-      Notification.permission === 'granted'
-    ) {
-      const top = freshUnread[0];
-      try {
-        new Notification(top.title, { body: top.message });
-      } catch {
-        // Ignore browser notification restrictions
-      }
+    if (freshEvents.length > 0 && getNotificationPermission() === 'granted') {
+      const top = freshEvents[0];
+      void showBrowserNotification({
+        title: top.title,
+        body: top.message,
+        tag: top.id,
+        url: top.linkAppId ? `/app/${encodeURIComponent(top.linkAppId)}` : '/notifications',
+      });
     }
-  }, [notifications]);
+  }, [notifications, userProfile]);
 
   const quickSearchResults = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -1323,6 +1344,7 @@ export default function App() {
                     onRefundSubmitted={(req) => setRefundRequests((prev) => [req, ...prev])}
                     onNavigate={navigate}
                     onOpenSellerSub={() => setShowSellerSubModal(true)}
+                    onNotificationPermissionChange={setNotifPermission}
                   />
                 ) : (
                   <div className="max-w-4xl space-y-6 pb-16">
@@ -1383,6 +1405,8 @@ export default function App() {
                 <NotificationsCenterView
                   notifications={notifications}
                   unreadCount={unreadCount}
+                  notificationPermission={notifPermission}
+                  onEnableNotifications={() => setForceNotifPrompt(true)}
                   onBack={() => navigate('home')}
                   onNotificationClick={handleMarkNotifRead}
                   onMarkAllRead={handleMarkAllNotifsRead}
@@ -1611,6 +1635,13 @@ export default function App() {
 
         {/* Public Market PWA install banner */}
         <InstallAppBanner appMode="user" />
+
+        {/* Pop-up styled bar requesting notification permissions */}
+        <NotificationPermissionBar
+          forceOpen={forceNotifPrompt}
+          onForceOpenConsumed={() => setForceNotifPrompt(false)}
+          onPermissionChange={setNotifPermission}
+        />
 
         {/* Header Toast Popup Notifications */}
         <NotificationToast

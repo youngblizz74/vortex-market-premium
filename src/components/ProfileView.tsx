@@ -19,6 +19,12 @@ import {
 } from 'lucide-react';
 import { auth } from '../lib/firebase';
 import { submitRefundRequest, updateUserProfile } from '../lib/marketplaceService';
+import {
+  getNotificationPermission,
+  requestNotificationPermission,
+  showBrowserNotification,
+  type BrowserNotifPermission,
+} from '../lib/notifications';
 import { isSellerSubscriptionActive } from '../lib/sellerService';
 import { fetchUserVipState } from '../lib/vipService';
 import type {
@@ -49,6 +55,7 @@ interface ProfileViewProps {
   onRefundSubmitted?: (req: RefundRequest) => void;
   onNavigate: (view: ActiveView) => void;
   onOpenSellerSub: () => void;
+  onNotificationPermissionChange?: (perm: BrowserNotifPermission) => void;
 }
 
 export function ProfileView({
@@ -62,6 +69,7 @@ export function ProfileView({
   onRefundSubmitted,
   onNavigate,
   onOpenSellerSub,
+  onNotificationPermissionChange,
 }: ProfileViewProps) {
   const { t } = usePreferences();
   const vipState = evaluateMembershipState(vipMembership, vipSettings);
@@ -89,8 +97,8 @@ export function ProfileView({
   const [receiptPayments, setReceiptPayments] = useState<VipMembershipPayment[]>([]);
   const [receiptsLoading, setReceiptsLoading] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [pushPermission, setPushPermission] = useState<NotificationPermission | 'unsupported'>(() =>
-    typeof window !== 'undefined' && 'Notification' in window ? Notification.permission : 'unsupported'
+  const [pushPermission, setPushPermission] = useState<BrowserNotifPermission>(() =>
+    getNotificationPermission()
   );
   const [localRefunds, setLocalRefunds] = useState<RefundRequest[]>([]);
   const [refundOrderTarget, setRefundOrderTarget] = useState<VipOrder | null>(null);
@@ -162,18 +170,22 @@ export function ProfileView({
   ].sort((a, b) => b.dateMs - a.dateMs);
 
   const handleEnablePushNotifications = async () => {
-    if (typeof window === 'undefined' || !('Notification' in window)) return;
-    try {
-      const perm = await Notification.requestPermission();
-      setPushPermission(perm);
-      setNotice(
-        perm === 'granted'
-          ? 'Browser push alerts enabled for approvals, purchases, and refunds.'
-          : 'Browser notification permission was not granted.'
-      );
-    } catch {
-      setNotice('Could not update browser notification permission.');
+    const perm = await requestNotificationPermission();
+    setPushPermission(perm);
+    onNotificationPermissionChange?.(perm);
+    if (perm === 'granted') {
+      await showBrowserNotification({
+        title: 'Vortex Alerts Enabled',
+        body: 'You will now receive instant alerts for new releases, updates, approvals, and VIP drops.',
+        tag: 'vortex-notif-enabled',
+        url: '/notifications',
+      });
     }
+    setNotice(
+      perm === 'granted'
+        ? 'Browser push alerts enabled for new events, approvals, and updates.'
+        : 'Browser notification permission was not granted.'
+    );
   };
 
   const handleSubmitOrderRefund = async (e: React.FormEvent) => {

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Bell, X, ArrowRight } from 'lucide-react';
 import type { NotificationItem } from '../types/marketplace';
 
@@ -10,18 +10,37 @@ interface NotificationToastProps {
 
 export function NotificationToast({ notifications, currentUserUid, onOpenNotifications }: NotificationToastProps) {
   const [activeToast, setActiveToast] = useState<NotificationItem | null>(null);
+  const seenIdsRef = useRef<Set<string>>(new Set());
+  const initializedRef = useRef(false);
 
   useEffect(() => {
-    if (!currentUserUid || notifications.length === 0) return;
-    const latestUnread = notifications.find(
-      (n) => n.recipientUid === currentUserUid && !n.read
+    seenIdsRef.current.clear();
+    initializedRef.current = false;
+  }, [currentUserUid]);
+
+  useEffect(() => {
+    if (notifications.length === 0) return;
+
+    if (!initializedRef.current) {
+      notifications.forEach((n) => seenIdsRef.current.add(n.id));
+      initializedRef.current = true;
+      return;
+    }
+
+    const freshEvent = notifications.find(
+      (n) =>
+        !seenIdsRef.current.has(n.id) &&
+        ((currentUserUid && n.recipientUid === currentUserUid && !n.read) ||
+          n.recipientUid === 'broadcast')
     );
 
-    if (latestUnread) {
-      setActiveToast(latestUnread);
+    notifications.forEach((n) => seenIdsRef.current.add(n.id));
+
+    if (freshEvent) {
+      setActiveToast(freshEvent);
       const timer = window.setTimeout(() => {
         setActiveToast(null);
-      }, 5000);
+      }, 6000);
       return () => window.clearTimeout(timer);
     }
   }, [notifications, currentUserUid]);
