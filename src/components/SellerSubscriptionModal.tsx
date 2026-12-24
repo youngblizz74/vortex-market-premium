@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import type { SellerSubscription, UserPrivate } from '../types/marketplace';
+import type { SellerPlan, SellerSubscription, UserPrivate } from '../types/marketplace';
 import {
   completeSellerSubscriptionPurchase,
   SELLER_PLANS,
@@ -14,6 +14,7 @@ import {
 
 interface SellerSubscriptionModalProps {
   user: UserPrivate;
+  plans?: SellerPlan[];
   currentSubscription: SellerSubscription | null;
   initialPlanId?: string;
   onClose: () => void;
@@ -24,6 +25,7 @@ const SEGMENT_COLORS = ['#7C3AED', '#22C55E', '#FACC15', '#38BDF8'];
 
 export function SellerSubscriptionModal({
   user,
+  plans,
   currentSubscription,
   initialPlanId,
   onClose,
@@ -31,9 +33,14 @@ export function SellerSubscriptionModal({
 }: SellerSubscriptionModalProps) {
   const { currency, formatPrice } = usePreferences();
   const paymentMethods = useMemo(() => resolvePaymentMethods(), []);
+  const availablePlans = useMemo(() => {
+    const source = plans && plans.length > 0 ? plans : SELLER_PLANS;
+    const active = source.filter((p) => p.active !== false);
+    return active.length > 0 ? active : SELLER_PLANS;
+  }, [plans]);
 
   const [selectedPlanId, setSelectedPlanId] = useState<string>(
-    initialPlanId || currentSubscription?.planId || SELLER_PLANS[0].id
+    initialPlanId || currentSubscription?.planId || availablePlans[0].id
   );
   useEffect(() => {
     if (initialPlanId) {
@@ -47,7 +54,7 @@ export function SellerSubscriptionModal({
   const [errorMsg, setErrorMsg] = useState('');
   const [confirmedSub, setConfirmedSub] = useState<SellerSubscription | null>(null);
 
-  const selectedPlan = SELLER_PLANS.find((p) => p.id === selectedPlanId) || SELLER_PLANS[0];
+  const selectedPlan = availablePlans.find((p) => p.id === selectedPlanId) || availablePlans[0];
   const isRenewal = Boolean(currentSubscription && currentSubscription.expiresAtMs > Date.now());
   const nowMs = Date.now();
   const estStartMs =
@@ -56,7 +63,7 @@ export function SellerSubscriptionModal({
 
   const planOptions: SubscriptionBentoPlanOption[] = useMemo(
     () =>
-      SELLER_PLANS.map((plan, idx) => ({
+      availablePlans.map((plan, idx) => ({
         id: plan.id,
         label: `${plan.billingMonths}m`,
         fullLabel: plan.name,
@@ -65,7 +72,7 @@ export function SellerSubscriptionModal({
         barColor: SEGMENT_COLORS[idx % SEGMENT_COLORS.length],
         barFlex: idx === 0 ? 2.1 : idx === 1 ? 1.5 : 1.2,
       })),
-    []
+    [availablePlans]
   );
 
   const handleSubscribe = async (e: React.FormEvent) => {

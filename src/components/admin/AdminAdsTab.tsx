@@ -26,6 +26,7 @@ import { uploadImageAsset } from '../../lib/api';
 import { createNotification, deleteNotificationRecord } from '../../lib/marketplaceService';
 import { formatDate } from '../../lib/format';
 import { CustomSelect } from './CustomSelect';
+import { ImagePickerSheet } from '../ImagePickerSheet';
 
 interface AdminAdsTabProps {
   ads: HomeAd[];
@@ -53,7 +54,13 @@ export function AdminAdsTab({
   const [uploadingImage, setUploadingImage] = useState(false);
   const [uploadError, setUploadError] = useState('');
   const [uploadedFileName, setUploadedFileName] = useState('');
+  const [showImagePicker, setShowImagePicker] = useState(false);
+  const [previewBroken, setPreviewBroken] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  React.useEffect(() => {
+    setPreviewBroken(false);
+  }, [imageUrl]);
 
   const [adTitle, setAdTitle] = useState('');
   const [adDescription, setAdDescription] = useState('');
@@ -311,33 +318,17 @@ export function AdminAdsTab({
                 {/* Upload Area */}
                 {imageMode === 'upload' ? (
                   <div className="space-y-2">
-                    <input
-                      ref={fileInputRef}
-                      type="file"
-                      accept="image/png,image/jpeg,image/webp"
-                      onChange={handleFileUpload}
-                      className="hidden"
-                      id="ad-banner-file-input"
-                    />
-                    <label
-                      htmlFor="ad-banner-file-input"
-                      className="flex flex-col items-center justify-center border-2 border-dashed border-white/20 hover:border-amber-400/50 rounded-xl p-5 cursor-pointer bg-white/[0.02] hover:bg-white/[0.04] transition-colors text-center space-y-1.5"
+                    <button
+                      type="button"
+                      onClick={() => setShowImagePicker(true)}
+                      className="w-full flex flex-col items-center justify-center border-2 border-dashed border-white/20 hover:border-amber-400/50 rounded-xl p-5 cursor-pointer bg-white/[0.02] hover:bg-white/[0.04] transition-colors text-center space-y-1.5"
                     >
-                      {uploadingImage ? (
-                        <div className="flex items-center gap-2 text-xs text-amber-400">
-                          <Loader2 className="w-5 h-5 animate-spin" />
-                          <span>Inapakia picha kwenye mfumo…</span>
-                        </div>
-                      ) : (
-                        <>
-                          <Upload className="w-6 h-6 text-amber-400" />
-                          <p className="text-xs font-medium text-white">
-                            Bofya hapa au buruta faili la picha (PNG, JPG, WebP)
-                          </p>
-                          <p className="text-[11px] text-[#9CA3AF]">Upeo wa ukubwa wa faili: 10 MB</p>
-                        </>
-                      )}
-                    </label>
+                      <Upload className="w-6 h-6 text-amber-400" />
+                      <p className="text-xs font-medium text-white">
+                        {imageUrl ? 'Badilisha Picha ya Tangazo (Gallery / URL)' : 'Bofya hapa kufungua Gallery au Kuvuta Link'}
+                      </p>
+                      <p className="text-[11px] text-[#9CA3AF]">PNG, JPG, WebP, GIF · hadi MB 12</p>
+                    </button>
                     {uploadError && <p className="text-xs text-red-400 font-medium">{uploadError}</p>}
                   </div>
                 ) : (
@@ -361,21 +352,25 @@ export function AdminAdsTab({
 
                 {/* Live Banner Preview */}
                 {imageUrl && (
-                  <div className="pt-2 flex items-center justify-between gap-3 p-3 rounded-xl bg-black/40 border border-emerald-500/30">
+                  <div className={`pt-2 flex items-center justify-between gap-3 p-3 rounded-xl bg-black/40 border ${previewBroken ? 'border-amber-500/40' : 'border-emerald-500/30'}`}>
                     <div className="flex items-center gap-3 min-w-0">
-                      <img
-                        src={imageUrl}
-                        alt="Preview"
-                        className="w-16 h-12 object-cover rounded-lg border border-white/10 shrink-0"
-                        onError={(e) => {
-                          (e.target as HTMLImageElement).src =
-                            'https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=200';
-                        }}
-                      />
+                      {previewBroken ? (
+                        <div className="w-16 h-12 rounded-lg border border-amber-500/35 bg-amber-500/10 flex items-center justify-center text-[10px] text-amber-300 shrink-0 text-center px-1">
+                          Imeshindwa
+                        </div>
+                      ) : (
+                        <img
+                          src={imageUrl}
+                          alt="Preview"
+                          referrerPolicy="no-referrer"
+                          className="w-16 h-12 object-cover rounded-lg border border-white/10 shrink-0"
+                          onError={() => setPreviewBroken(true)}
+                        />
+                      )}
                       <div className="min-w-0">
-                        <p className="text-xs font-bold text-emerald-400 flex items-center gap-1">
+                        <p className={`text-xs font-bold flex items-center gap-1 ${previewBroken ? 'text-amber-300' : 'text-emerald-400'}`}>
                           <FileCheck className="w-3.5 h-3.5" />
-                          Picha Imehakikiwa
+                          {previewBroken ? 'Picha haikupakia — tumia Gallery/Vuta URL' : 'Picha Imehakikiwa'}
                         </p>
                         <p className="text-[11px] text-[#9CA3AF] truncate max-w-xs font-mono">
                           {uploadedFileName || imageUrl}
@@ -759,6 +754,21 @@ export function AdminAdsTab({
           </div>
         </div>
       )}
+
+      <ImagePickerSheet
+        open={showImagePicker}
+        onClose={() => setShowImagePicker(false)}
+        title="Chagua Picha ya Tangazo (Ad Banner)"
+        kind="banner"
+        onSelect={(urls) => {
+          if (urls[0]) {
+            setPreviewBroken(false);
+            setImageUrl(urls[0]);
+            setUploadedFileName('Gallery / Imported');
+            setUploadError('');
+          }
+        }}
+      />
     </div>
   );
 }

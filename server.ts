@@ -3,6 +3,8 @@ import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
 import multer from 'multer';
 import crypto from 'crypto';
+import dns from 'dns/promises';
+import net from 'net';
 import fs from 'fs';
 import path from 'path';
 import zlib from 'zlib';
@@ -34,8 +36,9 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
 
-// Load Firebase projectId from firebase-applet-config.json for ID token audience checks
+// Load Firebase projectId & firestoreDatabaseId from firebase-applet-config.json
 let firebaseProjectId = 'regal-fulcrum-w4flp';
+let firestoreDatabaseId = '(default)';
 try {
   const cfgPath = path.resolve(__dirname, 'firebase-applet-config.json');
   if (fs.existsSync(cfgPath)) {
@@ -43,9 +46,77 @@ try {
     if (typeof parsed.projectId === 'string' && parsed.projectId.length > 0) {
       firebaseProjectId = parsed.projectId;
     }
+    if (typeof parsed.firestoreDatabaseId === 'string' && parsed.firestoreDatabaseId.length > 0) {
+      firestoreDatabaseId = parsed.firestoreDatabaseId;
+    }
   }
 } catch {
   // Fall back to default project ID if config unreadable
+}
+
+type FsRestValue = {
+  stringValue?: string;
+  integerValue?: string;
+  doubleValue?: number;
+  booleanValue?: boolean;
+  arrayValue?: { values?: FsRestValue[] };
+  mapValue?: { fields?: Record<string, FsRestValue> };
+};
+
+function decodeFsRestValue(v?: FsRestValue): unknown {
+  if (!v) return undefined;
+  if ('stringValue' in v) return v.stringValue;
+  if ('booleanValue' in v) return v.booleanValue;
+  if ('doubleValue' in v) return Number(v.doubleValue);
+  if ('integerValue' in v) return Number(v.integerValue);
+  if (v.arrayValue) return (v.arrayValue.values || []).map(decodeFsRestValue);
+  if (v.mapValue && v.mapValue.fields) {
+    const out: Record<string, unknown> = {};
+    for (const [k, fv] of Object.entries(v.mapValue.fields)) {
+      out[k] = decodeFsRestValue(fv);
+    }
+    return out;
+  }
+  return undefined;
+}
+
+const publicPlanDocCache = new Map<string, { fetchedAt: number; data: Record<string, unknown> | null }>();
+
+async function fetchPublicFirestorePlanDoc(
+  collectionName: 'sellerPlans' | 'vipPlans',
+  docId: string
+): Promise<Record<string, unknown> | null> {
+  const safeId = docId.replace(/[^a-zA-Z0-9_-]/g, '');
+  if (!safeId) return null;
+  const cacheKey = `${collectionName}/${safeId}`;
+  const cached = publicPlanDocCache.get(cacheKey);
+  if (cached && Date.now() - cached.fetchedAt < 15_000) {
+    return cached.data;
+  }
+  try {
+    const encodedDb = encodeURIComponent(firestoreDatabaseId);
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(firebaseProjectId)}/databases/${encodedDb}/documents/${collectionName}/${encodeURIComponent(safeId)}`;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3500);
+    const resp = await fetch(url, { signal: controller.signal }).finally(() => clearTimeout(timer));
+    if (!resp.ok) {
+      publicPlanDocCache.set(cacheKey, { fetchedAt: Date.now(), data: null });
+      return null;
+    }
+    const json = (await resp.json()) as { fields?: Record<string, FsRestValue> };
+    if (!json.fields) {
+      publicPlanDocCache.set(cacheKey, { fetchedAt: Date.now(), data: null });
+      return null;
+    }
+    const decoded: Record<string, unknown> = {};
+    for (const [k, fv] of Object.entries(json.fields)) {
+      decoded[k] = decodeFsRestValue(fv);
+    }
+    publicPlanDocCache.set(cacheKey, { fetchedAt: Date.now(), data: decoded });
+    return decoded;
+  } catch {
+    return null;
+  }
 }
 
 // Signing secret for temporary download URLs (ephemeral fallback if unset)
@@ -547,13 +618,13 @@ const apkChunkUpload = multer({
 
 const assetUpload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 10 * 1024 * 1024 },
+  limits: { fileSize: 12 * 1024 * 1024 },
   fileFilter: (_req, file, cb) => {
-    const allowed = new Set(['.png', '.jpg', '.jpeg', '.webp']);
+    const allowed = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif']);
     const ext = path.extname(file.originalname).toLowerCase();
-    const mimeOk = /^image\/(png|jpe?g|webp)$/i.test(file.mimetype || '');
+    const mimeOk = /^image\/(png|jpe?g|webp|gif)$/i.test(file.mimetype || '');
     if (!allowed.has(ext) && !mimeOk) {
-      cb(new Error('Only PNG, JPEG, or WebP images are permitted'));
+      cb(new Error('Only PNG, JPEG, WebP, or GIF images are permitted'));
       return;
     }
     cb(null, true);
@@ -573,6 +644,13 @@ function detectImageType(buf: Buffer): { ext: string; mime: string } | null {
     buf.subarray(8, 12).toString('ascii') === 'WEBP'
   ) {
     return { ext: '.webp', mime: 'image/webp' };
+  }
+  if (
+    buf.length >= 6 &&
+    (buf.subarray(0, 6).toString('ascii') === 'GIF87a' ||
+      buf.subarray(0, 6).toString('ascii') === 'GIF89a')
+  ) {
+    return { ext: '.gif', mime: 'image/gif' };
   }
   return null;
 }
@@ -1421,7 +1499,7 @@ app.post('/api/assets/upload', uploadLimiter, requireAuth, (req: AuthedRequest, 
     }
     const detected = detectImageType(file.buffer);
     if (!detected) {
-      res.status(400).json({ error: 'File contents do not match a valid PNG, JPEG, or WebP image' });
+      res.status(400).json({ error: 'File contents do not match a valid PNG, JPEG, WebP, or GIF image' });
       return;
     }
     const fileName = `asset-${crypto.randomUUID()}${detected.ext}`;
@@ -1430,6 +1508,7 @@ app.post('/api/assets/upload', uploadLimiter, requireAuth, (req: AuthedRequest, 
       res.status(500).json({ error: 'Unable to store image asset' });
       return;
     }
+    fs.mkdirSync(ASSET_DIR, { recursive: true });
     fs.writeFileSync(targetPath, file.buffer);
     res.status(201).json({
       url: `/api/assets/${fileName}`,
@@ -1438,6 +1517,225 @@ app.post('/api/assets/upload', uploadLimiter, requireAuth, (req: AuthedRequest, 
       sizeBytes: file.buffer.length,
     });
   });
+});
+
+// Helper: Block loopback, private RFC1918, link-local, metadata, and non-public IP addresses (SSRF guard)
+function isPrivateIpAddress(ip: string): boolean {
+  const family = net.isIP(ip);
+  if (family === 4) {
+    const parts = ip.split('.').map((p) => Number(p));
+    if (parts.length !== 4 || parts.some((n) => Number.isNaN(n))) return true;
+    const [a, b] = parts;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a >= 224) return true;
+    return false;
+  }
+  if (family === 6) {
+    const lower = ip.toLowerCase();
+    if (lower === '::1' || lower === '::' || lower.startsWith('fc') || lower.startsWith('fd') || lower.startsWith('fe80') || lower.startsWith('ff')) {
+      return true;
+    }
+    const mappedMatch = lower.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
+    if (mappedMatch) return isPrivateIpAddress(mappedMatch[1]);
+    return false;
+  }
+  return true;
+}
+
+async function assertSafeExternalUrl(rawUrl: string): Promise<URL> {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new Error('Link ya picha si sahihi (Invalid URL).');
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('Link lazima ianze na https:// au http://.');
+  }
+  const hostname = parsed.hostname.toLowerCase();
+  if (!hostname || hostname === 'localhost' || hostname.endsWith('.local') || hostname.endsWith('.internal')) {
+    throw new Error('Link ya ndani (private/local) hairuhusiwi.');
+  }
+  if (net.isIP(hostname)) {
+    if (isPrivateIpAddress(hostname)) {
+      throw new Error('IP ya ndani hairuhusiwi.');
+    }
+  } else {
+    const resolved = await dns.lookup(hostname, { all: true });
+    if (!resolved.length || resolved.some((r) => isPrivateIpAddress(r.address))) {
+      throw new Error('Server haiwezi kufikia link hii kwa sababu za usalama.');
+    }
+  }
+  return parsed;
+}
+
+async function fetchExternalImageWithRedirects(
+  startUrl: string,
+  maxBytes = 10 * 1024 * 1024
+): Promise<{ buffer: Buffer; mime: string; ext: string; sourceUrl: string }> {
+  let currentUrl = startUrl;
+  let usedOgFallback = false;
+
+  for (let hop = 0; hop < 6; hop++) {
+    const safeUrl = await assertSafeExternalUrl(currentUrl);
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 12000);
+    let resp: globalThis.Response;
+    try {
+      resp = await fetch(safeUrl.toString(), {
+        method: 'GET',
+        redirect: 'manual',
+        signal: controller.signal,
+        headers: {
+          'User-Agent':
+            'Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36',
+          Accept: 'image/avif,image/webp,image/png,image/jpeg,image/gif,text/html;q=0.8,*/*;q=0.5',
+          'Accept-Language': 'en-US,en;q=0.9',
+        },
+      });
+    } catch {
+      clearTimeout(timeout);
+      throw new Error('Imeshindwa kuunganisha na link hiyo ya picha.');
+    }
+
+    if (resp.status >= 300 && resp.status < 400) {
+      clearTimeout(timeout);
+      const location = resp.headers.get('location');
+      if (!location) throw new Error('Link imerejesha redirect isiyo kamili.');
+      currentUrl = new URL(location, safeUrl).toString();
+      continue;
+    }
+
+    if (!resp.ok) {
+      clearTimeout(timeout);
+      throw new Error(`Imeshindwa kuvuta picha (HTTP ${resp.status}).`);
+    }
+
+    const contentType = (resp.headers.get('content-type') || '').toLowerCase();
+    const contentLength = Number(resp.headers.get('content-length') || 0);
+    if (contentLength && contentLength > maxBytes) {
+      clearTimeout(timeout);
+      throw new Error('Picha ni kubwa sana (zaidi ya MB 10).');
+    }
+
+    const arrayBuf = await resp.arrayBuffer();
+    clearTimeout(timeout);
+    if (arrayBuf.byteLength > maxBytes) {
+      throw new Error('Picha ni kubwa sana (zaidi ya MB 10).');
+    }
+    const buf = Buffer.from(arrayBuf);
+    const detected = detectImageType(buf);
+    if (detected) {
+      return { buffer: buf, mime: detected.mime, ext: detected.ext, sourceUrl: safeUrl.toString() };
+    }
+
+    // If the user pasted a web page link (e.g. Pinterest, Imgur, news/media post), try og:image / twitter:image once.
+    if (!usedOgFallback && contentType.includes('text/html')) {
+      usedOgFallback = true;
+      const html = buf.subarray(0, 250000).toString('utf-8');
+      const patterns = [
+        /<meta[^>]+property=["']og:image(?::secure_url)?["'][^>]+content=["']([^"']+)["']/i,
+        /<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:image(?::secure_url)?["']/i,
+        /<meta[^>]+name=["']twitter:image(?::src)?["'][^>]+content=["']([^"']+)["']/i,
+        /<meta[^>]+content=["']([^"']+)["'][^>]+name=["']twitter:image(?::src)?["']/i,
+        /<link[^>]+rel=["']image_src["'][^>]+href=["']([^"']+)["']/i,
+      ];
+      let found: string | null = null;
+      for (const regex of patterns) {
+        const m = html.match(regex);
+        if (m?.[1]) {
+          found = m[1].replace(/&amp;/g, '&').trim();
+          break;
+        }
+      }
+      if (found) {
+        currentUrl = new URL(found, safeUrl).toString();
+        continue;
+      }
+    }
+
+    throw new Error('Link hii haikurejesha picha halali (PNG, JPG, WebP, au GIF).');
+  }
+
+  throw new Error('Link imefanya redirects nyingi sana.');
+}
+
+// List recently uploaded images for the in-app bottom-sheet media gallery
+app.get('/api/assets', requireAuth, (_req: AuthedRequest, res: Response) => {
+  try {
+    fs.mkdirSync(ASSET_DIR, { recursive: true });
+    const mimeMap: Record<string, string> = {
+      '.png': 'image/png',
+      '.jpg': 'image/jpeg',
+      '.jpeg': 'image/jpeg',
+      '.webp': 'image/webp',
+      '.gif': 'image/gif',
+    };
+    const entries = fs
+      .readdirSync(ASSET_DIR)
+      .filter((name) => name.startsWith('asset-') && /\.(png|jpe?g|webp|gif)$/i.test(name))
+      .map((fileName) => {
+        const fullPath = resolveConfinedPath(ASSET_DIR, fileName);
+        if (!fullPath) return null;
+        try {
+          const stat = fs.statSync(fullPath);
+          if (!stat.isFile()) return null;
+          const ext = path.extname(fileName).toLowerCase();
+          return {
+            url: `/api/assets/${fileName}`,
+            fileName,
+            mime: mimeMap[ext] || 'image/png',
+            sizeBytes: stat.size,
+            createdAtMs: Math.round(stat.mtimeMs),
+          };
+        } catch {
+          return null;
+        }
+      })
+      .filter((item): item is NonNullable<typeof item> => Boolean(item))
+      .sort((a, b) => b.createdAtMs - a.createdAtMs)
+      .slice(0, 48);
+    res.json({ items: entries });
+  } catch {
+    res.status(500).json({ error: 'Unable to list uploaded media assets.' });
+  }
+});
+
+// Import an image from any external URL (handles redirects, hotlink headers, and og:image web pages)
+app.post('/api/assets/import-url', uploadLimiter, requireAuth, async (req: AuthedRequest, res: Response) => {
+  const schema = z.object({
+    url: z.string().trim().min(8).max(2000),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Ingiza link sahihi ya picha (https://...).' });
+    return;
+  }
+  try {
+    const imported = await fetchExternalImageWithRedirects(parsed.data.url);
+    const fileName = `asset-${crypto.randomUUID()}${imported.ext}`;
+    const targetPath = resolveConfinedPath(ASSET_DIR, fileName);
+    if (!targetPath) {
+      res.status(500).json({ error: 'Unable to store imported image asset.' });
+      return;
+    }
+    fs.mkdirSync(ASSET_DIR, { recursive: true });
+    fs.writeFileSync(targetPath, imported.buffer);
+    res.status(201).json({
+      url: `/api/assets/${fileName}`,
+      fileName,
+      mime: imported.mime,
+      sizeBytes: imported.buffer.length,
+      sourceUrl: imported.sourceUrl,
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Imeshindwa kuvuta picha kutoka kwenye link hiyo.';
+    res.status(400).json({ error: msg });
+  }
 });
 
 // Safe asset serving
@@ -1453,10 +1751,11 @@ app.get('/api/assets/:fileName', (req, res) => {
     '.jpg': 'image/jpeg',
     '.jpeg': 'image/jpeg',
     '.webp': 'image/webp',
+    '.gif': 'image/gif',
   };
   res.setHeader('Content-Type', mimeMap[ext] || 'application/octet-stream');
   res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('Cache-Control', 'public, max-age=86400');
+  res.setHeader('Cache-Control', 'public, max-age=604800, immutable');
   fs.createReadStream(targetPath).pipe(res);
 });
 
@@ -1674,7 +1973,7 @@ const vipCheckoutCreateSchema = z.object({
   currentMembership: z.record(z.string(), z.unknown()).nullable().optional(),
 });
 
-app.post('/api/vip/checkout/create', requireAuth, (req: AuthedRequest, res: Response) => {
+app.post('/api/vip/checkout/create', requireAuth, async (req: AuthedRequest, res: Response) => {
   const parsed = vipCheckoutCreateSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Invalid VIP checkout parameters.' });
@@ -1700,12 +1999,23 @@ app.post('/api/vip/checkout/create', requireAuth, (req: AuthedRequest, res: Resp
     return;
   }
 
-  if (plan.status !== 'active') {
+  // Prefer authoritative admin-saved VIP plan price from Firestore if available
+  const remoteVipPlan = await fetchPublicFirestorePlanDoc('vipPlans', plan.id);
+  const effectiveStatus =
+    remoteVipPlan && typeof remoteVipPlan.status === 'string' ? remoteVipPlan.status : plan.status;
+  if (effectiveStatus !== 'active') {
     res.status(400).json({ error: 'Selected VIP plan is currently unavailable.' });
     return;
   }
 
-  const selectedDuration = plan.durations.find((d) => d.months === durationMonths && d.enabled);
+  const remoteDurations =
+    remoteVipPlan && Array.isArray(remoteVipPlan.durations)
+      ? (remoteVipPlan.durations as Array<{ months: number; price: number; enabled: boolean }>)
+      : null;
+  const authoritativeDurations = remoteDurations && remoteDurations.length > 0 ? remoteDurations : plan.durations;
+  const selectedDuration = authoritativeDurations.find(
+    (d) => Number(d.months) === durationMonths && Boolean(d.enabled)
+  );
   if (!selectedDuration) {
     res.status(400).json({ error: `The ${durationMonths}-month billing cycle is disabled for ${plan.name}.` });
     return;
@@ -1748,7 +2058,7 @@ app.post('/api/vip/checkout/create', requireAuth, (req: AuthedRequest, res: Resp
   const graceEndsAtMs = estimatedExpiresAtMs + graceDays * 86400_000;
 
   const paymentId = `vpay-${crypto.randomUUID()}`;
-  const amount = Number(selectedDuration.price.toFixed(2));
+  const amount = Number(Math.max(0, Number(selectedDuration.price)).toFixed(2));
   const taxAmount = 0;
   const totalAmount = amount;
 
@@ -2140,7 +2450,7 @@ const sellerCheckoutCreateSchema = z.object({
   currentExpiresAtMs: z.number().optional(),
 });
 
-app.post('/api/seller/subscription/create', requireAuth, (req: AuthedRequest, res: Response) => {
+app.post('/api/seller/subscription/create', requireAuth, async (req: AuthedRequest, res: Response) => {
   const parsed = sellerCheckoutCreateSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Invalid seller subscription request.' });
@@ -2151,9 +2461,27 @@ app.post('/api/seller/subscription/create', requireAuth, (req: AuthedRequest, re
     res.status(400).json({ error: 'You must accept the Seller Terms to subscribe.' });
     return;
   }
-  const plan = SELLER_SERVER_PLANS[planId];
+  const defaultPlan = SELLER_SERVER_PLANS[planId];
+  const remotePlan = await fetchPublicFirestorePlanDoc('sellerPlans', planId);
+  const plan = remotePlan
+    ? {
+        id: String(remotePlan.id || planId),
+        name: String(remotePlan.name || defaultPlan?.name || 'Seller Plan'),
+        billingMonths: Math.max(1, Math.min(36, Math.round(Number(remotePlan.billingMonths ?? defaultPlan?.billingMonths ?? 1)))),
+        priceUsd: Number(Math.max(0, Math.min(5000, Number(remotePlan.priceUsd ?? defaultPlan?.priceUsd ?? 9.99))).toFixed(2)),
+        currency: String(remotePlan.currency || defaultPlan?.currency || 'USD'),
+        active: remotePlan.active !== false,
+      }
+    : defaultPlan
+      ? { ...defaultPlan, active: true }
+      : null;
+
   if (!plan) {
     res.status(400).json({ error: 'Selected Seller Subscription plan does not exist.' });
+    return;
+  }
+  if (!plan.active) {
+    res.status(400).json({ error: 'Selected Seller Subscription plan is currently paused.' });
     return;
   }
 
@@ -3999,6 +4327,19 @@ app.get('/api/apks/download/:token', async (req, res) => {
 });
 
 async function startServer(): Promise<void> {
+  // Ensure PWA manifests and service worker always serve with spec-compliant headers.
+  app.use((req, res, next) => {
+    if (req.path === '/manifest.webmanifest' || req.path === '/admin-manifest.webmanifest') {
+      res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache');
+    } else if (req.path === '/sw.js') {
+      res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+      res.setHeader('Service-Worker-Allowed', '/');
+      res.setHeader('Cache-Control', 'no-cache');
+    }
+    next();
+  });
+
   if (!IS_PROD) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({

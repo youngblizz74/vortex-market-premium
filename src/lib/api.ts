@@ -10,6 +10,7 @@ import type {
   VipTier,
 } from '../types/marketplace';
 import type { AppVipResolution, EvaluatedMembershipState } from './vipEngine';
+import { normalizeImageForUpload, type UploadImageKind } from './imageUpload';
 
 async function authHeaders(forceRefresh = false): Promise<Record<string, string>> {
   const user = auth.currentUser;
@@ -234,15 +235,52 @@ export async function uploadApkFile(
   return completeData;
 }
 
-export async function uploadImageAsset(file: File): Promise<{ url: string }> {
+export async function uploadImageAsset(
+  file: File,
+  kind: UploadImageKind = 'screenshot'
+): Promise<{ url: string }> {
+  const preparedFile = await normalizeImageForUpload(file, kind);
   const res = await fetchWithAuthRetry('/api/assets/upload', (headers) => {
     const form = new FormData();
-    form.append('image', file);
+    form.append('image', preparedFile);
     return { method: 'POST', headers, body: form };
   });
   const data = await parseJsonSafe<{ url: string }>(res);
   if (!res.ok) {
     throw new Error(data.error || 'Image upload failed.');
+  }
+  return data;
+}
+
+export interface UploadedAssetItem {
+  url: string;
+  fileName: string;
+  mime: string;
+  sizeBytes: number;
+  createdAtMs: number;
+}
+
+export async function listUploadedAssets(): Promise<UploadedAssetItem[]> {
+  const res = await fetchWithAuthRetry('/api/assets', (headers) => ({
+    method: 'GET',
+    headers,
+  }));
+  const data = await parseJsonSafe<{ items?: UploadedAssetItem[] }>(res);
+  if (!res.ok) {
+    throw new Error(data.error || 'Could not load gallery media.');
+  }
+  return Array.isArray(data.items) ? data.items : [];
+}
+
+export async function importImageFromUrl(url: string): Promise<{ url: string; fileName: string; mime: string }> {
+  const res = await fetchWithAuthRetry('/api/assets/import-url', (headers) => ({
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...headers },
+    body: JSON.stringify({ url: url.trim() }),
+  }));
+  const data = await parseJsonSafe<{ url: string; fileName: string; mime: string }>(res);
+  if (!res.ok) {
+    throw new Error(data.error || 'Could not fetch image from URL.');
   }
   return data;
 }

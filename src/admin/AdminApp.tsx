@@ -27,6 +27,7 @@ import {
   RefreshCw,
   TimerOff,
   Banknote,
+  DollarSign,
 } from 'lucide-react';
 import { auth, db, googleProvider, testFirestoreConnection } from '../lib/firebase';
 import { AdminOtpRecoveryPanel } from '../components/AdminOtpRecoveryPanel';
@@ -103,6 +104,7 @@ import { adminDeleteHomeAd, adminSaveHomeAd, fetchActiveHomeAds } from '../lib/h
 import { AdminAppManagementTab } from '../components/admin/AdminAppManagementTab';
 import { AdminAchievementsTab } from '../components/admin/AdminAchievementsTab';
 import { AdminDiagnosticsTab } from '../components/admin/AdminDiagnosticsTab';
+import { AdminPriceCenterTab } from '../components/admin/AdminPriceCenterTab';
 
 export default function AdminApp() {
   const [authReady, setAuthReady] = useState(false);
@@ -664,6 +666,7 @@ export default function AdminApp() {
                         { id: 'upload', label: 'Products & APKs', Icon: UploadCloud },
                         { id: 'ads', label: 'Ads & Notifications', Icon: Megaphone },
                         { id: 'vip', label: 'VIP Control Center', Icon: Crown },
+                        { id: 'pricing', label: 'Price Center', Icon: DollarSign },
                         { id: 'safety', label: 'Safety & Refunds', Icon: ShieldAlert },
                         { id: 'utility', label: 'System Overview', Icon: Activity },
                       ].map(({ id, label, Icon }) => (
@@ -937,6 +940,13 @@ export default function AdminApp() {
                   onCatalogChanged={() => loadAdminData()}
                 />
               )}
+              {currentTab === 'pricing' && (
+                <AdminPriceCenterTab
+                  adminUser={userProfile}
+                  currencyCode={platformSettings.currencyCode}
+                  onPricesChanged={() => loadAdminData()}
+                />
+              )}
               {currentTab === 'safety' && (
                 <AdminModerationTab
                   reports={reports}
@@ -1034,13 +1044,14 @@ export default function AdminApp() {
                   users={users}
                   currencyCode={platformSettings.currencyCode}
                   onRefresh={() => loadAdminData()}
-                  onUpdateApp={async (appId, title, iconUrl) => {
+                  onUpdateApp={async (appId, title, iconUrl, bannerUrl) => {
                     const target = allApps.find((a) => a.id === appId);
                     if (target && userProfile) {
                       await adminUpdateAppListing(userProfile, appId, {
                         ...target,
                         title,
                         iconUrl,
+                        bannerUrl,
                         updatedAt: serverTimestamp() as any,
                       });
                       await loadAdminData();
@@ -1139,6 +1150,7 @@ export default function AdminApp() {
                     description: data.description,
                     iconUrl: data.iconUrl,
                     bannerUrl: data.bannerUrl,
+                    screenshots: data.screenshots,
                     featured: data.featured,
                     apkStorageId: data.apkStorageId,
                     fileSizeBytes: data.fileSizeBytes,

@@ -15,6 +15,7 @@ import {
   ShieldAlert,
   HardDrive,
   Award,
+  DollarSign,
 } from 'lucide-react';
 import type { UserPrivate } from '../../types/marketplace';
 import { isSafeUrl } from '../../lib/format';
@@ -29,6 +30,7 @@ export type AdminTab =
   | 'diagnostics'
   | 'ads'
   | 'vip'
+  | 'pricing'
   | 'safety'
   | 'utility'
   | 'payouts'
@@ -59,6 +61,7 @@ const NAV_ITEMS: {
   { id: 'diagnostics', label: 'Diagnostics', shortLabel: 'Health', Icon: Activity },
   { id: 'ads', label: 'Ads & Alerts', shortLabel: 'Ads', Icon: Megaphone },
   { id: 'vip', label: 'VIP', shortLabel: 'VIP', Icon: Crown },
+  { id: 'pricing', label: 'Prices', shortLabel: 'Prices', Icon: DollarSign },
   { id: 'safety', label: 'Safety', shortLabel: 'Safety', Icon: ShieldAlert },
 ];
 

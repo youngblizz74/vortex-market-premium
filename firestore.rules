@@ -336,6 +336,28 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidSellerPlan(data, planId) {
+      return data.keys().hasAll([
+          'id', 'name', 'billingMonths', 'priceUsd', 'currency',
+          'description', 'features', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'name', 'billingMonths', 'priceUsd', 'currency',
+          'badge', 'description', 'features', 'active', 'createdAt', 'updatedAt'
+        ])
+        && data.id == planId
+        && isStr(data.name, 2, 80)
+        && data.billingMonths is number && data.billingMonths >= 1 && data.billingMonths <= 36
+        && data.priceUsd is number && data.priceUsd >= 0 && data.priceUsd <= 5000
+        && isStr(data.currency, 2, 10)
+        && isOptStr(data, 'badge', 40)
+        && isStr(data.description, 2, 500)
+        && isStringList(data.features, 20)
+        && (!( 'active' in data) || data.active is bool)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     function isValidVipSettings(data, docId) {
       return data.keys().hasAll([
           'id', 'requireVerifiedEmail', 'requireVerifiedPhone', 'minAccountAgeDays',
@@ -1217,6 +1239,15 @@ service cloud.firestore {
       allow update: if isAdmin() && isValidId(ticketId)
         && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminReply', 'updatedAt'])
         && incoming().status in ['open', 'in_progress', 'resolved']
+        && incoming().updatedAt == request.time;
+      allow delete: if isAdmin();
+    }
+
+    // Seller Subscription Plans (publicly readable; admin controlled)
+    match /sellerPlans/{planId} {
+      allow get, list: if true;
+      allow create, update: if isAdmin() && isValidId(planId)
+        && isValidSellerPlan(incoming(), planId)
         && incoming().updatedAt == request.time;
       allow delete: if isAdmin();
     }

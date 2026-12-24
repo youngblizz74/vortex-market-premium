@@ -94,6 +94,68 @@ export function getSellerSubscriptionDaysLeft(
   return Math.ceil(diff / 86400_000);
 }
 
+export async function fetchSellerPlans(): Promise<SellerPlan[]> {
+  try {
+    const snap = await getDocs(query(collection(db, 'sellerPlans'), limit(20)));
+    if (snap.empty) return SELLER_PLANS;
+    const byId = new Map<string, SellerPlan>();
+    for (const def of SELLER_PLANS) byId.set(def.id, { ...def, active: true });
+    for (const d of snap.docs) {
+      const data = d.data() as SellerPlan;
+      if (data && data.id) {
+        byId.set(data.id, {
+          ...data,
+          priceUsd: Math.max(0, Math.min(5000, Number(data.priceUsd ?? 0))),
+          billingMonths: Math.max(1, Math.min(36, Math.round(Number(data.billingMonths ?? 1)))),
+          features: Array.isArray(data.features) ? data.features : [],
+          active: data.active !== false,
+        });
+      }
+    }
+    return Array.from(byId.values()).sort((a, b) => a.billingMonths - b.billingMonths);
+  } catch {
+    return SELLER_PLANS;
+  }
+}
+
+export async function adminSaveSellerPlan(admin: UserPrivate, plan: SellerPlan): Promise<void> {
+  try {
+    const cleanId = plan.id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+    const cleanPrice = Number(Math.max(0, Math.min(5000, Number(plan.priceUsd) || 0)).toFixed(2));
+    const cleanMonths = Math.max(1, Math.min(36, Math.round(Number(plan.billingMonths) || 1)));
+    const cleanFeatures = (plan.features || [])
+      .map((f) => String(f).trim())
+      .filter(Boolean)
+      .slice(0, 20);
+    const payload: Record<string, unknown> = {
+      id: cleanId,
+      name: String(plan.name || 'Seller Plan').trim().slice(0, 80),
+      billingMonths: cleanMonths,
+      priceUsd: cleanPrice,
+      currency: String(plan.currency || 'USD').trim().slice(0, 10) || 'USD',
+      description: String(plan.description || 'Seller publisher subscription plan.').trim().slice(0, 500),
+      features: cleanFeatures.length > 0 ? cleanFeatures : ['Developer Portal access'],
+      active: plan.active !== false,
+      createdAt: plan.createdAt || serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    if (plan.badge && plan.badge.trim()) {
+      payload.badge = plan.badge.trim().slice(0, 40);
+    }
+    await setDoc(doc(db, 'sellerPlans', cleanId), payload);
+    await writeAuditLog({
+      actorUid: admin.uid,
+      actorLabel: admin.email,
+      action: 'seller_plan_saved',
+      targetType: 'sellerPlan',
+      targetId: cleanId,
+      details: `Saved ${String(payload.name)} ($${cleanPrice.toFixed(2)} ${String(payload.currency)}, ${cleanMonths}mo, active=${String(payload.active)})`,
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `sellerPlans/${plan.id}`);
+  }
+}
+
 export async function fetchSellerSubscription(uid: string): Promise<SellerSubscription | null> {
   try {
     const snap = await getDoc(doc(db, 'sellerSubscriptions', uid));

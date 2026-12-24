@@ -706,6 +706,25 @@
         "processedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "sellerUid", "sellerName", "sellerEmail", "amountUsd", "amountTzs", "exchangeRate", "payoutMethod", "status", "createdAt"]
+    },
+    "SellerPlan": {
+      "title": "SellerPlan",
+      "description": "Admin-configured Seller Subscription pricing plan.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "billingMonths": { "type": "number" },
+        "priceUsd": { "type": "number" },
+        "currency": { "type": "string", "minLength": 2, "maxLength": 10 },
+        "badge": { "type": "string", "maxLength": 40 },
+        "description": { "type": "string", "minLength": 2, "maxLength": 500 },
+        "features": { "type": "array" },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "billingMonths", "priceUsd", "currency", "description", "features", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -739,6 +758,7 @@
     "/vipOrders/{orderId}": { "schema": { "$ref": "#/entities/VipOrder" }, "description": "Immutable cash purchase orders and seller commission snapshots." },
     "/vipRedemptions/{redemptionId}": { "schema": { "$ref": "#/entities/VipRedemption" }, "description": "VIP token offer and bonus claim records." },
     "/vipSupport/{ticketId}": { "schema": { "$ref": "#/entities/VipSupportTicket" }, "description": "VIP Member support requests." },
+    "/sellerPlans/{planId}": { "schema": { "$ref": "#/entities/SellerPlan" }, "description": "Admin-configured Seller Subscription plans and pricing." },
     "/sellerSubscriptions/{uid}": { "schema": { "$ref": "#/entities/SellerSubscription" }, "description": "Seller Subscriptions gating Developer Portal access." },
     "/homeAds/{adId}": { "schema": { "$ref": "#/entities/HomeAd" }, "description": "Admin-managed ads and announcements shown at the bottom of the Home page." },
     "/refundRequests/{refundId}": { "schema": { "$ref": "#/entities/RefundRequest" }, "description": "24-hour buyer escrow refund requests and admin resolutions." },

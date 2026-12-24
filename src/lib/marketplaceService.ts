@@ -1201,6 +1201,12 @@ export async function adminUpdateAppListing(
     if (updates.bannerUrl !== undefined) {
       payload.bannerUrl = updates.bannerUrl.trim().slice(0, 500);
     }
+    if (updates.screenshots !== undefined && Array.isArray(updates.screenshots)) {
+      payload.screenshots = updates.screenshots
+        .map((u) => String(u || '').trim().slice(0, 500))
+        .filter((u) => u.length > 0)
+        .slice(0, 8);
+    }
     if (updates.category !== undefined) {
       const cleanCat = updates.category.trim().slice(0, 50);
       if (cleanCat.length >= 2) {
@@ -1244,6 +1250,7 @@ export async function adminCreateAppListing(
     description: string;
     iconUrl?: string;
     bannerUrl?: string;
+    screenshots?: string[];
     featured?: boolean;
     apkStorageId?: string;
     fileSizeBytes?: number;
@@ -1283,7 +1290,12 @@ export async function adminCreateAppListing(
       tags: [cleanCategory.toLowerCase()],
       iconUrl: (data.iconUrl || '').trim().slice(0, 500),
       bannerUrl: (data.bannerUrl || '').trim().slice(0, 500),
-      screenshots: [],
+      screenshots: Array.isArray(data.screenshots)
+        ? data.screenshots
+            .map((u) => String(u || '').trim().slice(0, 500))
+            .filter((u) => u.length > 0)
+            .slice(0, 8)
+        : [],
       currentVersion: '1.0.0',
       currentVersionCode: 1,
       fileSizeBytes: Math.max(0, Math.min(524288000, Number(data.fileSizeBytes ?? 25000000))),

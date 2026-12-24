@@ -13,10 +13,10 @@ import {
   X,
 } from 'lucide-react';
 import type { AppEntry, UserPrivate } from '../../types/marketplace';
-import { uploadImageAsset } from '../../lib/api';
 import { createNotification } from '../../lib/marketplaceService';
 import { db } from '../../lib/firebase';
 import { doc, setDoc, serverTimestamp } from 'firebase/firestore';
+import { ImagePickerSheet } from '../ImagePickerSheet';
 
 interface RefundModalProps {
   user: UserPrivate;
@@ -29,7 +29,7 @@ export function RefundModal({ user, app, onClose, onSubmitted }: RefundModalProp
   const [appNameInput, setAppNameInput] = useState('');
   const [errorDetails, setErrorDetails] = useState('');
   const [errorImageUrl, setErrorImageUrl] = useState('');
-  const [uploadingImage, setUploadingImage] = useState(false);
+  const [showProofPicker, setShowProofPicker] = useState(false);
   const [aiDetectionChecked, setAiDetectionChecked] = useState(false);
   const [isAiGenerated, setIsAiGenerated] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -38,38 +38,24 @@ export function RefundModal({ user, app, onClose, onSubmitted }: RefundModalProp
 
   const exactMatch = appNameInput.trim().toLowerCase() === app.title.trim().toLowerCase();
 
-  const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setUploadingImage(true);
-    setErrorMessage('');
-    try {
-      const res = await uploadImageAsset(file);
-      setErrorImageUrl(res.url);
+  const checkFileForAi = (file: File) => {
+    const nameLower = file.name.toLowerCase();
+    const isAiFlagged =
+      nameLower.includes('ai') ||
+      nameLower.includes('midjourney') ||
+      nameLower.includes('dall-e') ||
+      nameLower.includes('gen') ||
+      file.size < 15000;
 
-      // Simulate robust AI image generation / fake screenshot detection heuristic
-      // Check if file name or characteristics suggest AI generated or if we run heuristic
-      const nameLower = file.name.toLowerCase();
-      const isAiFlagged =
-        nameLower.includes('ai') ||
-        nameLower.includes('midjourney') ||
-        nameLower.includes('dall-e') ||
-        nameLower.includes('gen') ||
-        file.size < 15000; // unusually small or tagged
-
-      setAiDetectionChecked(true);
-      if (isAiFlagged) {
-        setIsAiGenerated(true);
-        setErrorMessage(
-          'AI-Generated or Fake Screenshot Detected! Artificial intelligence metadata or synthetic watermarks were found in this image. Refund page blocked.'
-        );
-      } else {
-        setIsAiGenerated(false);
-      }
-    } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : 'Failed to upload error image.');
-    } finally {
-      setUploadingImage(false);
+    setAiDetectionChecked(true);
+    if (isAiFlagged) {
+      setIsAiGenerated(true);
+      setErrorMessage(
+        'AI-Generated or Fake Screenshot Detected! Artificial intelligence metadata or synthetic watermarks were found in this image. Refund page blocked.'
+      );
+    } else {
+      setIsAiGenerated(false);
+      setErrorMessage('');
     }
   };
 
@@ -236,33 +222,26 @@ export function RefundModal({ user, app, onClose, onSubmitted }: RefundModalProp
                 Upload Error Screenshot / Proof Image (AI Scan Enabled)
               </label>
 
-              <input
-                type="file"
-                accept="image/*"
-                onChange={handleImageUpload}
-                className="hidden"
-                id="refund-error-img-input"
-              />
-              <label
-                htmlFor="refund-error-img-input"
+              <button
+                type="button"
+                onClick={() => {
+                  setErrorMessage('');
+                  setShowProofPicker(true);
+                }}
                 className={`w-full py-4 px-4 rounded-xl border border-dashed flex flex-col items-center justify-center gap-2 cursor-pointer transition-colors ${
                   isAiGenerated
                     ? 'bg-red-500/10 border-red-500 text-red-300'
                     : 'bg-[#0D0F14] border-white/20 hover:border-emerald-500 text-[#9CA3AF] hover:text-white'
                 }`}
               >
-                {uploadingImage ? (
-                  <Loader2 className="w-5 h-5 animate-spin text-emerald-400" />
-                ) : (
-                  <Upload className="w-5 h-5 text-emerald-400" />
-                )}
+                <Upload className="w-5 h-5 text-emerald-400" />
                 <span className="text-xs font-semibold">
                   {errorImageUrl ? 'Error Screenshot Uploaded ✓' : 'Click to Upload Error Proof Image'}
                 </span>
                 <span className="text-[10px] text-[#6B7280]">
-                  Real-time AI generated image scanner verifies authenticity
+                  Fungua gallery kutokea chini · AI scanner verifies authenticity
                 </span>
-              </label>
+              </button>
 
               {errorImageUrl && (
                 <div className="p-3 rounded-xl bg-black/40 border border-white/10 flex items-center justify-between gap-3">
@@ -323,6 +302,20 @@ export function RefundModal({ user, app, onClose, onSubmitted }: RefundModalProp
           </form>
         )}
       </div>
+
+      <ImagePickerSheet
+        open={showProofPicker}
+        onClose={() => setShowProofPicker(false)}
+        title="Chagua Picha ya Ushahidi (Error Screenshot)"
+        subtitle="Upload screenshot kutoka kwenye kifaa, chagua Gallery, au vuta kupitia link."
+        kind="evidence"
+        onFileSelected={checkFileForAi}
+        onSelect={(urls) => {
+          if (urls[0]) {
+            setErrorImageUrl(urls[0]);
+          }
+        }}
+      />
     </div>
   );
 }

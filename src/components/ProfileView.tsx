@@ -18,7 +18,6 @@ import {
   X,
 } from 'lucide-react';
 import { auth } from '../lib/firebase';
-import { uploadImageAsset } from '../lib/api';
 import { submitRefundRequest, updateUserProfile } from '../lib/marketplaceService';
 import { isSellerSubscriptionActive } from '../lib/sellerService';
 import { fetchUserVipState } from '../lib/vipService';
@@ -36,6 +35,7 @@ import { evaluateMembershipState, isAdminAccount, TIER_LABEL } from '../lib/vipE
 import { isSafeUrl } from '../lib/format';
 import { usePreferences } from '../contexts/PreferencesContext';
 import { PreferencesCard } from './PreferencesCard';
+import { ImagePickerSheet } from './ImagePickerSheet';
 import type { ProfileSettingsSection } from './SidePanel';
 
 interface ProfileViewProps {
@@ -83,7 +83,7 @@ export function ProfileView({
   const [notifAnnouncements, setNotifAnnouncements] = useState(Boolean(user.notifAnnouncements));
 
   const [saving, setSaving] = useState(false);
-  const [uploading, setUploading] = useState(false);
+  const [showAvatarPicker, setShowAvatarPicker] = useState(false);
   const [notice, setNotice] = useState('');
   const [receiptOrders, setReceiptOrders] = useState<VipOrder[]>([]);
   const [receiptPayments, setReceiptPayments] = useState<VipMembershipPayment[]>([]);
@@ -237,22 +237,6 @@ export function ProfileView({
     a.click();
     a.remove();
     URL.revokeObjectURL(url);
-  };
-
-  const handleAvatarUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setUploading(true);
-    setNotice('');
-    try {
-      const res = await uploadImageAsset(file);
-      setPhotoURL(res.url);
-      setNotice('Avatar uploaded. Click Save Changes to apply.');
-    } catch (err) {
-      setNotice(err instanceof Error ? err.message : 'Avatar upload failed.');
-    } finally {
-      setUploading(false);
-    }
   };
 
   const handleSave = async (e: React.FormEvent) => {
@@ -591,12 +575,15 @@ export function ProfileView({
             )}
           </div>
           <div>
-            <label className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-[#F3F4F6] border border-white/15 hover:border-[#10B981]/50 rounded-lg cursor-pointer transition-colors">
-              {uploading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Camera className="w-3.5 h-3.5" />}
-              {uploading ? t('settings.saving') : t('settings.uploadAvatar')}
-              <input type="file" accept="image/png,image/jpeg,image/webp" className="hidden" onChange={handleAvatarUpload} />
-            </label>
-            <p className="text-[11px] text-[#9CA3AF] mt-1.5">PNG, JPEG, or WebP up to 5 MB.</p>
+            <button
+              type="button"
+              onClick={() => setShowAvatarPicker(true)}
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-[#F3F4F6] border border-white/15 hover:border-[#10B981]/50 rounded-lg cursor-pointer transition-colors"
+            >
+              <Camera className="w-3.5 h-3.5" />
+              {t('settings.uploadAvatar')}
+            </button>
+            <p className="text-[11px] text-[#9CA3AF] mt-1.5">PNG, JPEG, WebP, or GIF up to 12 MB.</p>
           </div>
         </div>
 
@@ -730,6 +717,20 @@ export function ProfileView({
           </button>
         </div>
       </form>
+
+      <ImagePickerSheet
+        open={showAvatarPicker}
+        onClose={() => setShowAvatarPicker(false)}
+        title="Chagua Picha ya Profaili"
+        subtitle="Upload kutoka kwenye kifaa, chagua kutoka Gallery, au vuta kupitia link."
+        kind="avatar"
+        onSelect={(urls) => {
+          if (urls[0]) {
+            setPhotoURL(urls[0]);
+            setNotice('Avatar selected. Click Save Changes to apply.');
+          }
+        }}
+      />
     </div>
   );
 }

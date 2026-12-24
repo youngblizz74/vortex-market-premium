@@ -1,15 +1,16 @@
 import React, { useState } from 'react';
-import { Download, Edit3, Trash2, Shield, RefreshCw, HardDrive, CheckCircle2, AlertTriangle, Sparkles } from 'lucide-react';
+import { Download, Edit3, Trash2, RefreshCw, HardDrive, CheckCircle2, AlertTriangle, Upload, Loader2 } from 'lucide-react';
 import type { AppEntry, UserPrivate } from '../../types/marketplace';
-import { db } from '../../lib/firebase';
-import { doc, updateDoc, serverTimestamp, deleteDoc } from 'firebase/firestore';
+import { AppIcon } from '../AppIcon';
+import { ImagePickerSheet } from '../ImagePickerSheet';
+import { uploadImageAsset } from '../../lib/api';
 
 interface AdminAppManagementTabProps {
   allApps: AppEntry[];
   users: UserPrivate[];
   currencyCode: string;
   onRefresh: () => void;
-  onUpdateApp: (appId: string, title: string, iconUrl: string) => Promise<void>;
+  onUpdateApp: (appId: string, title: string, iconUrl: string, bannerUrl: string) => Promise<void>;
   onDeleteApp: (appId: string) => Promise<void>;
 }
 
@@ -23,6 +24,9 @@ export function AdminAppManagementTab({
   const [editingAppId, setEditingAppId] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState('');
   const [editIconUrl, setEditIconUrl] = useState('');
+  const [editBannerUrl, setEditBannerUrl] = useState('');
+  const [uploadingField, setUploadingField] = useState<'icon' | 'banner' | null>(null);
+  const [pickerField, setPickerField] = useState<'icon' | 'banner' | null>(null);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -31,14 +35,35 @@ export function AdminAppManagementTab({
     setEditingAppId(app.id);
     setEditTitle(app.title);
     setEditIconUrl(app.iconUrl || '');
+    setEditBannerUrl(app.bannerUrl || '');
     setError('');
+  };
+
+  const handleImageUpload = async (
+    e: React.ChangeEvent<HTMLInputElement>,
+    field: 'icon' | 'banner'
+  ) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploadingField(field);
+    setError('');
+    try {
+      const res = await uploadImageAsset(file, field);
+      if (field === 'icon') setEditIconUrl(res.url);
+      else setEditBannerUrl(res.url);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to upload image.');
+    } finally {
+      setUploadingField(null);
+      e.target.value = '';
+    }
   };
 
   const handleSaveEdit = async (appId: string) => {
     setBusy(true);
     setError('');
     try {
-      await onUpdateApp(appId, editTitle.trim(), editIconUrl.trim());
+      await onUpdateApp(appId, editTitle.trim(), editIconUrl.trim(), editBannerUrl.trim());
       setNotice(`App successfully updated!`);
       setEditingAppId(null);
       window.setTimeout(() => setNotice(''), 3000);
@@ -170,7 +195,7 @@ export function AdminAppManagementTab({
                   <tr key={app.id} className="hover:bg-white/[0.02] transition-colors">
                     <td className="py-3 px-4">
                       {isEditing ? (
-                        <div className="space-y-2 max-w-xs">
+                        <div className="space-y-2 max-w-sm">
                           <input
                             type="text"
                             value={editTitle}
@@ -178,20 +203,62 @@ export function AdminAppManagementTab({
                             placeholder="App Title"
                             className="w-full px-3 py-1.5 bg-[#0D0F13] border border-emerald-400/50 rounded-lg text-white text-xs outline-none"
                           />
-                          <input
-                            type="text"
-                            value={editIconUrl}
-                            onChange={(e) => setEditIconUrl(e.target.value)}
-                            placeholder="Icon URL (https://...)"
-                            className="w-full px-3 py-1.5 bg-[#0D0F13] border border-white/15 rounded-lg text-white text-xs outline-none"
-                          />
+                          <div className="flex items-center gap-2">
+                            <input
+                              type="text"
+                              value={editIconUrl}
+                              onChange={(e) => setEditIconUrl(e.target.value)}
+                              placeholder="Icon URL (https://...)"
+                              className="flex-1 min-w-0 px-3 py-1.5 bg-[#0D0F13] border border-white/15 rounded-lg text-white text-xs outline-none"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setPickerField('icon')}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/15 text-[11px] text-white cursor-pointer shrink-0"
+                            >
+                              {uploadingField === 'icon' ? <Loader2 className="w-3 h-3 animate-spin" /> : <Upload className="w-3 h-3" />}
+                              <span>Icon</span>
+                            </button>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <input
+                              type="text"
+                              value={editBannerUrl}
+                              onChange={(e) => setEditBannerUrl(e.target.value)}
+                              placeholder="Cover Banner URL (https://...)"
+                              className="flex-1 min-w-0 px-3 py-1.5 bg-[#0D0F13] border border-white/15 rounded-lg text-white text-xs outline-none"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setPickerField('banner')}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/15 text-[11px] text-white cursor-pointer shrink-0"
+                            >
+                              {uploadingField === 'banner' ? <Loader2 className="w-3 h-3 animate-spin" /> : <Upload className="w-3 h-3" />}
+                              <span>Cover</span>
+                            </button>
+                          </div>
+                          <div className="flex items-center gap-2 pt-1">
+                            <AppIcon appId={app.id} title={editTitle || app.title} iconUrl={editIconUrl} size="sm" className="!w-9 !h-9 !rounded-xl shrink-0" />
+                            {editBannerUrl ? (
+                              <img
+                                src={editBannerUrl}
+                                alt="Cover preview"
+                                referrerPolicy="no-referrer"
+                                className="h-9 w-16 rounded-lg object-cover border border-white/15 bg-black/40"
+                              />
+                            ) : (
+                              <span className="text-[10px] text-[#9CA3AF]">No cover set</span>
+                            )}
+                          </div>
                         </div>
                       ) : (
                         <div className="flex items-center gap-3">
-                          <img
-                            src={app.iconUrl || 'https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=120&auto=format&fit=crop&q=80'}
-                            alt={app.title}
-                            className="w-9 h-9 rounded-xl object-cover border border-white/10 shrink-0 bg-black/40"
+                          <AppIcon
+                            appId={app.id}
+                            title={app.title}
+                            iconUrl={app.iconUrl}
+                            size="sm"
+                            className="!w-9 !h-9 !rounded-xl shrink-0"
                           />
                           <div className="min-w-0">
                             <p className="font-semibold text-white truncate">{app.title}</p>
@@ -262,6 +329,19 @@ export function AdminAppManagementTab({
           </table>
         </div>
       </div>
+
+      <ImagePickerSheet
+        open={pickerField !== null}
+        onClose={() => setPickerField(null)}
+        title={pickerField === 'icon' ? 'Chagua App Icon' : 'Chagua Cover / Banner'}
+        kind={pickerField === 'icon' ? 'icon' : 'banner'}
+        onSelect={(urls) => {
+          if (urls[0]) {
+            if (pickerField === 'icon') setEditIconUrl(urls[0]);
+            if (pickerField === 'banner') setEditBannerUrl(urls[0]);
+          }
+        }}
+      />
     </div>
   );
 }

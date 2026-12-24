@@ -74,6 +74,11 @@ export function HomeView({
 
   const safeIndex = featured.length > 0 ? slideIndex % featured.length : 0;
   const currentSlide = featured[safeIndex];
+  const [heroFailed, setHeroFailed] = useState(false);
+
+  useEffect(() => {
+    setHeroFailed(false);
+  }, [currentSlide?.id, currentSlide?.bannerUrl]);
 
   useEffect(() => {
     if (featured.length <= 1 || isPaused) return;
@@ -230,12 +235,13 @@ export function HomeView({
             <img
               key={currentSlide.id}
               src={
-                currentSlide.bannerUrl && isSafeUrl(currentSlide.bannerUrl)
+                currentSlide.bannerUrl && isSafeUrl(currentSlide.bannerUrl) && !heroFailed
                   ? currentSlide.bannerUrl
                   : HERO_BANNER
               }
               alt={currentSlide.title}
               referrerPolicy="no-referrer"
+              onError={() => setHeroFailed(true)}
               draggable={false}
               className="banner-swap w-full h-full object-cover"
               style={{

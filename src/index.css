@@ -115,6 +115,25 @@
   100% { opacity: 1; }
 }
 
+@keyframes sheetSlideUp {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 100%, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.sheet-slide-up {
+  animation: sheetSlideUp 260ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.backdrop-fade-in {
+  animation: backdropFade 180ms ease-out forwards;
+}
+
 @keyframes modalPop {
   0% {
     opacity: 0;

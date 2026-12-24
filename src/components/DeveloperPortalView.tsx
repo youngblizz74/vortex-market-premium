@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Bar,
   BarChart,
@@ -8,6 +9,7 @@ import {
   YAxis,
 } from 'recharts';
 import {
+  ArrowLeft,
   Loader2,
   Upload,
   Plus,
@@ -55,6 +57,7 @@ import { uploadApkFile, uploadImageAsset } from '../lib/api';
 import { evaluateMembershipState, isAdminAccount, TIER_LABEL } from '../lib/vipEngine';
 import { fetchDeveloperVipOrders } from '../lib/vipService';
 import { AppIcon } from './AppIcon';
+import { ImagePickerSheet } from './ImagePickerSheet';
 import { formatCompactNumber, formatDate, shortHash } from '../lib/format';
 import { usePreferences } from '../contexts/PreferencesContext';
 import {
@@ -69,6 +72,7 @@ interface DeveloperPortalViewProps {
   user: UserPrivate | null;
   developers: DeveloperProfile[];
   categories: MarketplaceCategory[];
+  sellerPlans?: import('../types/marketplace').SellerPlan[];
   sellerSubscription?: SellerSubscription | null;
   vipMembership?: VipMembership | null;
   vipSettings?: VipEligibilitySettings | null;
@@ -83,6 +87,7 @@ export function DeveloperPortalView({
   user,
   developers,
   categories,
+  sellerPlans,
   sellerSubscription,
   vipMembership,
   vipSettings,
@@ -159,10 +164,22 @@ export function DeveloperPortalView({
   const [scanStatusLabel, setScanStatusLabel] = useState('');
   const [scanChecks, setScanChecks] = useState<string[]>([]);
   const [uploadingImg, setUploadingImg] = useState(false);
+  const [pickerTarget, setPickerTarget] = useState<'icon' | 'banner' | 'screenshot' | null>(null);
+  const [iconPreviewBroken, setIconPreviewBroken] = useState(false);
+  const [bannerPreviewBroken, setBannerPreviewBroken] = useState(false);
+  const [failedShotUrls, setFailedShotUrls] = useState<Record<string, boolean>>({});
   const [submitting, setSubmitting] = useState(false);
   const [formNotice, setFormNotice] = useState('');
   const [formError, setFormError] = useState('');
   const [submittedPendingNotice, setSubmittedPendingNotice] = useState('');
+
+  useEffect(() => {
+    setIconPreviewBroken(false);
+  }, [iconUrl]);
+
+  useEffect(() => {
+    setBannerPreviewBroken(false);
+  }, [bannerUrl]);
 
   useEffect(() => {
     if (!user) return;
@@ -487,6 +504,7 @@ export function DeveloperPortalView({
         </div>
 
         <SellerPlanCards
+          plans={sellerPlans}
           isSignedIn={false}
           standardFeePct={stdFeeRate}
           vipFeePct={vipFeeRate}
@@ -545,6 +563,7 @@ export function DeveloperPortalView({
         </div>
 
         <SellerPlanCards
+          plans={sellerPlans}
           isSignedIn
           currentSubscription={sellerSubscription}
           standardFeePct={stdFeeRate}
@@ -765,10 +784,23 @@ export function DeveloperPortalView({
     setFormNotice('');
     setFormError('');
     try {
-      const res = await uploadImageAsset(file);
-      if (target === 'icon') setIconUrl(res.url);
-      if (target === 'banner') setBannerUrl(res.url);
-      if (target === 'screenshot') setScreenshots((prev) => [...prev, res.url].slice(0, 8));
+      const res = await uploadImageAsset(file, target);
+      if (target === 'icon') {
+        setIconPreviewBroken(false);
+        setIconUrl(res.url);
+      }
+      if (target === 'banner') {
+        setBannerPreviewBroken(false);
+        setBannerUrl(res.url);
+      }
+      if (target === 'screenshot') {
+        setFailedShotUrls((prev) => {
+          const next = { ...prev };
+          delete next[res.url];
+          return next;
+        });
+        setScreenshots((prev) => [...prev, res.url].slice(0, 8));
+      }
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'Image upload failed.');
     } finally {
@@ -1312,15 +1344,40 @@ export function DeveloperPortalView({
         canRequest={true}
       />
 
-      {/* Submission Form */}
-      {showForm && (
-        <form
-          onSubmit={handleSubmitApp}
-          className="p-6 sm:p-8 bg-[#171A22] border border-[#10B981]/30 rounded-2xl space-y-6"
-        >
-          <h2 className="font-display text-2xl font-semibold text-[#F3F4F6]">
-            {editingApp ? `Push Update for ${editingApp.title}` : 'New APK Submission'}
-          </h2>
+      {/* Full-Page Submission Form */}
+      {showForm && typeof document !== 'undefined' && createPortal(
+        <div className="fixed inset-0 z-50 bg-[#0D0F13] overflow-y-auto flex flex-col text-[#F3F4F6]">
+          <header className="sticky top-0 z-40 bg-[#0D0F13]/95 backdrop-blur-md border-b border-white/10">
+            <div className="max-w-5xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => setShowForm(false)}
+                  className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-semibold text-[#D1D5DB] hover:text-white transition-colors shrink-0"
+                >
+                  <ArrowLeft className="w-4 h-4 text-[#10B981]" />
+                  <span>Back</span>
+                </button>
+                <h2 className="font-display text-base sm:text-lg font-bold text-[#F3F4F6] truncate">
+                  {editingApp ? `Update ${editingApp.title}` : 'Upload New App'}
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowForm(false)}
+                aria-label="Close upload page"
+                className="w-9 h-9 rounded-full bg-white/5 hover:bg-white/10 text-[#9CA3AF] hover:text-white flex items-center justify-center shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </header>
+
+          <main className="flex-1 max-w-5xl mx-auto w-full px-4 sm:px-6 py-6 sm:py-8">
+            <form
+              onSubmit={handleSubmitApp}
+              className="p-5 sm:p-8 bg-[#171A22] border border-white/10 rounded-2xl space-y-6 shadow-2xl"
+            >
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <label className="block text-xs text-[#9CA3AF]">
@@ -1655,18 +1712,25 @@ export function DeveloperPortalView({
               </p>
             </div>
 
-            <div className="p-4 rounded-xl bg-[#0D0F13] border border-white/10 space-y-2">
-              <p className="text-xs font-medium text-[#F3F4F6]">App Icon & Banner (Upload or URL)</p>
+            <div className="p-4 rounded-xl bg-[#0D0F13] border border-white/10 space-y-3">
+              <p className="text-xs font-medium text-[#F3F4F6]">App Icon &amp; Cover Banner (Gallery au URL)</p>
               <div className="flex flex-wrap gap-2">
-                <label className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs text-[#F3F4F6] border border-white/15 rounded-lg cursor-pointer hover:border-emerald-500/50">
-                  {uploadingImg ? <Loader2 className="w-3 h-3 animate-spin" /> : null}
-                  {iconUrl ? 'Upload Icon ✓' : 'Upload Icon'}
-                  <input type="file" accept="image/png,image/jpeg,image/webp" className="hidden" onChange={(e) => handleImageUpload(e, 'icon')} />
-                </label>
-                <label className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs text-[#F3F4F6] border border-white/15 rounded-lg cursor-pointer hover:border-emerald-500/50">
-                  {bannerUrl ? 'Upload Banner ✓' : 'Upload Banner'}
-                  <input type="file" accept="image/png,image/jpeg,image/webp" className="hidden" onChange={(e) => handleImageUpload(e, 'banner')} />
-                </label>
+                <button
+                  type="button"
+                  onClick={() => setPickerTarget('icon')}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#F3F4F6] bg-white/5 hover:bg-emerald-500/15 border border-white/15 hover:border-emerald-500/50 rounded-xl transition-colors"
+                >
+                  <Upload className="w-3.5 h-3.5 text-emerald-400" />
+                  <span>{iconUrl ? 'Change Icon (Gallery) ✓' : 'Choose Icon (Gallery)'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPickerTarget('banner')}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#F3F4F6] bg-white/5 hover:bg-sky-500/15 border border-white/15 hover:border-sky-500/50 rounded-xl transition-colors"
+                >
+                  <Upload className="w-3.5 h-3.5 text-sky-400" />
+                  <span>{bannerUrl ? 'Change Cover (Gallery) ✓' : 'Choose Cover (Gallery)'}</span>
+                </button>
               </div>
               <input
                 type="url"
@@ -1682,14 +1746,123 @@ export function DeveloperPortalView({
                 placeholder="Or paste Cover Banner URL (https://…)"
                 className="w-full px-2.5 py-1.5 text-[11px] bg-[#141722] border border-white/10 rounded-lg text-white outline-none focus:border-emerald-500"
               />
+
+              {/* Live Combined Cover + Icon Store Preview */}
+              {(iconUrl || bannerUrl || title) && (
+                <div className="rounded-xl overflow-hidden bg-[#141722] border border-white/10">
+                  <div className="relative h-28 w-full bg-[#1C2029] overflow-hidden">
+                    {bannerUrl && !bannerPreviewBroken ? (
+                      <img
+                        src={bannerUrl}
+                        alt="Cover preview"
+                        referrerPolicy="no-referrer"
+                        onError={() => setBannerPreviewBroken(true)}
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <div className="w-full h-full flex items-center justify-center text-[11px] text-[#9CA3AF]">
+                        {bannerPreviewBroken ? 'Cover failed to load — please re-upload' : 'No cover uploaded yet'}
+                      </div>
+                    )}
+                    <div className="absolute inset-0 bg-gradient-to-t from-[#141722]/90 via-transparent to-transparent pointer-events-none" />
+                    {bannerUrl && (
+                      <button
+                        type="button"
+                        onClick={() => setBannerUrl('')}
+                        aria-label="Remove cover"
+                        className="absolute top-2 right-2 w-6 h-6 rounded-full bg-black/75 text-white border border-white/20 flex items-center justify-center hover:bg-red-500/80"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    )}
+                    <div className="absolute bottom-2 left-2.5 flex items-center gap-2.5 right-10">
+                      <div className="relative w-11 h-11 rounded-xl overflow-hidden bg-[#0D0F13] border-2 border-[#141722] shadow-lg shrink-0">
+                        {iconUrl && !iconPreviewBroken ? (
+                          <img
+                            src={iconUrl}
+                            alt="Icon preview"
+                            referrerPolicy="no-referrer"
+                            onError={() => setIconPreviewBroken(true)}
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <div className="w-full h-full flex items-center justify-center text-xs font-bold text-emerald-400">
+                            {(title || 'A').slice(0, 2).toUpperCase()}
+                          </div>
+                        )}
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold text-white truncate drop-shadow">{title || 'App Preview'}</p>
+                        <p className="text-[10px] text-[#D1D5DB] truncate">{category} • v{versionName}</p>
+                      </div>
+                    </div>
+                  </div>
+                  {(iconPreviewBroken || bannerPreviewBroken) && (
+                    <p className="px-2.5 py-1.5 text-[10px] text-amber-300 bg-amber-500/10 border-t border-amber-500/20">
+                      Picha moja haijaonekana — tafadhali upload upya au weka link halali ya https://.
+                    </p>
+                  )}
+                  {iconUrl && (
+                    <div className="px-2.5 py-1.5 flex items-center justify-between text-[10px] text-[#9CA3AF] border-t border-white/5">
+                      <span>Store Preview (Cover + Icon)</span>
+                      <button
+                        type="button"
+                        onClick={() => setIconUrl('')}
+                        className="text-red-400 hover:text-red-300 font-medium"
+                      >
+                        Remove Icon
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
-            <div className="p-4 rounded-xl bg-[#0D0F13] border border-white/10 space-y-2">
-              <p className="text-xs font-medium text-[#F3F4F6]">Screenshots ({screenshots.length})</p>
-              <label className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs text-[#F3F4F6] border border-white/15 rounded-lg cursor-pointer">
-                Add Screenshot
-                <input type="file" accept="image/png,image/jpeg,image/webp" className="hidden" onChange={(e) => handleImageUpload(e, 'screenshot')} />
-              </label>
+            <div className="p-4 rounded-xl bg-[#0D0F13] border border-white/10 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <p className="text-xs font-medium text-[#F3F4F6]">App Preview Screenshots ({screenshots.length}/8)</p>
+                  <p className="text-[11px] text-[#9CA3AF]">Picha za chini zinazoonesha mwonekano wa app kwenye Store.</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPickerTarget('screenshot')}
+                  disabled={screenshots.length >= 8}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-emerald-300 bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 rounded-xl shrink-0 disabled:opacity-50"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>Add Preview</span>
+                </button>
+              </div>
+              {screenshots.length > 0 && (
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                  {screenshots.map((shotUrl, idx) => (
+                    <div key={`${shotUrl}-${idx}`} className="relative aspect-[16/10] rounded-lg overflow-hidden bg-[#141722] border border-white/10">
+                      {failedShotUrls[shotUrl] ? (
+                        <div className="w-full h-full flex items-center justify-center text-[10px] text-amber-300 px-2 text-center">
+                          Failed to load
+                        </div>
+                      ) : (
+                        <img
+                          src={shotUrl}
+                          alt={`Screenshot ${idx + 1}`}
+                          referrerPolicy="no-referrer"
+                          onError={() => setFailedShotUrls((prev) => ({ ...prev, [shotUrl]: true }))}
+                          className="w-full h-full object-cover"
+                        />
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setScreenshots((prev) => prev.filter((_, i) => i !== idx))}
+                        aria-label={`Remove screenshot ${idx + 1}`}
+                        className="absolute top-1 right-1 w-5 h-5 rounded-full bg-black/80 text-white border border-white/20 flex items-center justify-center hover:bg-red-500/80"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
 
@@ -1733,7 +1906,48 @@ export function DeveloperPortalView({
               {submitting ? 'Submitting…' : 'Submit for Admin Review'}
             </button>
           </div>
-        </form>
+            </form>
+          </main>
+
+          <ImagePickerSheet
+            open={pickerTarget !== null}
+            onClose={() => setPickerTarget(null)}
+            title={
+              pickerTarget === 'icon'
+                ? 'Chagua App Icon'
+                : pickerTarget === 'banner'
+                  ? 'Chagua Cover / Banner'
+                  : 'Ongeza App Preview Screenshots'
+            }
+            kind={
+              pickerTarget === 'icon'
+                ? 'icon'
+                : pickerTarget === 'banner'
+                  ? 'banner'
+                  : 'screenshot'
+            }
+            multiple={pickerTarget === 'screenshot'}
+            maxSelect={8}
+            currentCount={screenshots.length}
+            onSelect={(urls) => {
+              if (pickerTarget === 'icon' && urls[0]) {
+                setIconPreviewBroken(false);
+                setIconUrl(urls[0]);
+              } else if (pickerTarget === 'banner' && urls[0]) {
+                setBannerPreviewBroken(false);
+                setBannerUrl(urls[0]);
+              } else if (pickerTarget === 'screenshot' && urls.length > 0) {
+                setFailedShotUrls((prev) => {
+                  const next = { ...prev };
+                  urls.forEach((u) => delete next[u]);
+                  return next;
+                });
+                setScreenshots((prev) => [...prev, ...urls].slice(0, 8));
+              }
+            }}
+          />
+        </div>,
+        document.body
       )}
 
       {/* Download Chart */}

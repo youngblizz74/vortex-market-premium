@@ -265,10 +265,23 @@ export function AppDetailView({
     return firstShot || '';
   }, [app.bannerUrl, app.screenshots]);
 
+  const [coverFailed, setCoverFailed] = useState(false);
+  const [failedShots, setFailedShots] = useState<Record<string, boolean>>({});
+
+  useEffect(() => {
+    setCoverFailed(false);
+  }, [coverImage]);
+
+  useEffect(() => {
+    setFailedShots({});
+  }, [app.id]);
+
   // Uploaded app page preview screenshots
   const previewScreenshots = useMemo(() => {
-    return (app.screenshots || []).filter((u) => isSafeUrl(u));
-  }, [app.screenshots]);
+    return (app.screenshots || []).filter((u) => isSafeUrl(u) && !failedShots[u]);
+  }, [app.screenshots, failedShots]);
+
+  const activeCover = coverImage && !coverFailed ? coverImage : '';
 
   useEffect(() => {
     setSelectedVersion(null);
@@ -915,12 +928,13 @@ export function AppDetailView({
           {/* Artwork (shows first on mobile for instant visual hook) */}
           <div className="order-1 md:order-2 flex justify-center md:justify-end">
             <div className="relative w-full max-w-[360px] md:max-w-none">
-              {coverImage ? (
+              {activeCover ? (
                 <div className="relative aspect-[16/10.5] w-full rounded-[22px] sm:rounded-[26px] overflow-hidden bg-slate-900 shadow-[0_24px_48px_-18px_rgba(15,23,42,0.34)] ring-1 ring-black/[0.08]">
                   <img
-                    src={coverImage}
+                    src={activeCover}
                     alt={app.title}
                     referrerPolicy="no-referrer"
+                    onError={() => setCoverFailed(true)}
                     className="w-full h-full object-cover"
                   />
                   <div
@@ -943,7 +957,7 @@ export function AppDetailView({
               )}
 
               {/* App icon seal neatly anchored on bottom-left corner of artwork */}
-              {coverImage && (
+              {activeCover && (
                 <div className="absolute -bottom-5 left-4 sm:left-5 rounded-[18px] p-[3px] bg-white shadow-[0_12px_26px_-8px_rgba(15,23,42,0.3)]">
                   <AppIcon
                     appId={app.id}
@@ -958,7 +972,7 @@ export function AppDetailView({
           </div>
 
           {/* Editorial Copy */}
-          <div className={`order-2 md:order-1 min-w-0 ${coverImage ? 'pt-3 md:pt-0' : ''}`}>
+          <div className={`order-2 md:order-1 min-w-0 ${activeCover ? 'pt-3 md:pt-0' : ''}`}>
             <div className="flex flex-wrap items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.09em] text-slate-500">
               <span>{app.category}</span>
               <span className="text-slate-300">•</span>
@@ -1379,6 +1393,7 @@ export function AppDetailView({
                   src={src}
                   alt={`${app.title} preview ${idx + 1}`}
                   referrerPolicy="no-referrer"
+                  onError={() => setFailedShots((prev) => ({ ...prev, [src]: true }))}
                   className="relative z-10 w-full h-full object-contain transition-transform duration-300 group-hover:scale-[1.02]"
                 />
               </button>

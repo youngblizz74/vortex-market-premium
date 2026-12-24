@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Eye, EyeOff, Megaphone, Pencil, Plus, Trash2, X } from 'lucide-react';
+import { Eye, EyeOff, Megaphone, Pencil, Plus, Trash2, Upload, X } from 'lucide-react';
 import type { HomeAd } from '../types/marketplace';
 import {
   adminDeleteHomeAd,
@@ -8,6 +8,7 @@ import {
   adminToggleHomeAdActive,
 } from '../lib/homeAdsService';
 import { isSafeUrl } from '../lib/format';
+import { ImagePickerSheet } from './ImagePickerSheet';
 
 interface AdminHomeAdsPanelProps {
   onAdsChanged: () => void;
@@ -30,6 +31,12 @@ export function AdminHomeAdsPanel({ onAdsChanged }: AdminHomeAdsPanelProps) {
   const [ctaUrl, setCtaUrl] = useState('');
   const [order, setOrder] = useState('1');
   const [active, setActive] = useState(true);
+  const [showImagePicker, setShowImagePicker] = useState(false);
+  const [bannerBroken, setBannerBroken] = useState(false);
+
+  useEffect(() => {
+    setBannerBroken(false);
+  }, [imageUrl]);
 
   const loadAds = useCallback(async () => {
     setLoading(true);
@@ -202,17 +209,45 @@ export function AdminHomeAdsPanel({ onAdsChanged }: AdminHomeAdsPanelProps) {
         </label>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <label className="block text-xs text-[#9CA3AF]">
-            Banner / Thumbnail Image URL (optional)
-            <input
-              type="url"
-              maxLength={500}
-              value={imageUrl}
-              onChange={(e) => setImageUrl(e.target.value)}
-              placeholder="https://example.com/banner.jpg"
-              className="mt-1.5 w-full bg-[#0D0F13] border border-white/10 rounded-xl px-3.5 py-2.5 text-sm text-[#F3F4F6] placeholder:text-[#6B7280] outline-none focus:border-[#10B981]/50"
-            />
-          </label>
+          <div className="space-y-2">
+            <label className="block text-xs text-[#9CA3AF]">
+              Banner / Thumbnail Image (Gallery au URL)
+              <div className="mt-1.5 flex items-center gap-2">
+                <input
+                  type="text"
+                  maxLength={500}
+                  value={imageUrl}
+                  onChange={(e) => setImageUrl(e.target.value)}
+                  placeholder="https://example.com/banner.jpg"
+                  className="flex-1 min-w-0 bg-[#0D0F13] border border-white/10 rounded-xl px-3.5 py-2.5 text-sm text-[#F3F4F6] placeholder:text-[#6B7280] outline-none focus:border-[#10B981]/50"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowImagePicker(true)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-xs font-semibold text-emerald-300 shrink-0"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>Gallery</span>
+                </button>
+              </div>
+            </label>
+            {imageUrl && (
+              <div className="flex items-center gap-3 p-2 rounded-xl bg-[#0D0F13] border border-white/10">
+                {bannerBroken ? (
+                  <span className="text-[11px] text-amber-300">Picha haikupakia — tumia Gallery kuvuta link.</span>
+                ) : (
+                  <img
+                    src={imageUrl}
+                    alt="Ad preview"
+                    referrerPolicy="no-referrer"
+                    onError={() => setBannerBroken(true)}
+                    className="h-12 w-20 rounded-lg object-cover border border-white/10 shrink-0"
+                  />
+                )}
+                <span className="text-[10px] font-mono text-[#9CA3AF] truncate">{imageUrl}</span>
+              </div>
+            )}
+          </div>
 
           <label className="block text-xs text-[#9CA3AF]">
             Display Order (lower shows first)
@@ -378,6 +413,19 @@ export function AdminHomeAdsPanel({ onAdsChanged }: AdminHomeAdsPanelProps) {
           </div>
         )}
       </div>
+
+      <ImagePickerSheet
+        open={showImagePicker}
+        onClose={() => setShowImagePicker(false)}
+        title="Chagua Picha ya Home Ad"
+        kind="banner"
+        onSelect={(urls) => {
+          if (urls[0]) {
+            setBannerBroken(false);
+            setImageUrl(urls[0]);
+          }
+        }}
+      />
     </div>
   );
 }

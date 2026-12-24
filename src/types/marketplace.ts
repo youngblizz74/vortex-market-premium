@@ -549,6 +549,9 @@ export interface SellerPlan {
   badge?: string;
   description: string;
   features: string[];
+  active?: boolean;
+  createdAt?: unknown;
+  updatedAt?: unknown;
 }
 
 export interface SellerSubscription {
@@ -597,6 +600,7 @@ export type ActiveView =
   | 'messages'
   | 'vip'
   | 'rewards'
+  | 'notifications'
   | LegalPageKey;
 
 export interface HomeAd {

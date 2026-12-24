@@ -16,6 +16,7 @@ import {
 import { InAppChatModal } from './components/chat/InAppChatModal';
 import { InstallAppBanner } from './components/InstallAppBanner';
 import { NotificationToast } from './components/NotificationToast';
+import { NotificationsCenterView } from './components/NotificationsCenterView';
 import { auth, testFirestoreConnection } from './lib/firebase';
 import { fetchCatalogIntegrity } from './lib/api';
 import {
@@ -118,7 +119,12 @@ import {
   redeemVipTokenOffer,
   syncUserMembershipLifecycle,
 } from './lib/vipService';
-import { fetchSellerSubscription, isSellerSubscriptionActive } from './lib/sellerService';
+import {
+  fetchSellerPlans,
+  fetchSellerSubscription,
+  isSellerSubscriptionActive,
+  SELLER_PLANS,
+} from './lib/sellerService';
 import { fetchActiveHomeAds } from './lib/homeAdsService';
 import { usePreferences } from './contexts/PreferencesContext';
 import { PreferencesCard } from './components/PreferencesCard';
@@ -136,6 +142,7 @@ const VIEW_PATHS: Record<ActiveView, string> = {
   messages: '/messages',
   vip: '/vip',
   rewards: '/rewards',
+  notifications: '/notifications',
   detail: '/app',
   about: '/about',
   privacy: '/privacy',
@@ -195,7 +202,8 @@ export default function App() {
   const [unlockedApps, setUnlockedApps] = useState<UnlockedAppRecord[]>([]);
   const [userReviewCount, setUserReviewCount] = useState(0);
 
-  // VIP Ecosystem state
+  // VIP & Seller pricing state
+  const [sellerPlans, setSellerPlans] = useState(() => SELLER_PLANS);
   const [vipPlans, setVipPlans] = useState<VipPlan[]>(() => createDefaultVipPlans());
   const [vipSettings, setVipSettings] = useState<VipEligibilitySettings>(() =>
     createDefaultVipSettings()
@@ -213,7 +221,7 @@ export default function App() {
   const [vipRedemptions, setVipRedemptions] = useState<VipRedemption[]>([]);
   const [vipSupportTickets, setVipSupportTickets] = useState<VipSupportTicket[]>([]);
   const [refundRequests, setRefundRequests] = useState<RefundRequest[]>([]);
-  const [notifFilter, setNotifFilter] = useState<'all' | 'unread'>('all');
+
   const seenNotifIdsRef = useRef<Set<string>>(new Set());
 
   // Overlays
@@ -294,18 +302,27 @@ export default function App() {
 
   const loadCatalog = useCallback(async (uid?: string) => {
     try {
-      const [integrityMap, remoteApps, remoteCats, remoteDevs, remoteNotifs, vipCatalog, remoteHomeAds] =
-        await Promise.all([
-          fetchCatalogIntegrity().catch(
-            () => ({} as Record<string, import('./types/marketplace').ApkIntegrityMeta>)
-          ),
-          fetchApprovedApps().catch(() => [] as AppEntry[]),
-          fetchCategories().catch(() => INITIAL_CATEGORIES),
-          fetchDevelopers().catch(() => [] as DeveloperProfile[]),
-          fetchNotificationsForUser(uid).catch(() => [] as NotificationItem[]),
-          fetchVipCatalogData().catch(() => null),
-          fetchActiveHomeAds().catch(() => [] as HomeAd[]),
-        ]);
+      const [
+        integrityMap,
+        remoteApps,
+        remoteCats,
+        remoteDevs,
+        remoteNotifs,
+        vipCatalog,
+        remoteHomeAds,
+        remoteSellerPlans,
+      ] = await Promise.all([
+        fetchCatalogIntegrity().catch(
+          () => ({} as Record<string, import('./types/marketplace').ApkIntegrityMeta>)
+        ),
+        fetchApprovedApps().catch(() => [] as AppEntry[]),
+        fetchCategories().catch(() => INITIAL_CATEGORIES),
+        fetchDevelopers().catch(() => [] as DeveloperProfile[]),
+        fetchNotificationsForUser(uid).catch(() => [] as NotificationItem[]),
+        fetchVipCatalogData().catch(() => null),
+        fetchActiveHomeAds().catch(() => [] as HomeAd[]),
+        fetchSellerPlans().catch(() => SELLER_PLANS),
+      ]);
 
       if (remoteApps.length > 0) {
         const merged = remoteApps.map((item) => {
@@ -329,6 +346,9 @@ export default function App() {
       if (remoteDevs.length > 0) setDevelopers(remoteDevs);
       setNotifications(remoteNotifs);
       setHomeAds(remoteHomeAds);
+      if (remoteSellerPlans && remoteSellerPlans.length > 0) {
+        setSellerPlans(remoteSellerPlans);
+      }
       if (vipCatalog) {
         setVipPlans(vipCatalog.plans);
         setVipSettings(vipCatalog.settings);
@@ -1038,115 +1058,26 @@ export default function App() {
                 </button>
               )}
 
-              <div className="relative">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSearchActive(false);
-                    setShowNotifPanel((v) => !v);
-                  }}
-                  className="p-2 text-[#D1D5DB] hover:text-[#10B981] rounded-xl hover:bg-white/5 transition-all active:scale-95 relative"
-                  aria-label="Notifications"
-                >
-                  <Bell className="w-5 h-5" />
-                  {unreadCount > 0 && (
-                    <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-[#10B981]" />
-                  )}
-                </button>
-
-                {showNotifPanel && (
-                  <div className="modal-enter absolute right-0 mt-3 w-80 sm:w-96 max-w-[92vw] bg-[#171A22] border border-white/10 rounded-2xl shadow-2xl overflow-hidden z-50">
-                    <div className="px-4 py-3 border-b border-white/[0.07] space-y-2.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-semibold text-[#F3F4F6]">
-                          {t('nav.notifications')}{unreadCount > 0 ? ` (${unreadCount})` : ''}
-                        </span>
-                        <div className="flex items-center gap-2">
-                          {unreadCount > 0 && (
-                            <button
-                              type="button"
-                              onClick={handleMarkAllNotifsRead}
-                              className="text-[11px] font-medium text-[#34D399] hover:text-[#6EE7B7]"
-                            >
-                              Mark all read
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => setShowNotifPanel(false)}
-                            className="text-[#9CA3AF] hover:text-[#F3F4F6]"
-                            aria-label="Close notifications"
-                          >
-                            <X className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-1.5 text-[11px]">
-                        <button
-                          type="button"
-                          onClick={() => setNotifFilter('all')}
-                          className={`px-2.5 py-1 rounded-lg font-medium transition-colors ${
-                            notifFilter === 'all'
-                              ? 'bg-white/12 text-white'
-                              : 'text-[#9CA3AF] hover:text-white'
-                          }`}
-                        >
-                          All ({notifications.length})
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setNotifFilter('unread')}
-                          className={`px-2.5 py-1 rounded-lg font-medium transition-colors ${
-                            notifFilter === 'unread'
-                              ? 'bg-emerald-500/20 text-[#34D399]'
-                              : 'text-[#9CA3AF] hover:text-white'
-                          }`}
-                        >
-                          Unread ({unreadCount})
-                        </button>
-                      </div>
-                    </div>
-                    <div className="max-h-80 overflow-y-auto divide-y divide-white/[0.05]">
-                      {(() => {
-                        const visible =
-                          notifFilter === 'unread'
-                            ? notifications.filter((n) => !n.read && n.recipientUid !== 'broadcast')
-                            : notifications;
-                        if (visible.length === 0) {
-                          return (
-                            <p className="p-4 text-xs text-[#9CA3AF]">
-                              {notifFilter === 'unread' ? 'All caught up!' : t('nav.noAnnouncements')}
-                            </p>
-                          );
-                        }
-                        return visible.slice(0, 14).map((n) => {
-                          const isUnread = !n.read && n.recipientUid !== 'broadcast';
-                          return (
-                            <button
-                              key={n.id}
-                              type="button"
-                              onClick={() => handleMarkNotifRead(n)}
-                              className={`w-full text-left p-4 hover:bg-white/[0.03] transition-colors ${
-                                isUnread ? 'bg-[#10B981]/[0.05]' : ''
-                              }`}
-                            >
-                              <div className="flex items-baseline justify-between gap-2">
-                                <span className={`text-xs font-semibold ${isUnread ? 'text-[#34D399]' : 'text-[#F3F4F6]'}`}>
-                                  {n.title}
-                                </span>
-                                <span className="font-mono-nums text-[10px] text-[#9CA3AF] shrink-0">
-                                  {formatDate(n.createdAt)}
-                                </span>
-                              </div>
-                              <p className="text-xs text-[#9CA3AF] mt-1 leading-relaxed">{n.message}</p>
-                            </button>
-                          );
-                        });
-                      })()}
-                    </div>
-                  </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchActive(false);
+                  setShowNotifPanel(false);
+                  navigate('notifications');
+                }}
+                className={`p-2 rounded-xl transition-all active:scale-95 relative ${
+                  view === 'notifications'
+                    ? 'bg-emerald-500 text-[#090A0F]'
+                    : 'text-[#D1D5DB] hover:text-[#10B981] hover:bg-white/5'
+                }`}
+                aria-label="Open Notification Center"
+                title="Notification Center"
+              >
+                <Bell className="w-5 h-5" />
+                {unreadCount > 0 && view !== 'notifications' && (
+                  <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-[#10B981]" />
                 )}
-              </div>
+              </button>
 
               <button
                 type="button"
@@ -1403,6 +1334,7 @@ export default function App() {
                   user={userProfile}
                   developers={developers}
                   categories={categories}
+                  sellerPlans={sellerPlans}
                   sellerSubscription={sellerSubscription}
                   vipMembership={effectiveVipMembership}
                   vipSettings={vipSettings}
@@ -1429,6 +1361,14 @@ export default function App() {
                   initialAppTitle={chatParams?.appTitle}
                   initialRecipientUid={chatParams?.recipientUid}
                   initialRecipientName={chatParams?.recipientName}
+                />
+              ) : view === 'notifications' ? (
+                <NotificationsCenterView
+                  notifications={notifications}
+                  unreadCount={unreadCount}
+                  onBack={() => navigate('home')}
+                  onNotificationClick={handleMarkNotifRead}
+                  onMarkAllRead={handleMarkAllNotifsRead}
                 />
               ) : view === 'vip' ? (
                 <VipMarketView
@@ -1591,6 +1531,7 @@ export default function App() {
         {showSellerSubModal && userProfile && (
           <SellerSubscriptionModal
             user={userProfile}
+            plans={sellerPlans}
             currentSubscription={sellerSubscription}
             initialPlanId={sellerSubInitialPlanId}
             onClose={() => {
@@ -1658,7 +1599,7 @@ export default function App() {
         <NotificationToast
           notifications={notifications}
           currentUserUid={userProfile?.uid}
-          onOpenNotifications={() => setShowSidePanel(true)}
+          onOpenNotifications={() => navigate('notifications')}
         />
       </div>
     </ErrorBoundary>

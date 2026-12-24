@@ -18,6 +18,7 @@ import {
   type CurrencyCode,
 } from '../../lib/platformSettings';
 import { CustomSelect } from './CustomSelect';
+import { ImagePickerSheet } from '../ImagePickerSheet';
 
 interface UploadTowerModalProps {
   open: boolean;
@@ -30,6 +31,7 @@ interface UploadTowerModalProps {
     description: string;
     iconUrl?: string;
     bannerUrl?: string;
+    screenshots?: string[];
     featured?: boolean;
     apkStorageId?: string;
     fileSizeBytes?: number;
@@ -62,6 +64,19 @@ export function UploadTowerModal({
   const [bannerMode, setBannerMode] = useState<'upload' | 'link'>('upload');
   const [uploadingBanner, setUploadingBanner] = useState(false);
   const bannerInputRef = useRef<HTMLInputElement>(null);
+  const [screenshots, setScreenshots] = useState<string[]>([]);
+  const [pickerTarget, setPickerTarget] = useState<'icon' | 'banner' | 'screenshots' | null>(null);
+  const [failedShots, setFailedShots] = useState<Record<string, boolean>>({});
+  const [iconBroken, setIconBroken] = useState(false);
+  const [bannerBroken, setBannerBroken] = useState(false);
+
+  React.useEffect(() => {
+    setIconBroken(false);
+  }, [iconUrl]);
+
+  React.useEffect(() => {
+    setBannerBroken(false);
+  }, [bannerUrl]);
 
   // APK upload state
   const [apkFileName, setApkFileName] = useState('');
@@ -88,6 +103,8 @@ export function UploadTowerModal({
     setFeatured(true);
     setIconUrl('');
     setBannerUrl('');
+    setScreenshots([]);
+    setFailedShots({});
     setApkFileName('');
     setApkUploadPct(0);
     setApkMeta(null);
@@ -100,12 +117,14 @@ export function UploadTowerModal({
     setUploadingIcon(true);
     setFormError('');
     try {
-      const res = await uploadImageAsset(file);
+      const res = await uploadImageAsset(file, 'icon');
+      setIconBroken(false);
       setIconUrl(res.url);
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'Failed to upload app icon.');
     } finally {
       setUploadingIcon(false);
+      e.target.value = '';
     }
   };
 
@@ -115,12 +134,14 @@ export function UploadTowerModal({
     setUploadingBanner(true);
     setFormError('');
     try {
-      const res = await uploadImageAsset(file);
+      const res = await uploadImageAsset(file, 'banner');
+      setBannerBroken(false);
       setBannerUrl(res.url);
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'Failed to upload cover/banner image.');
     } finally {
       setUploadingBanner(false);
+      e.target.value = '';
     }
   };
 
@@ -163,6 +184,7 @@ export function UploadTowerModal({
         description: description.trim(),
         iconUrl: iconUrl.trim() || undefined,
         bannerUrl: bannerUrl.trim() || undefined,
+        screenshots,
         featured,
         ...(apkMeta || {}),
       });
@@ -342,25 +364,14 @@ export function UploadTowerModal({
 
                     {iconMode === 'upload' ? (
                       <div className="flex items-center gap-3">
-                        <input
-                          ref={iconInputRef}
-                          type="file"
-                          accept="image/png,image/jpeg,image/webp,image/*"
-                          onChange={handleIconUpload}
-                          className="hidden"
-                          id="tower-icon-file-input"
-                        />
-                        <label
-                          htmlFor="tower-icon-file-input"
+                        <button
+                          type="button"
+                          onClick={() => setPickerTarget('icon')}
                           className="flex-1 py-3 px-3 rounded-xl border border-dashed border-white/20 hover:border-emerald-400/50 cursor-pointer bg-white/[0.02] text-center text-xs text-[#9CA3AF] hover:text-white transition-colors flex items-center justify-center gap-2"
                         >
-                          {uploadingIcon ? (
-                            <Loader2 className="w-4 h-4 animate-spin text-emerald-400" />
-                          ) : (
-                            <Upload className="w-4 h-4 text-emerald-400" />
-                          )}
-                          <span>{uploadingIcon ? 'Uploading icon...' : iconUrl ? 'Change Icon' : 'Click to Upload App Icon'}</span>
-                        </label>
+                          <Upload className="w-4 h-4 text-emerald-400" />
+                          <span>{iconUrl ? 'Change Icon (Gallery)' : 'Choose App Icon from Gallery'}</span>
+                        </button>
                         {iconUrl && (
                           <div className="relative shrink-0">
                             <img
@@ -434,25 +445,14 @@ export function UploadTowerModal({
 
                     {bannerMode === 'upload' ? (
                       <div className="flex items-center gap-3">
-                        <input
-                          ref={bannerInputRef}
-                          type="file"
-                          accept="image/png,image/jpeg,image/webp,image/*"
-                          onChange={handleBannerUpload}
-                          className="hidden"
-                          id="tower-banner-file-input"
-                        />
-                        <label
-                          htmlFor="tower-banner-file-input"
+                        <button
+                          type="button"
+                          onClick={() => setPickerTarget('banner')}
                           className="flex-1 py-3 px-3 rounded-xl border border-dashed border-white/20 hover:border-blue-400/50 cursor-pointer bg-white/[0.02] text-center text-xs text-[#9CA3AF] hover:text-white transition-colors flex items-center justify-center gap-2"
                         >
-                          {uploadingBanner ? (
-                            <Loader2 className="w-4 h-4 animate-spin text-blue-400" />
-                          ) : (
-                            <Upload className="w-4 h-4 text-blue-400" />
-                          )}
-                          <span>{uploadingBanner ? 'Uploading banner...' : bannerUrl ? 'Change Banner' : 'Click to Upload Cover Artwork'}</span>
-                        </label>
+                          <Upload className="w-4 h-4 text-blue-400" />
+                          <span>{bannerUrl ? 'Change Cover (Gallery)' : 'Choose Cover Artwork from Gallery'}</span>
+                        </button>
                         {bannerUrl && (
                           <div className="relative shrink-0">
                             <img
@@ -487,6 +487,110 @@ export function UploadTowerModal({
                             className="w-16 h-10 rounded-lg object-cover border border-blue-500/40 shrink-0"
                           />
                         )}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Combined Live Store Card Preview (Cover + Icon) */}
+                  {(iconUrl || bannerUrl || title) && (
+                    <div className="rounded-xl overflow-hidden bg-[#1C2029] border border-white/10">
+                      <div className="relative h-28 w-full bg-black/40 overflow-hidden">
+                        {bannerUrl && !bannerBroken ? (
+                          <img
+                            src={bannerUrl}
+                            alt="Cover preview"
+                            referrerPolicy="no-referrer"
+                            onError={() => setBannerBroken(true)}
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <div className="w-full h-full flex items-center justify-center text-[11px] text-[#9CA3AF]">
+                            {bannerBroken ? 'Cover failed to load — please re-upload' : 'Upload a cover banner to preview'}
+                          </div>
+                        )}
+                        <div className="absolute inset-0 bg-gradient-to-t from-[#1C2029]/95 via-transparent to-transparent pointer-events-none" />
+                        <div className="absolute bottom-2.5 left-3 right-3 flex items-center gap-3">
+                          <div className="w-11 h-11 rounded-xl overflow-hidden bg-[#0D0F13] border-2 border-[#1C2029] shadow-lg shrink-0">
+                            {iconUrl && !iconBroken ? (
+                              <img
+                                src={iconUrl}
+                                alt="Icon preview"
+                                referrerPolicy="no-referrer"
+                                onError={() => setIconBroken(true)}
+                                className="w-full h-full object-cover"
+                              />
+                            ) : (
+                              <div className="w-full h-full flex items-center justify-center text-xs font-bold text-emerald-400">
+                                {(title || 'A').slice(0, 2).toUpperCase()}
+                              </div>
+                            )}
+                          </div>
+                          <div className="min-w-0">
+                            <p className="text-xs font-bold text-white truncate">{title || 'App Preview'}</p>
+                            <p className="text-[10px] text-[#D1D5DB] truncate">{category} • Store Card Preview</p>
+                          </div>
+                        </div>
+                      </div>
+                      {(iconBroken || bannerBroken) && (
+                        <p className="px-3 py-1.5 text-[10px] text-amber-300 bg-amber-500/10 border-t border-amber-500/20">
+                          Picha moja imeshindwa kupakia — jaribu ku-upload upya au weka link halali.
+                        </p>
+                      )}
+                    </div>
+                  )}
+
+                  {/* App Preview Screenshots Section */}
+                  <div className="p-4 rounded-xl bg-[#1C2029] border border-white/10 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <p className="text-xs font-semibold text-white">App Preview Screenshots ({screenshots.length}/8)</p>
+                        <p className="text-[11px] text-[#9CA3AF]">
+                          Picha zinazoonekana chini kwenye ukurasa wa app (Previews).
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setPickerTarget('screenshots')}
+                        disabled={screenshots.length >= 8}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-300 text-xs font-semibold shrink-0 disabled:opacity-50"
+                      >
+                        <Upload className="w-3.5 h-3.5" />
+                        <span>Add Preview</span>
+                      </button>
+                    </div>
+                    {screenshots.length > 0 && (
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                        {screenshots.map((shotUrl, idx) => (
+                          <div
+                            key={`${shotUrl}-${idx}`}
+                            className="relative aspect-[16/10] rounded-xl overflow-hidden bg-black/40 border border-white/10"
+                          >
+                            {failedShots[shotUrl] ? (
+                              <div className="w-full h-full flex items-center justify-center text-[10px] text-amber-300 px-2 text-center">
+                                Failed to load
+                              </div>
+                            ) : (
+                              <img
+                                src={shotUrl}
+                                alt={`Preview ${idx + 1}`}
+                                referrerPolicy="no-referrer"
+                                onError={() => setFailedShots((prev) => ({ ...prev, [shotUrl]: true }))}
+                                className="w-full h-full object-cover"
+                              />
+                            )}
+                            <span className="absolute bottom-1 left-1 px-1.5 py-0.5 rounded bg-black/75 text-[10px] font-mono text-white">
+                              #{idx + 1}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setScreenshots((prev) => prev.filter((_, i) => i !== idx))}
+                              aria-label={`Remove preview ${idx + 1}`}
+                              className="absolute top-1 right-1 w-6 h-6 rounded-full bg-black/80 hover:bg-red-500 text-white border border-white/20 flex items-center justify-center"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          </div>
+                        ))}
                       </div>
                     )}
                   </div>
@@ -534,6 +638,44 @@ export function UploadTowerModal({
           )}
         </div>
       </main>
+
+      <ImagePickerSheet
+        open={pickerTarget !== null}
+        onClose={() => setPickerTarget(null)}
+        title={
+          pickerTarget === 'icon'
+            ? 'Chagua App Icon'
+            : pickerTarget === 'banner'
+              ? 'Chagua Cover / Banner'
+              : 'Ongeza App Preview Screenshots'
+        }
+        kind={
+          pickerTarget === 'icon'
+            ? 'icon'
+            : pickerTarget === 'banner'
+              ? 'banner'
+              : 'screenshot'
+        }
+        multiple={pickerTarget === 'screenshots'}
+        maxSelect={8}
+        currentCount={screenshots.length}
+        onSelect={(urls) => {
+          if (pickerTarget === 'icon' && urls[0]) {
+            setIconBroken(false);
+            setIconUrl(urls[0]);
+          } else if (pickerTarget === 'banner' && urls[0]) {
+            setBannerBroken(false);
+            setBannerUrl(urls[0]);
+          } else if (pickerTarget === 'screenshots' && urls.length > 0) {
+            setFailedShots((prev) => {
+              const next = { ...prev };
+              urls.forEach((u) => delete next[u]);
+              return next;
+            });
+            setScreenshots((prev) => [...prev, ...urls].slice(0, 8));
+          }
+        }}
+      />
     </div>
   );
 }

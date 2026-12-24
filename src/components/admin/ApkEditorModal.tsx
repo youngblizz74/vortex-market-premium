@@ -26,6 +26,7 @@ import {
 } from '../../lib/platformSettings';
 import { roundLocalPrice } from '../../lib/exchangeRates';
 import { CustomSelect } from './CustomSelect';
+import { ImagePickerSheet } from '../ImagePickerSheet';
 
 interface ApkEditorModalProps {
   app: AppEntry | null;
@@ -78,10 +79,23 @@ export function ApkEditorModal({
   const [bannerMode, setBannerMode] = useState<'upload' | 'link'>('upload');
   const [uploadingBanner, setUploadingBanner] = useState(false);
   const bannerInputRef = useRef<HTMLInputElement>(null);
+  const [screenshots, setScreenshots] = useState<string[]>(app?.screenshots || []);
+  const [failedShots, setFailedShots] = useState<Record<string, boolean>>({});
+  const [pickerTarget, setPickerTarget] = useState<'icon' | 'banner' | 'screenshots' | null>(null);
+  const [iconBroken, setIconBroken] = useState(false);
+  const [bannerBroken, setBannerBroken] = useState(false);
 
   const [saving, setSaving] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+
+  React.useEffect(() => {
+    setIconBroken(false);
+  }, [iconUrl]);
+
+  React.useEffect(() => {
+    setBannerBroken(false);
+  }, [bannerUrl]);
 
   const categoryOptions = useMemo(() => {
     const base = INITIAL_CATEGORIES.map((c) => ({ value: c.name, label: c.name }));
@@ -104,6 +118,8 @@ export function ApkEditorModal({
       setFeatured(Boolean(app.featured));
       setIconUrl(app.iconUrl || '');
       setBannerUrl(app.bannerUrl || '');
+      setScreenshots(Array.isArray(app.screenshots) ? app.screenshots : []);
+      setFailedShots({});
       setErrorMsg('');
       setSaveSuccess(false);
     }
@@ -117,12 +133,14 @@ export function ApkEditorModal({
     setUploadingIcon(true);
     setErrorMsg('');
     try {
-      const res = await uploadImageAsset(file);
+      const res = await uploadImageAsset(file, 'icon');
+      setIconBroken(false);
       setIconUrl(res.url);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to upload app icon.');
     } finally {
       setUploadingIcon(false);
+      e.target.value = '';
     }
   };
 
@@ -132,12 +150,14 @@ export function ApkEditorModal({
     setUploadingBanner(true);
     setErrorMsg('');
     try {
-      const res = await uploadImageAsset(file);
+      const res = await uploadImageAsset(file, 'banner');
+      setBannerBroken(false);
       setBannerUrl(res.url);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to upload cover/banner.');
     } finally {
       setUploadingBanner(false);
+      e.target.value = '';
     }
   };
 
@@ -160,6 +180,7 @@ export function ApkEditorModal({
         featured,
         iconUrl: iconUrl.trim(),
         bannerUrl: bannerUrl.trim(),
+        screenshots,
       });
       setSaveSuccess(true);
       setTimeout(() => {
@@ -464,28 +485,17 @@ export function ApkEditorModal({
 
               {iconMode === 'upload' ? (
                 <div className="space-y-3">
-                  <input
-                    ref={iconInputRef}
-                    type="file"
-                    accept="image/*"
-                    onChange={handleIconUpload}
-                    className="hidden"
-                    id="edit-icon-file-input"
-                  />
-                  <label
-                    htmlFor="edit-icon-file-input"
+                  <button
+                    type="button"
+                    onClick={() => setPickerTarget('icon')}
                     className="w-full py-4 px-4 rounded-xl border border-dashed border-white/20 hover:border-blue-400/50 cursor-pointer bg-white/[0.02] text-center text-xs text-[#9CA3AF] hover:text-white transition-colors flex flex-col items-center justify-center gap-2"
                   >
-                    {uploadingIcon ? (
-                      <Loader2 className="w-6 h-6 animate-spin text-blue-400" />
-                    ) : (
-                      <Upload className="w-6 h-6 text-blue-400" />
-                    )}
+                    <Upload className="w-6 h-6 text-blue-400" />
                     <span className="font-semibold">
-                      {iconUrl ? 'Click to change App Icon file' : 'Click to upload Icon (PNG / WEBP)'}
+                      {iconUrl ? 'Change App Icon (Gallery)' : 'Choose Icon from Gallery / URL'}
                     </span>
                     <span className="text-[10px] text-[#6B7280]">Square 512x512 recommended</span>
-                  </label>
+                  </button>
                 </div>
               ) : (
                 <div className="space-y-2">
@@ -559,28 +569,17 @@ export function ApkEditorModal({
 
               {bannerMode === 'upload' ? (
                 <div className="space-y-3">
-                  <input
-                    ref={bannerInputRef}
-                    type="file"
-                    accept="image/*"
-                    onChange={handleBannerUpload}
-                    className="hidden"
-                    id="edit-banner-file-input"
-                  />
-                  <label
-                    htmlFor="edit-banner-file-input"
+                  <button
+                    type="button"
+                    onClick={() => setPickerTarget('banner')}
                     className="w-full py-4 px-4 rounded-xl border border-dashed border-white/20 hover:border-amber-400/50 cursor-pointer bg-white/[0.02] text-center text-xs text-[#9CA3AF] hover:text-white transition-colors flex flex-col items-center justify-center gap-2"
                   >
-                    {uploadingBanner ? (
-                      <Loader2 className="w-6 h-6 animate-spin text-amber-400" />
-                    ) : (
-                      <Upload className="w-6 h-6 text-amber-400" />
-                    )}
+                    <Upload className="w-6 h-6 text-amber-400" />
                     <span className="font-semibold">
-                      {bannerUrl ? 'Click to change Banner artwork' : 'Click to upload Cover / Banner (16:9)'}
+                      {bannerUrl ? 'Change Cover / Banner (Gallery)' : 'Choose Cover / Banner from Gallery / URL'}
                     </span>
                     <span className="text-[10px] text-[#6B7280]">1920x1080 or 1280x720 recommended</span>
-                  </label>
+                  </button>
                 </div>
               ) : (
                 <div className="space-y-2">
@@ -615,41 +614,164 @@ export function ApkEditorModal({
               )}
             </div>
 
+            {/* App Preview Screenshots Editor */}
+            <div className="p-6 rounded-2xl bg-[#13161D] border border-white/10 space-y-4 shadow-xl">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-xs font-bold text-white uppercase tracking-wider flex items-center gap-2">
+                    <ImageIcon className="w-4 h-4 text-emerald-400" />
+                    App Preview Screenshots ({screenshots.length}/8)
+                  </h3>
+                  <p className="text-[11px] text-[#9CA3AF] mt-1">
+                    Picha za chini zinazoonesha mwonekano wa app kwenye Store.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPickerTarget('screenshots')}
+                  disabled={screenshots.length >= 8}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-300 text-xs font-semibold shrink-0 disabled:opacity-50"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>Add Preview</span>
+                </button>
+              </div>
+              {screenshots.length > 0 && (
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                  {screenshots.map((shotUrl, idx) => (
+                    <div
+                      key={`${shotUrl}-${idx}`}
+                      className="relative aspect-[16/10] rounded-xl overflow-hidden bg-black/40 border border-white/10"
+                    >
+                      {failedShots[shotUrl] ? (
+                        <div className="w-full h-full flex items-center justify-center text-[10px] text-amber-300 px-2 text-center">
+                          Failed to load
+                        </div>
+                      ) : (
+                        <img
+                          src={shotUrl}
+                          alt={`Preview ${idx + 1}`}
+                          referrerPolicy="no-referrer"
+                          onError={() => setFailedShots((prev) => ({ ...prev, [shotUrl]: true }))}
+                          className="w-full h-full object-cover"
+                        />
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setScreenshots((prev) => prev.filter((_, i) => i !== idx))}
+                        aria-label={`Remove preview ${idx + 1}`}
+                        className="absolute top-1 right-1 w-6 h-6 rounded-full bg-black/80 hover:bg-red-500 text-white border border-white/20 flex items-center justify-center"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
             {/* Live Store Card Preview */}
             <div className="p-6 rounded-2xl bg-[#13161D] border border-white/10 space-y-4 shadow-xl">
               <h3 className="text-xs font-bold text-white uppercase tracking-wider flex items-center gap-2">
                 <Eye className="w-4 h-4 text-emerald-400" />
                 Live Store Card Appearance
               </h3>
-              <div className="p-4 rounded-xl bg-[#1C2029] border border-white/5 space-y-3">
-                <div className="flex items-center gap-3">
-                  <div className="w-12 h-12 rounded-xl overflow-hidden bg-black/50 border border-white/10 shrink-0">
-                    {iconUrl ? (
-                      <img src={iconUrl} alt={title} className="w-full h-full object-cover" />
-                    ) : (
-                      <div className="w-full h-full flex items-center justify-center text-xs font-bold text-emerald-400">
-                        {title[0] || 'A'}
-                      </div>
-                    )}
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <p className="text-sm font-bold text-white truncate">{title || 'App Title'}</p>
-                    <p className="text-xs text-[#9CA3AF] capitalize">{category} • v{version}</p>
-                  </div>
-                  <div className="text-right">
-                    <span className="text-sm font-bold text-emerald-400">
-                      {Number(price) <= 0 ? 'FREE' : formatLocalMoney(Number(price) || 0, currencyCode)}
-                    </span>
-                  </div>
+              <div className="rounded-xl bg-[#1C2029] border border-white/10 overflow-hidden">
+                <div className="relative h-32 w-full bg-black/50 overflow-hidden">
+                  {bannerUrl && !bannerBroken ? (
+                    <img
+                      src={bannerUrl}
+                      alt={`${title} cover`}
+                      referrerPolicy="no-referrer"
+                      onError={() => setBannerBroken(true)}
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <div className="w-full h-full flex items-center justify-center text-[11px] text-[#9CA3AF]">
+                      {bannerBroken ? 'Cover failed to load — please re-upload' : 'No cover artwork yet'}
+                    </div>
+                  )}
+                  <div className="absolute inset-0 bg-gradient-to-t from-[#1C2029] via-[#1C2029]/20 to-transparent pointer-events-none" />
                 </div>
-                <p className="text-xs text-[#9CA3AF] line-clamp-2 leading-relaxed">
-                  {description || 'Hakuna maelezo yaliyowekwa bado.'}
-                </p>
+                <div className="p-4 pt-0 -mt-6 relative z-10 space-y-3">
+                  <div className="flex items-end gap-3">
+                    <div className="w-14 h-14 rounded-2xl overflow-hidden bg-[#0D0F13] border-2 border-[#1C2029] shadow-lg shrink-0">
+                      {iconUrl && !iconBroken ? (
+                        <img
+                          src={iconUrl}
+                          alt={title}
+                          referrerPolicy="no-referrer"
+                          onError={() => setIconBroken(true)}
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <div className="w-full h-full flex items-center justify-center text-sm font-bold text-emerald-400">
+                          {(title || 'A').slice(0, 2).toUpperCase()}
+                        </div>
+                      )}
+                    </div>
+                    <div className="min-w-0 flex-1 pb-0.5">
+                      <p className="text-sm font-bold text-white truncate">{title || 'App Title'}</p>
+                      <p className="text-xs text-[#9CA3AF] capitalize">{category} • v{version}</p>
+                    </div>
+                    <div className="text-right pb-0.5">
+                      <span className="text-sm font-bold text-emerald-400">
+                        {Number(price) <= 0 ? 'FREE' : formatLocalMoney(Number(price) || 0, currencyCode)}
+                      </span>
+                    </div>
+                  </div>
+                  {(iconBroken || bannerBroken) && (
+                    <p className="text-[11px] text-amber-300 bg-amber-500/10 border border-amber-500/20 rounded-lg px-2.5 py-1.5">
+                      Picha moja haijaonekana — tafadhali upload upya au weka link halali.
+                    </p>
+                  )}
+                  <p className="text-xs text-[#9CA3AF] line-clamp-2 leading-relaxed">
+                    {description || 'Hakuna maelezo yaliyowekwa bado.'}
+                  </p>
+                </div>
               </div>
             </div>
           </div>
         </form>
       </main>
+
+      <ImagePickerSheet
+        open={pickerTarget !== null}
+        onClose={() => setPickerTarget(null)}
+        title={
+          pickerTarget === 'icon'
+            ? 'Chagua App Icon'
+            : pickerTarget === 'banner'
+              ? 'Chagua Cover / Banner'
+              : 'Ongeza App Preview Screenshots'
+        }
+        kind={
+          pickerTarget === 'icon'
+            ? 'icon'
+            : pickerTarget === 'banner'
+              ? 'banner'
+              : 'screenshot'
+        }
+        multiple={pickerTarget === 'screenshots'}
+        maxSelect={8}
+        currentCount={screenshots.length}
+        onSelect={(urls) => {
+          if (pickerTarget === 'icon' && urls[0]) {
+            setIconBroken(false);
+            setIconUrl(urls[0]);
+          } else if (pickerTarget === 'banner' && urls[0]) {
+            setBannerBroken(false);
+            setBannerUrl(urls[0]);
+          } else if (pickerTarget === 'screenshots' && urls.length > 0) {
+            setFailedShots((prev) => {
+              const next = { ...prev };
+              urls.forEach((u) => delete next[u]);
+              return next;
+            });
+            setScreenshots((prev) => [...prev, ...urls].slice(0, 8));
+          }
+        }}
+      />
     </div>
   );
 }

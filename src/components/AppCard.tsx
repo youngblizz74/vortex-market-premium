@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import { Coins, Crown, Download, Star } from 'lucide-react';
 import type { AppEntry } from '../types/marketplace';
 import { AppIcon } from './AppIcon';
@@ -27,6 +28,12 @@ export function AppCard({
   onDownload,
 }: AppCardProps) {
   const { formatPrice, t } = usePreferences();
+  const [bannerFailed, setBannerFailed] = useState(false);
+
+  useEffect(() => {
+    setBannerFailed(false);
+  }, [app.bannerUrl]);
+
   const ratingText = app.ratingCount > 0 ? app.ratingAvg.toFixed(1) : t('home.new');
   const delayStyle = { animationDelay: `${Math.min(index, 10) * 35}ms` };
   const pricing = getAppPricing(app);
@@ -202,11 +209,12 @@ export function AppCard({
         className="product-item-enter group flex flex-col gap-3 cursor-pointer min-w-0 active:scale-[0.985] transition-transform duration-150"
       >
         <div className="relative aspect-[16/9] w-full rounded-2xl overflow-hidden bg-[#171A22] shadow-lg">
-          {app.bannerUrl && isSafeUrl(app.bannerUrl) ? (
+          {app.bannerUrl && isSafeUrl(app.bannerUrl) && !bannerFailed ? (
             <img
               src={app.bannerUrl}
               alt={app.title}
               referrerPolicy="no-referrer"
+              onError={() => setBannerFailed(true)}
               className="w-full h-full object-cover transition-transform duration-500 ease-out group-hover:scale-[1.04]"
             />
           ) : (

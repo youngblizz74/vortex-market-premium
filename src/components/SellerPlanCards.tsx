@@ -1,9 +1,10 @@
 import { ArrowRight, Check, ShieldCheck, Store } from 'lucide-react';
-import type { SellerSubscription } from '../types/marketplace';
+import type { SellerPlan, SellerSubscription } from '../types/marketplace';
 import { SELLER_PLANS } from '../lib/sellerService';
 import { usePreferences } from '../contexts/PreferencesContext';
 
 interface SellerPlanCardsProps {
+  plans?: SellerPlan[];
   isSignedIn: boolean;
   currentSubscription?: SellerSubscription | null;
   standardFeePct?: number;
@@ -13,6 +14,7 @@ interface SellerPlanCardsProps {
 }
 
 export function SellerPlanCards({
+  plans,
   isSignedIn,
   currentSubscription,
   standardFeePct = 20,
@@ -22,11 +24,14 @@ export function SellerPlanCards({
 }: SellerPlanCardsProps) {
   const { formatPrice } = usePreferences();
   const isRenewal = Boolean(currentSubscription);
+  const visiblePlans = (plans && plans.length > 0 ? plans : SELLER_PLANS).filter(
+    (p) => p.active !== false
+  );
 
   return (
     <section aria-label="Seller subscription plans" className="space-y-8">
       <div className="grid grid-cols-1 md:grid-cols-3 gap-5 items-stretch">
-        {SELLER_PLANS.map((plan) => {
+        {visiblePlans.map((plan) => {
           const isFeatured = plan.id === 'seller-annual';
           const isPopular = plan.id === 'seller-quarterly';
           const isCurrentPlan = currentSubscription?.planId === plan.id;
