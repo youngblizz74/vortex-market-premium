@@ -190,6 +190,7 @@ export default function App() {
 
   // Auth & user library state
   const [authReady, setAuthReady] = useState(false);
+  const [redirectProcessing, setRedirectProcessing] = useState(true);
   const [userProfile, setUserProfile] = useState<UserPrivate | null>(null);
   const [sellerSubscription, setSellerSubscription] = useState<SellerSubscription | null>(null);
   const [showSellerSubModal, setShowSellerSubModal] = useState(false);
@@ -381,7 +382,11 @@ export default function App() {
   useEffect(() => {
     savePendingReferralFromUrl();
     testFirestoreConnection();
-    void consumeGoogleRedirectResult().catch(() => null);
+    consumeGoogleRedirectResult()
+      .catch(() => null)
+      .finally(() => {
+        setRedirectProcessing(false);
+      });
     loadCatalog().then(() => {
       catalogLoadedOnceRef.current = true;
     });
@@ -982,7 +987,7 @@ export default function App() {
   return (
     <ErrorBoundary>
       <VortexSplashScreen
-        active={!authReady || loadingCatalog}
+        active={!authReady || loadingCatalog || redirectProcessing}
         logoSrc="/pwa-512x512.png"
         logoAlt="Vortex"
       />
