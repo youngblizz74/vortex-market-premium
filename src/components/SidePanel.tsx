@@ -28,7 +28,6 @@ import {
 import { signOut } from 'firebase/auth';
 import { auth } from '../lib/firebase';
 import { GetAppButton } from './InstallAppBanner';
-import { GetAppButton } from './InstallAppBanner';
 import type {
   ActiveView,
   LegalPageKey,

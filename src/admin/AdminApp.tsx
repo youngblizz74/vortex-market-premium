@@ -107,7 +107,6 @@ import { AdminDiagnosticsTab } from '../components/admin/AdminDiagnosticsTab';
 import { AdminPriceCenterTab } from '../components/admin/AdminPriceCenterTab';
 import { VortexSplashScreen } from '../components/VortexSplashScreen';
 import { GetAppButton, InstallAppBanner } from '../components/InstallAppBanner';
-import { GetAppButton, InstallAppBanner } from '../components/InstallAppBanner';
 
 export default function AdminApp() {
   const [authReady, setAuthReady] = useState(false);
