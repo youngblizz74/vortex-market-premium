@@ -91,7 +91,7 @@ export function AuthModal({ initialMode = 'signin', onClose, onSuccess }: AuthMo
       if (mode === 'reset') {
         await sendPasswordResetEmail(auth, trimmedEmail);
         setNotice(
-          `If an Email/Password account exists for ${trimmedEmail}, a reset link has been sent (check inbox & spam). Note: accounts created with "Continue with Google" don't use a password — sign in with Google instead.`
+          `Link ya kuweka neno jipya la siri imetumwa kwenye barua pepe yako (${trimmedEmail}). Tafadhali angalia inbox au spam folder yako ili uweke password mpya.`
         );
       } else if (mode === 'signup') {
         const cred = await createUserWithEmailAndPassword(auth, trimmedEmail, password);

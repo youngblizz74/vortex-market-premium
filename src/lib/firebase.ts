@@ -34,6 +34,11 @@ export async function signInWithGoogleSmart(): Promise<{
   credential: UserCredential | null;
   redirected: boolean;
 }> {
+  if (isInsideIframe()) {
+    await signInWithRedirect(auth, googleProvider, browserPopupRedirectResolver);
+    return { credential: null, redirected: true };
+  }
+
   if (googlePopupPromise) {
     const credential = await googlePopupPromise;
     return { credential, redirected: false };
@@ -45,10 +50,11 @@ export async function signInWithGoogleSmart(): Promise<{
     return { credential, redirected: false };
   } catch (err) {
     const code = (err as { code?: string })?.code || '';
-    // Outside iframes (e.g. standalone PWA or strict mobile browsers), fall back to redirect when popups are blocked
     if (
-      !isInsideIframe() &&
-      (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment')
+      code === 'auth/popup-blocked' ||
+      code === 'auth/cancelled-popup-request' ||
+      code === 'auth/popup-closed-by-user' ||
+      code === 'auth/operation-not-supported-in-this-environment'
     ) {
       await signInWithRedirect(auth, googleProvider, browserPopupRedirectResolver);
       return { credential: null, redirected: true };
