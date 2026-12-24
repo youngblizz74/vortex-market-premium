@@ -308,7 +308,137 @@
   background: #33394A;
 }
 
+/* ================= VORTEX CINEMATIC WORDMARK SPLASH ================= */
+@keyframes vortexVIn {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 0, 0) scale(0.95);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes vortexRestExpand {
+  0% {
+    grid-template-columns: 0fr;
+  }
+  100% {
+    grid-template-columns: 1fr;
+  }
+}
+
+@keyframes vortexRestSweep {
+  0% {
+    opacity: 0;
+    clip-path: inset(0 100% 0 0);
+    transform: translate3d(-0.14em, 0, 0);
+  }
+  20% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 1;
+    clip-path: inset(0 0% 0 0);
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes vortexSubtitleIn {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.vortex-splash-wordmark {
+  display: inline-flex;
+  align-items: baseline;
+  justify-content: center;
+  font-family: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  font-weight: 800;
+  font-size: clamp(2.45rem, 11.2vw, 6rem);
+  line-height: 1;
+  letter-spacing: 0.14em;
+  padding-left: 0.14em;
+  color: #ffffff;
+  user-select: none;
+  white-space: nowrap;
+}
+
+.vortex-splash-v {
+  display: inline-block;
+  will-change: transform, opacity;
+  animation: vortexVIn 440ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.vortex-splash-rest-track {
+  display: inline-grid;
+  grid-template-columns: 0fr;
+  overflow: hidden;
+  vertical-align: baseline;
+  animation: vortexRestExpand 860ms cubic-bezier(0.22, 1, 0.36, 1) 360ms forwards;
+}
+
+.vortex-splash-rest {
+  min-width: 0;
+  display: inline-block;
+  white-space: nowrap;
+  will-change: clip-path, transform, opacity;
+  animation: vortexRestSweep 860ms cubic-bezier(0.22, 1, 0.36, 1) 380ms both;
+}
+
+.vortex-splash-subtitle {
+  margin-top: clamp(0.85rem, 2.6vw, 1.35rem);
+  font-family: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  font-weight: 500;
+  font-size: clamp(0.66rem, 2.1vw, 0.88rem);
+  line-height: 1;
+  letter-spacing: 0.44em;
+  padding-left: 0.44em;
+  color: rgba(255, 255, 255, 0.62);
+  text-transform: uppercase;
+  user-select: none;
+  white-space: nowrap;
+  will-change: transform, opacity;
+  animation: vortexSubtitleIn 560ms cubic-bezier(0.22, 1, 0.36, 1) 1040ms both;
+}
+
+.vortex-splash-credit {
+  margin-top: clamp(0.55rem, 1.6vw, 0.85rem);
+  font-family: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  font-weight: 500;
+  font-size: clamp(0.56rem, 1.6vw, 0.72rem);
+  line-height: 1;
+  letter-spacing: 0.36em;
+  padding-left: 0.36em;
+  color: rgba(255, 255, 255, 0.42);
+  text-transform: uppercase;
+  user-select: none;
+  white-space: nowrap;
+  will-change: transform, opacity;
+  animation: vortexSubtitleIn 520ms cubic-bezier(0.22, 1, 0.36, 1) 1240ms both;
+}
+
 @media (prefers-reduced-motion: reduce) {
+  .vortex-splash-v,
+  .vortex-splash-rest,
+  .vortex-splash-subtitle,
+  .vortex-splash-credit {
+    opacity: 1 !important;
+    transform: none !important;
+    clip-path: none !important;
+    animation: none !important;
+  }
+  .vortex-splash-rest-track {
+    grid-template-columns: 1fr !important;
+    animation: none !important;
+  }
   *, *::before, *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;

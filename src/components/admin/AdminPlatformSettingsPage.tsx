@@ -15,6 +15,8 @@ import {
   CheckSquare,
   Zap,
   AlertCircle,
+  Copy,
+  Check,
 } from 'lucide-react';
 import {
   CURRENCY_MAP,
@@ -30,6 +32,7 @@ import {
   subscribeLiveRates,
   type LiveFxSnapshot,
 } from '../../lib/exchangeRates';
+import { fetchHarakaPayBalance } from '../../lib/api';
 import { CustomSelect } from './CustomSelect';
 
 interface AdminPlatformSettingsPageProps {
@@ -117,6 +120,29 @@ export function AdminPlatformSettingsPage({
   const [integrations, setIntegrations] = React.useState<IntegrationCheck[]>([]);
   const [checkingIntegrations, setCheckingIntegrations] = React.useState(false);
 
+  const [copiedKey, setCopiedKey] = React.useState('');
+
+  const handleCopyText = React.useCallback(async (key: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      try {
+        const el = document.createElement('textarea');
+        el.value = text;
+        el.style.position = 'fixed';
+        el.style.opacity = '0';
+        document.body.appendChild(el);
+        el.select();
+        document.execCommand('copy');
+        document.body.removeChild(el);
+      } catch {
+        return;
+      }
+    }
+    setCopiedKey(key);
+    window.setTimeout(() => setCopiedKey(''), 2000);
+  }, []);
+
   const loadIntegrationStatus = React.useCallback(async () => {
     setCheckingIntegrations(true);
     try {
@@ -127,6 +153,29 @@ export function AdminPlatformSettingsPage({
       const items: IntegrationCheck[] = [];
       if (gwResp?.gateways) {
         const g = gwResp.gateways;
+        const hpLive = Boolean(g.harakapay?.live);
+        let hpHint = 'Set HARAKAPAY_API_KEY (starts with hpk_) in AI Studio Settings → Secrets.';
+        let hpBadge = hpLive ? 'LIVE' : 'NOT SET';
+        let hpOk = hpLive;
+        if (hpLive) {
+          const bal = await fetchHarakaPayBalance().catch(() => null);
+          if (bal?.success) {
+            hpHint = `Live HarakaPay connected · Wallet: TZS ${bal.walletBalance.toLocaleString()} · Float: TZS ${bal.floatBalance.toLocaleString()}`;
+          } else if (bal?.error) {
+            hpHint = `Key detected, balance check failed: ${bal.error}`;
+            hpBadge = 'CHECK KEY';
+            hpOk = false;
+          } else {
+            hpHint = 'Live HarakaPay USSD Push API connected (harakapay.net/api/v1).';
+          }
+        }
+        items.push({
+          id: 'harakapay',
+          label: 'HarakaPay API Gateway',
+          live: hpOk,
+          badge: hpBadge,
+          hint: hpHint,
+        });
         items.push({
           id: 'azampay',
           label: 'AzamPay (TZ M-Pesa / Airtel / Mixx)',
@@ -612,6 +661,57 @@ export function AdminPlatformSettingsPage({
               {checkingIntegrations ? 'Checking server integrations…' : 'No status data returned yet.'}
             </p>
           )}
+        </div>
+
+        {/* One-Click Copy: Base URL & HarakaPay Webhook URL */}
+        <div className="pt-4 border-t border-white/10 grid grid-cols-1 lg:grid-cols-3 gap-3">
+          {[
+            {
+              key: 'app_base',
+              label: 'App Base URL',
+              value: typeof window !== 'undefined' ? window.location.origin : '',
+            },
+            {
+              key: 'hp_webhook',
+              label: 'HarakaPay Webhook URL',
+              value:
+                typeof window !== 'undefined'
+                  ? `${window.location.origin}/api/payments/webhook/harakapay`
+                  : '/api/payments/webhook/harakapay',
+            },
+            {
+              key: 'hp_base',
+              label: 'HarakaPay API Base URL',
+              value: 'https://harakapay.net',
+            },
+          ].map((entry) => {
+            const isCopied = copiedKey === entry.key;
+            return (
+              <div
+                key={entry.key}
+                className="p-3 rounded-xl bg-[#0D0F13] border border-white/10 flex items-center justify-between gap-2.5 min-w-0"
+              >
+                <div className="min-w-0 space-y-0.5">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-[#9CA3AF] block">
+                    {entry.label}
+                  </span>
+                  <p className="text-[11px] font-mono text-emerald-300 truncate">{entry.value}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleCopyText(entry.key, entry.value)}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold shrink-0 transition-colors ${
+                    isCopied
+                      ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300'
+                      : 'bg-white/5 hover:bg-white/10 border-white/10 text-white'
+                  }`}
+                >
+                  {isCopied ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                  <span>{isCopied ? 'Copied' : 'Copy'}</span>
+                </button>
+              </div>
+            );
+          })}
         </div>
       </section>
     </div>

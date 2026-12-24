@@ -518,12 +518,45 @@ export interface MobileMoneyPushResponse {
   txId: string;
   status: 'pending_pin' | 'succeeded' | 'failed' | 'expired';
   mode: 'live' | 'sandbox';
+  gateway?: 'harakapay' | 'azampay' | 'flutterwave' | 'sandbox';
   carrierName: string;
   carrierCode?: string;
   maskedPhone: string;
   reference: string;
+  amountTzs?: number;
+  netAmountTzs?: number;
+  feeTzs?: number;
   message?: string;
   failureReason?: string;
+}
+
+export interface HarakaPayBalanceResponse {
+  success: boolean;
+  walletBalance: number;
+  floatBalance: number;
+  error?: string;
+}
+
+export async function fetchHarakaPayBalance(): Promise<HarakaPayBalanceResponse> {
+  const headers = await authHeaders();
+  const res = await fetch('/api/payments/harakapay/balance', {
+    method: 'GET',
+    headers,
+  });
+  const data = (await res.json().catch(() => ({}))) as Partial<HarakaPayBalanceResponse>;
+  if (!res.ok || data.success === false) {
+    return {
+      success: false,
+      walletBalance: 0,
+      floatBalance: 0,
+      error: data.error || `HTTP ${res.status}`,
+    };
+  }
+  return {
+    success: true,
+    walletBalance: typeof data.walletBalance === 'number' ? data.walletBalance : 0,
+    floatBalance: typeof data.floatBalance === 'number' ? data.floatBalance : 0,
+  };
 }
 
 export class GatewayInitiationError extends Error {
@@ -701,7 +734,7 @@ export async function sendWhatsAppTestAlert(): Promise<WhatsAppTestAlertResult> 
 
 export interface WebhookLogEntry {
   id: string;
-  gateway: 'stripe' | 'paypal' | 'flutterwave' | 'mobile_money';
+  gateway: 'stripe' | 'paypal' | 'flutterwave' | 'mobile_money' | 'harakapay';
   eventType: string;
   reference: string;
   status: string;
@@ -711,6 +744,7 @@ export interface WebhookLogEntry {
 
 export interface WebhookDiagnosticsStatus {
   webhooks: {
+    harakapay: { endpoint: string; secretConfigured: boolean };
     mobileMoney: { endpoint: string; secretConfigured: boolean };
     stripe: { endpoint: string; secretConfigured: boolean };
     paypal: { endpoint: string; secretConfigured: boolean };
@@ -781,5 +815,56 @@ export async function sendNotificationEmail(params: {
     };
   } catch {
     return { sent: false, provider: 'unconfigured' };
+  }
+}
+
+export type AdminEmailKind = 'message' | 'warning' | 'suspension' | 'vip' | 'info';
+
+export interface AdminUserEmailResponse {
+  sent: boolean;
+  configured?: boolean;
+  provider: 'resend' | 'sendgrid' | 'unconfigured' | string;
+  error?: string;
+}
+
+export async function sendAdminUserEmail(params: {
+  recipientEmail: string;
+  recipientName?: string;
+  subject: string;
+  message: string;
+  kind: AdminEmailKind;
+}): Promise<AdminUserEmailResponse> {
+  const headers = await authHeaders();
+  const res = await fetch('/api/admin/users/send-email', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...headers },
+    body: JSON.stringify(params),
+  });
+  const data = (await res.json().catch(() => ({}))) as Partial<AdminUserEmailResponse>;
+  return {
+    sent: Boolean(data.sent),
+    configured: data.configured,
+    provider: data.provider || 'unconfigured',
+    error: data.error,
+  };
+}
+
+export async function fetchEmailProviderStatus(): Promise<{
+  emailProviderConfigured: boolean;
+  provider: string;
+}> {
+  try {
+    const res = await fetch('/api/auth/admin-otp/status');
+    if (!res.ok) return { emailProviderConfigured: false, provider: 'unconfigured' };
+    const data = (await res.json()) as {
+      emailProviderConfigured?: boolean;
+      provider?: string;
+    };
+    return {
+      emailProviderConfigured: Boolean(data.emailProviderConfigured),
+      provider: data.provider || 'unconfigured',
+    };
+  } catch {
+    return { emailProviderConfigured: false, provider: 'unconfigured' };
   }
 }

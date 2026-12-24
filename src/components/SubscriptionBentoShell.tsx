@@ -660,8 +660,14 @@ export function SubscriptionBentoShell({
                       <Smartphone className="w-4 h-4 text-[#4ADE80]" />
                       <span className="text-xs font-medium">Check your phone</span>
                     </div>
+                    {typeof mmPush.amountTzs === 'number' && mmPush.amountTzs > 0 && (
+                      <div className="text-center text-sm font-semibold font-mono-nums text-[#4ADE80]">
+                        TZS {mmPush.amountTzs.toLocaleString()}
+                      </div>
+                    )}
                     <p className="text-[11px] text-[#9CA3AF] leading-relaxed">
-                      Enter your {mmPush.carrierName} PIN on the pop-up sent to your phone to confirm payment for{' '}
+                      Enter your {mmPush.carrierName} PIN on the USSD pop-up sent to{' '}
+                      <span className="text-white font-mono-nums">{mmPush.maskedPhone}</span> to confirm payment for{' '}
                       <span className="text-white font-medium">{title}</span>.
                     </p>
                     <div className="flex items-center justify-center gap-2 text-[11px] text-[#4ADE80]">

@@ -105,6 +105,7 @@ import { AdminAppManagementTab } from '../components/admin/AdminAppManagementTab
 import { AdminAchievementsTab } from '../components/admin/AdminAchievementsTab';
 import { AdminDiagnosticsTab } from '../components/admin/AdminDiagnosticsTab';
 import { AdminPriceCenterTab } from '../components/admin/AdminPriceCenterTab';
+import { VortexSplashScreen } from '../components/VortexSplashScreen';
 
 export default function AdminApp() {
   const [authReady, setAuthReady] = useState(false);
@@ -466,12 +467,15 @@ export default function AdminApp() {
 
   return (
     <ErrorBoundary>
+      <VortexSplashScreen
+        active={!authReady}
+        ariaLabel="Vortex Central Admin Panel — Protas Felix"
+        subtitle="CENTRAL ADMIN PANEL"
+        ownerName="PROTAS FELIX"
+      />
       <div className="min-h-screen flex flex-col bg-[#0D0F13] text-[#F3F4F6] overflow-x-clip">
         {!authReady ? (
-          <div className="py-28 flex items-center justify-center gap-2 text-sm text-[#9CA3AF]">
-            <Loader2 className="w-4 h-4 animate-spin text-emerald-400" />
-            Verifying administrator session…
-          </div>
+          <div className="min-h-screen bg-[#000000]" />
         ) : !userProfile ? (
           <div className="min-h-screen flex items-center justify-center p-4">
             <div className="w-full max-w-md bg-[#13161D] border border-white/10 rounded-2xl p-6 sm:p-8 shadow-2xl space-y-6">
@@ -1103,12 +1107,59 @@ export default function AdminApp() {
             />
 
             <UserInfoModal
+              adminUser={userProfile}
               user={selectedUser}
-              userApps={allApps.filter((a) => a.developerId === selectedUser?.uid)}
+              userApps={allApps.filter(
+                (a) =>
+                  a.developerOwnerUid === selectedUser?.uid ||
+                  a.developerId === selectedUser?.uid
+              )}
+              userOrders={vipOrders.filter((o) => o.uid === selectedUser?.uid)}
+              userReports={reports.filter((r) => {
+                if (!selectedUser) return false;
+                if (r.reporterUid === selectedUser.uid) return true;
+                return allApps.some(
+                  (a) =>
+                    a.id === r.appId &&
+                    (a.developerOwnerUid === selectedUser.uid ||
+                      a.developerId === selectedUser.uid)
+                );
+              })}
               open={userInfoOpen}
               onClose={() => setUserInfoOpen(false)}
-              onSendMessage={async () => {
-                // message sent
+              onUserUpdated={async (updatedUser) => {
+                setSelectedUser(updatedUser);
+                setUsers((prev) =>
+                  prev.map((u) => (u.uid === updatedUser.uid ? updatedUser : u))
+                );
+                await loadAdminData();
+              }}
+              onToggleSuspendUser={async (uid, nextStatus) => {
+                await adminToggleUserStatus(uid, nextStatus);
+                setSelectedUser((prev) =>
+                  prev && prev.uid === uid
+                    ? { ...prev, status: nextStatus, suspended: nextStatus === 'suspended' }
+                    : prev
+                );
+                setUsers((prev) =>
+                  prev.map((u) =>
+                    u.uid === uid
+                      ? { ...u, status: nextStatus, suspended: nextStatus === 'suspended' }
+                      : u
+                  )
+                );
+                await loadAdminData();
+              }}
+              onDeleteUser={async (uid) => {
+                await adminDeleteUser(uid);
+                setUsers((prev) => prev.filter((u) => u.uid !== uid));
+                setSelectedUser(null);
+                await loadAdminData();
+              }}
+              onOpenSellerManagement={(seller) => {
+                setUserInfoOpen(false);
+                setSelectedSeller(seller);
+                setSellerModalOpen(true);
               }}
             />
 

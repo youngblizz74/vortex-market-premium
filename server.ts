@@ -1050,7 +1050,14 @@ app.use(
     frameguard: false,
   })
 );
-app.use(express.json({ limit: '1mb' }));
+app.use(
+  express.json({
+    limit: '1mb',
+    verify: (req, _res, buf) => {
+      (req as Request & { rawBody?: string }).rawBody = buf.toString('utf8');
+    },
+  })
+);
 
 // Rate limiting
 const apiLimiter = rateLimit({
@@ -1089,23 +1096,383 @@ app.get('/api/health', (_req, res) => {
   res.json({ status: 'ok', packagesAvailable: showcaseIntegrityMap.size });
 });
 
-// HarakaPay API Gateway Integration endpoint
-app.post('/api/payments/harakapay/charge', async (req, res) => {
+// HarakaPay API Gateway Integration endpoint (live server-side proxy)
+const HARAKAPAY_DEFAULT_BASE_URL = 'https://harakapay.net';
+
+const harakaPayChargeSchema = z.object({
+  amount: z.number().positive().max(50_000_000),
+  currency: z.string().min(3).max(8).default('TZS'),
+  phoneNumber: z.string().min(9).max(24),
+  email: z.string().email().max(200),
+  referenceId: z.string().min(2).max(120).optional(),
+  description: z.string().min(1).max(240).optional(),
+});
+
+function getHarakaPayBaseUrl(): string {
+  const configured = cleanEnvValue(process.env.HARAKAPAY_BASE_URL) || cleanEnvValue(process.env.HARAKAPAY_API_URL);
+  if (isRealEnvValue(configured) && configured.startsWith('https://')) {
+    try {
+      const parsed = new URL(configured);
+      // Allow either base URL (https://harakapay.net) or legacy full /api/v1/collect URL
+      return parsed.origin;
+    } catch {
+      return HARAKAPAY_DEFAULT_BASE_URL;
+    }
+  }
+  return HARAKAPAY_DEFAULT_BASE_URL;
+}
+
+function isHarakaPayConfigured(): boolean {
+  const key = cleanEnvValue(process.env.HARAKAPAY_API_KEY);
+  return isRealEnvValue(key);
+}
+
+function normalizeHarakaPayPhone(rawPhone: string): string | null {
+  const digits = rawPhone.replace(/\D/g, '');
+  if (digits.startsWith('255') && digits.length === 12) {
+    return `0${digits.slice(3)}`;
+  }
+  if (digits.startsWith('0') && digits.length === 10) {
+    return digits;
+  }
+  if (digits.length === 9 && /^[67]/.test(digits)) {
+    return `0${digits}`;
+  }
+  return null;
+}
+
+function isVerifiedAdminRequest(req: AuthedRequest): boolean {
+  const adminEmail = (process.env.ADMIN_EMAIL || 'youngblizz74@gmail.com').trim().toLowerCase();
+  return (
+    Boolean(req.user?.emailVerified) &&
+    typeof req.user?.email === 'string' &&
+    req.user.email.trim().toLowerCase() === adminEmail
+  );
+}
+
+function convertToTzsAmount(amount: number, currency: string): number {
+  const code = currency.toUpperCase();
+  if (code === 'TZS') return Math.round(amount);
+  const rate = fxCache.rates[code] || 1;
+  const usdAmount = code === 'USD' ? amount : amount / rate;
+  const tzsRate = fxCache.rates.TZS || BASELINE_FX_RATES.TZS || 2650;
+  return Math.round(usdAmount * tzsRate);
+}
+
+async function harakaPayRequest(
+  path: string,
+  options: { method: 'GET' | 'POST'; body?: Record<string, unknown> }
+): Promise<{ ok: boolean; status: number; json: Record<string, unknown>; text: string }> {
+  const apiKey = cleanEnvValue(process.env.HARAKAPAY_API_KEY);
+  const baseUrl = getHarakaPayBaseUrl();
+  const targetUrl = new URL(path, `${baseUrl}/`);
+  if (targetUrl.protocol !== 'https:') {
+    throw new Error('HARAKAPAY_BASE_URL lazima itumie HTTPS.');
+  }
+  const safeUrl = await assertSafeExternalUrl(targetUrl.toString());
+
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+    'X-API-Key': apiKey,
+  };
+  if (options.body) {
+    headers['Content-Type'] = 'application/json';
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15_000);
   try {
-    const { amount, currency, phoneNumber, email, referenceId, description } = req.body || {};
-    if (!amount || !email) {
-      res.status(400).json({ error: 'Amount and email are required for HarakaPay charge.' });
+    const upstreamRes = await fetch(safeUrl.toString(), {
+      method: options.method,
+      headers,
+      body: options.body ? JSON.stringify(options.body) : undefined,
+      signal: controller.signal,
+    });
+    const text = await upstreamRes.text();
+    let json: Record<string, unknown> = {};
+    try {
+      json = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+    } catch {
+      json = {};
+    }
+    return { ok: upstreamRes.ok, status: upstreamRes.status, json, text };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+app.post('/api/payments/harakapay/charge', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const parsed = harakaPayChargeSchema.safeParse(req.body || {});
+    if (!parsed.success) {
+      res.status(400).json({
+        success: false,
+        provider: 'harakapay',
+        error: 'Taarifa za malipo sio sahihi. Hakikisha namba ya simu na kiasi vimejazwa.',
+      });
       return;
     }
-    const transactionRef = `HPAY-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+
+    if (!isHarakaPayConfigured()) {
+      res.status(503).json({
+        success: false,
+        configured: false,
+        provider: 'harakapay',
+        error: 'HarakaPay API bado haijaunganishwa. Weka HARAKAPAY_API_KEY kwenye Settings → Secrets.',
+      });
+      return;
+    }
+
+    const { amount, currency, phoneNumber, email, referenceId, description } = parsed.data;
+    const normalizedPhone = normalizeHarakaPayPhone(phoneNumber);
+    if (!normalizedPhone) {
+      res.status(400).json({
+        success: false,
+        provider: 'harakapay',
+        error: 'Weka namba sahihi ya simu ya Tanzania (mfano: 0712345678).',
+      });
+      return;
+    }
+
+    const amountTzs = convertToTzsAmount(amount, currency);
+    if (amountTzs < 100) {
+      res.status(400).json({
+        success: false,
+        provider: 'harakapay',
+        error: 'Kiasi cha chini cha malipo ya HarakaPay ni TZS 100.',
+      });
+      return;
+    }
+
+    const txId = `hpay-${crypto.randomUUID()}`;
+    const reference = (referenceId || `VTX-HP-${crypto.randomBytes(4).toString('hex').toUpperCase()}`).slice(0, 120);
+    const appUrlBase = cleanEnvValue(process.env.APP_URL).replace(/\/$/, '');
+    const webhookSecret = cleanEnvValue(process.env.HARAKAPAY_WEBHOOK_SECRET);
+    const webhookUrl = appUrlBase
+      ? `${appUrlBase}/api/payments/webhook/harakapay${webhookSecret ? `?token=${encodeURIComponent(webhookSecret)}` : ''}`
+      : undefined;
+
+    const payload: Record<string, unknown> = {
+      phone: normalizedPhone,
+      amount: amountTzs,
+      description: (description || 'Vortex Market Payment').slice(0, 240),
+    };
+    if (webhookUrl) {
+      payload.webhook_url = webhookUrl;
+    }
+
+    const upstream = await harakaPayRequest('/api/v1/collect', {
+      method: 'POST',
+      body: payload,
+    });
+
+    if (!upstream.ok || upstream.json.success === false) {
+      const upstreamMsg =
+        typeof upstream.json.error === 'string'
+          ? upstream.json.error
+          : typeof upstream.json.message === 'string'
+            ? upstream.json.message
+            : `HarakaPay returned HTTP ${upstream.status}`;
+      res.status(upstream.ok ? 400 : 502).json({
+        success: false,
+        configured: true,
+        provider: 'harakapay',
+        error: upstreamMsg,
+      });
+      return;
+    }
+
+    const orderId = String(upstream.json.order_id || reference);
+    const netAmountTzs =
+      typeof upstream.json.net_amount === 'number' ? upstream.json.net_amount : undefined;
+    const feeTzs = typeof upstream.json.fee === 'number' ? upstream.json.fee : undefined;
+    const tzsRate = fxCache.rates.TZS || BASELINE_FX_RATES.TZS || 2650;
+    const amountUsd = Number((amountTzs / tzsRate).toFixed(2));
+
+    const record: MobileMoneyTxRecord = {
+      txId,
+      uid: req.user!.uid,
+      providerLabel: 'HarakaPay USSD Push',
+      carrierCode: 'HarakaPay',
+      carrierName: 'HarakaPay',
+      phoneNumber: normalizedPhone,
+      maskedPhone: `${normalizedPhone.slice(0, 4)}****${normalizedPhone.slice(-2)}`,
+      reference,
+      itemTitle: description || 'Vortex Market Payment',
+      amountUsd,
+      currency: 'TZS',
+      mode: 'live',
+      status: 'pending_pin',
+      externalId: orderId,
+      createdAtMs: Date.now(),
+      expiresAtMs: Date.now() + MOBILE_MONEY_TX_TTL_MS,
+    };
+    setBoundedLedger(mobileMoneyTxMap, txId, record);
+
     res.json({
       success: true,
-      transactionRef,
-      message: `Successfully processed ${amount} ${currency || 'USD'} via HarakaPay API.`,
+      configured: true,
+      mode: 'live',
       provider: 'harakapay',
+      txId,
+      orderId,
+      transactionRef: orderId,
+      reference,
+      amountTzs,
+      netAmountTzs,
+      feeTzs,
+      status: 'pending_pin',
+      buyerEmail: email,
+      message:
+        typeof upstream.json.message === 'string' && upstream.json.message
+          ? upstream.json.message
+          : 'Ombi la USSD push limetumwa kwenye simu yako. Ingiza PIN kukamilisha malipo.',
     });
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'HarakaPay payment charge failed.' });
+    res.status(502).json({
+      success: false,
+      provider: 'harakapay',
+      error: err instanceof Error ? err.message : 'HarakaPay payment request failed.',
+    });
+  }
+});
+
+app.get('/api/payments/harakapay/status/:orderId', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const orderId = String(req.params.orderId || '').trim();
+    if (!/^[A-Za-z0-9_-]{3,80}$/.test(orderId)) {
+      res.status(400).json({ success: false, error: 'Order ID sio sahihi.' });
+      return;
+    }
+
+    if (!isHarakaPayConfigured()) {
+      res.status(503).json({
+        success: false,
+        configured: false,
+        error: 'HARAKAPAY_API_KEY bado haijawekwa kwenye Secrets.',
+      });
+      return;
+    }
+
+    const isAdmin = isVerifiedAdminRequest(req);
+    let matchedTx: MobileMoneyTxRecord | undefined;
+    for (const tx of mobileMoneyTxMap.values()) {
+      if (tx.externalId === orderId || tx.reference === orderId) {
+        matchedTx = tx;
+        break;
+      }
+    }
+    if (matchedTx && !isAdmin && matchedTx.uid !== req.user!.uid) {
+      res.status(403).json({ success: false, error: 'Huna ruhusa ya kuangalia malipo haya.' });
+      return;
+    }
+    if (!matchedTx && !isAdmin) {
+      res.status(404).json({ success: false, error: 'Order haijapatikana.' });
+      return;
+    }
+
+    const upstream = await harakaPayRequest(`/api/v1/status/${encodeURIComponent(orderId)}`, {
+      method: 'GET',
+    });
+    if (!upstream.ok || upstream.json.success === false) {
+      res.status(upstream.ok ? 404 : 502).json({
+        success: false,
+        error:
+          typeof upstream.json.error === 'string'
+            ? upstream.json.error
+            : `Imeshindwa kuangalia hali ya malipo (HTTP ${upstream.status}).`,
+      });
+      return;
+    }
+
+    const payment =
+      upstream.json.payment && typeof upstream.json.payment === 'object'
+        ? (upstream.json.payment as Record<string, unknown>)
+        : {};
+    const rawStatus = String(payment.status || 'pending').toLowerCase();
+    const mappedStatus: 'succeeded' | 'failed' | 'pending_pin' =
+      rawStatus === 'completed' || rawStatus === 'succeeded' || rawStatus === 'paid'
+        ? 'succeeded'
+        : rawStatus === 'failed' || rawStatus === 'cancelled' || rawStatus === 'canceled'
+          ? 'failed'
+          : 'pending_pin';
+
+    if (matchedTx) {
+      const wasSucceeded = matchedTx.status === 'succeeded';
+      if (mappedStatus === 'succeeded') {
+        matchedTx.status = 'succeeded';
+        if (!wasSucceeded) {
+          void sendWhatsAppPaymentAlert({
+            kind: 'HarakaPay Payment Completed',
+            itemTitle: matchedTx.itemTitle,
+            provider: 'HarakaPay',
+            amountUsd: matchedTx.amountUsd,
+            currency: matchedTx.currency,
+            buyerEmail: matchedTx.maskedPhone || matchedTx.uid,
+            reference: orderId,
+          });
+        }
+      } else if (mappedStatus === 'failed' && !wasSucceeded) {
+        matchedTx.status = 'failed';
+      }
+    }
+
+    res.json({
+      success: true,
+      orderId: String(payment.order_id || orderId),
+      status: mappedStatus,
+      rawStatus,
+      amount: typeof payment.amount === 'number' ? payment.amount : undefined,
+      netAmount: typeof payment.net_amount === 'number' ? payment.net_amount : undefined,
+      feeAmount: typeof payment.fee_amount === 'number' ? payment.fee_amount : undefined,
+      createdAt: typeof payment.created_at === 'string' ? payment.created_at : undefined,
+      completedAt: typeof payment.completed_at === 'string' ? payment.completed_at : undefined,
+    });
+  } catch (err) {
+    res.status(502).json({
+      success: false,
+      error: err instanceof Error ? err.message : 'Imeshindwa kuwasiliana na HarakaPay.',
+    });
+  }
+});
+
+app.get('/api/payments/harakapay/balance', requireAuth, async (req: AuthedRequest, res: Response) => {
+  if (!isVerifiedAdminRequest(req)) {
+    res.status(403).json({ success: false, error: 'Administrator access required.' });
+    return;
+  }
+  if (!isHarakaPayConfigured()) {
+    res.status(503).json({
+      success: false,
+      configured: false,
+      error: 'HARAKAPAY_API_KEY bado haijawekwa kwenye Secrets.',
+    });
+    return;
+  }
+  try {
+    const upstream = await harakaPayRequest('/api/v1/balance', { method: 'GET' });
+    if (!upstream.ok || upstream.json.success === false) {
+      res.status(502).json({
+        success: false,
+        error:
+          typeof upstream.json.error === 'string'
+            ? upstream.json.error
+            : `HarakaPay balance error (HTTP ${upstream.status}).`,
+      });
+      return;
+    }
+    res.json({
+      success: true,
+      walletBalance:
+        typeof upstream.json.wallet_balance === 'number' ? upstream.json.wallet_balance : 0,
+      floatBalance:
+        typeof upstream.json.float_balance === 'number' ? upstream.json.float_balance : 0,
+    });
+  } catch (err) {
+    res.status(502).json({
+      success: false,
+      error: err instanceof Error ? err.message : 'Imeshindwa kusoma salio la HarakaPay.',
+    });
   }
 });
 
@@ -2845,6 +3212,11 @@ interface MobileMoneyTxRecord {
   amountUsd: number;
   currency: string;
   mode: 'live' | 'sandbox';
+  gateway?: 'harakapay' | 'azampay' | 'flutterwave' | 'sandbox';
+  amountTzs?: number;
+  netAmountTzs?: number;
+  feeTzs?: number;
+  lastPolledAtMs?: number;
   status: 'pending_pin' | 'succeeded' | 'failed' | 'expired';
   externalId: string;
   failureReason?: string;
@@ -2997,7 +3369,7 @@ function resolveFlutterwaveChargeEndpoint(msisdn: string, carrierCode: string): 
 
 interface WebhookLogEntry {
   id: string;
-  gateway: 'stripe' | 'paypal' | 'flutterwave' | 'mobile_money';
+  gateway: 'stripe' | 'paypal' | 'flutterwave' | 'mobile_money' | 'harakapay';
   eventType: string;
   reference: string;
   status: string;
@@ -3019,6 +3391,7 @@ function recordWebhookEvent(entry: Omit<WebhookLogEntry, 'id' | 'receivedAt'>): 
 }
 
 app.get('/api/payments/gateways/status', (_req, res) => {
+  const harakaPay = isHarakaPayConfigured();
   const azamPay = isAzamPayConfigured();
   const flutterwave = isFlutterwaveConfigured();
   const stripe = isStripeConfigured();
@@ -3026,8 +3399,16 @@ app.get('/api/payments/gateways/status', (_req, res) => {
   const waMode = getWhatsAppProviderMode();
 
   res.json({
-    webhookConfigured: Boolean(process.env.MOBILE_MONEY_WEBHOOK_SECRET?.trim()),
+    webhookConfigured: Boolean(
+      cleanEnvValue(process.env.MOBILE_MONEY_WEBHOOK_SECRET) ||
+        cleanEnvValue(process.env.HARAKAPAY_WEBHOOK_SECRET)
+    ),
     gateways: {
+      harakapay: {
+        label: 'HarakaPay API Gateway',
+        live: harakaPay,
+        mode: harakaPay ? 'live' : 'not_configured',
+      },
       azampay: {
         label: 'Mobile Money (Tanzania)',
         live: azamPay,
@@ -3065,6 +3446,13 @@ app.get('/api/payments/gateways/status', (_req, res) => {
 app.get('/api/payments/webhooks/status', requireAuth, (_req: AuthedRequest, res: Response) => {
   res.json({
     webhooks: {
+      harakapay: {
+        endpoint: '/api/payments/webhook/harakapay',
+        secretConfigured: Boolean(
+          cleanEnvValue(process.env.HARAKAPAY_WEBHOOK_SECRET) ||
+            cleanEnvValue(process.env.MOBILE_MONEY_WEBHOOK_SECRET)
+        ),
+      },
       mobileMoney: {
         endpoint: '/api/payments/mobile-money/webhook',
         secretConfigured: Boolean(cleanEnvValue(process.env.MOBILE_MONEY_WEBHOOK_SECRET)),
@@ -3137,14 +3525,15 @@ app.get('/api/storage/status', requireAuth, async (_req: AuthedRequest, res: Res
 });
 
 app.get('/api/payments/mobile-money/providers', (_req, res) => {
+  const harakaReady = isHarakaPayConfigured();
   const azamReady = isAzamPayConfigured();
   const flwReady = isFlutterwaveConfigured();
   res.json({
-    liveGatewayConfigured: azamReady || flwReady,
+    liveGatewayConfigured: harakaReady || azamReady || flwReady,
     providers: MOBILE_MONEY_CARRIER_MAP.map((c) => ({
       code: c.code,
       name: c.name,
-      live: c.gateway === 'azampay' ? azamReady || flwReady : flwReady,
+      live: c.gateway === 'azampay' ? harakaReady || azamReady || flwReady : flwReady,
     })),
   });
 });
@@ -3173,8 +3562,133 @@ app.post(
     const nowMs = Date.now();
     const forceSandbox = Boolean(parsed.data.forceSandbox);
 
+    const harakaAvailable = !forceSandbox && carrier.gateway === 'azampay' && isHarakaPayConfigured();
     const azamAvailable = !forceSandbox && carrier.gateway === 'azampay' && isAzamPayConfigured();
     const flwAvailable = !forceSandbox && isFlutterwaveConfigured();
+
+    if ((harakaAvailable || azamAvailable || flwAvailable) && parsed.data.amountUsd < 0.05) {
+      res.status(400).json({ error: 'Kiasi cha chini cha malipo ni TZS 100.' });
+      return;
+    }
+
+    // Priority #1 for Tanzania mobile money carriers: HarakaPay Live USSD Push
+    if (harakaAvailable) {
+      const localPhone = normalizeHarakaPayPhone(normalizedPhone);
+      if (!localPhone) {
+        res.status(400).json({
+          error: 'Weka namba sahihi ya simu ya Tanzania (mfano: 0712345678).',
+          canUseSandboxFallback: false,
+          gateway: 'harakapay',
+        });
+        return;
+      }
+
+      const amountTzs = convertToTzsAmount(parsed.data.amountUsd, 'USD');
+      if (amountTzs < 100) {
+        res.status(400).json({
+          error: 'Kiasi cha chini cha malipo ya HarakaPay ni TZS 100.',
+          canUseSandboxFallback: false,
+          gateway: 'harakapay',
+        });
+        return;
+      }
+
+      try {
+        const appUrlBase = cleanEnvValue(process.env.APP_URL).replace(/\/$/, '');
+        const webhookSecret = cleanEnvValue(process.env.HARAKAPAY_WEBHOOK_SECRET);
+        const webhookUrl = appUrlBase
+          ? `${appUrlBase}/api/payments/webhook/harakapay${webhookSecret ? `?token=${encodeURIComponent(webhookSecret)}` : ''}`
+          : undefined;
+
+        const collectPayload: Record<string, unknown> = {
+          phone: localPhone,
+          amount: amountTzs,
+          description: (parsed.data.itemTitle || 'Vortex Market Payment').slice(0, 240),
+        };
+        if (webhookUrl) {
+          collectPayload.webhook_url = webhookUrl;
+        }
+
+        const upstream = await harakaPayRequest('/api/v1/collect', {
+          method: 'POST',
+          body: collectPayload,
+        });
+
+        if (!upstream.ok || upstream.json.success === false) {
+          const msg =
+            typeof upstream.json.error === 'string'
+              ? upstream.json.error
+              : typeof upstream.json.message === 'string'
+                ? upstream.json.message
+                : `Imeshindwa kutuma ombi la ${carrier.name} kupitia HarakaPay (HTTP ${upstream.status}).`;
+          res.status(upstream.ok ? 400 : 502).json({
+            error: msg,
+            canUseSandboxFallback: false,
+            gateway: 'harakapay',
+          });
+          return;
+        }
+
+        const orderId = String(upstream.json.order_id || externalId);
+        const netAmountTzs =
+          typeof upstream.json.net_amount === 'number' ? upstream.json.net_amount : undefined;
+        const feeTzs = typeof upstream.json.fee === 'number' ? upstream.json.fee : undefined;
+
+        const liveRecord: MobileMoneyTxRecord = {
+          txId,
+          uid: req.user!.uid,
+          providerLabel: parsed.data.provider,
+          carrierCode: carrier.code,
+          carrierName: carrier.name,
+          phoneNumber: localPhone,
+          maskedPhone,
+          reference: orderId,
+          itemTitle: parsed.data.itemTitle,
+          amountUsd: parsed.data.amountUsd,
+          currency: 'TZS',
+          mode: 'live',
+          gateway: 'harakapay',
+          amountTzs,
+          netAmountTzs,
+          feeTzs,
+          lastPolledAtMs: nowMs,
+          status: 'pending_pin',
+          externalId: orderId,
+          createdAtMs: nowMs,
+          expiresAtMs: nowMs + MOBILE_MONEY_TX_TTL_MS,
+        };
+        setBoundedLedger(mobileMoneyTxMap, txId, liveRecord);
+
+        res.json({
+          txId,
+          status: liveRecord.status,
+          mode: 'live',
+          gateway: 'harakapay',
+          carrierName: carrier.name,
+          carrierCode: carrier.code,
+          maskedPhone,
+          reference: orderId,
+          amountTzs,
+          netAmountTzs,
+          feeTzs,
+          message:
+            typeof upstream.json.message === 'string' && upstream.json.message
+              ? upstream.json.message
+              : `Ombi la ${carrier.name} USSD limetumwa kwenye simu yako. Ingiza PIN kukamilisha malipo.`,
+        });
+        return;
+      } catch (err) {
+        res.status(502).json({
+          error:
+            err instanceof Error
+              ? err.message
+              : `Imeshindwa kuwasiliana na HarakaPay kwa ${carrier.name}.`,
+          canUseSandboxFallback: false,
+          gateway: 'harakapay',
+        });
+        return;
+      }
+    }
 
     if ((azamAvailable || flwAvailable) && parsed.data.amountUsd < 0.49) {
       res.status(400).json({ error: 'Minimum payable amount is $0.49 USD.' });
@@ -3631,13 +4145,55 @@ app.post(
   }
 );
 
-app.get('/api/payments/mobile-money/status/:txId', requireAuth, (req: AuthedRequest, res: Response) => {
+app.get('/api/payments/mobile-money/status/:txId', requireAuth, async (req: AuthedRequest, res: Response) => {
   const txId = String(req.params.txId || '');
   const record = mobileMoneyTxMap.get(txId);
   if (!record || record.uid !== req.user!.uid) {
     res.status(404).json({ error: 'Payment request not found.' });
     return;
   }
+
+  // Live poll HarakaPay /api/v1/status/{order_id} (throttled to >= 2s per tx)
+  if (
+    record.status === 'pending_pin' &&
+    record.mode === 'live' &&
+    record.gateway === 'harakapay' &&
+    record.externalId &&
+    isHarakaPayConfigured() &&
+    Date.now() - (record.lastPolledAtMs || 0) >= 2000
+  ) {
+    record.lastPolledAtMs = Date.now();
+    try {
+      const upstream = await harakaPayRequest(`/api/v1/status/${encodeURIComponent(record.externalId)}`, {
+        method: 'GET',
+      });
+      if (upstream.ok && upstream.json.success !== false) {
+        const payment =
+          upstream.json.payment && typeof upstream.json.payment === 'object'
+            ? (upstream.json.payment as Record<string, unknown>)
+            : {};
+        const rawStatus = String(payment.status || '').toLowerCase();
+        if (['completed', 'succeeded', 'paid', 'success'].includes(rawStatus)) {
+          record.status = 'succeeded';
+          void sendWhatsAppPaymentAlert({
+            kind: 'HarakaPay Payment Completed',
+            itemTitle: record.itemTitle,
+            provider: `HarakaPay (${record.carrierName})`,
+            amountUsd: record.amountUsd,
+            currency: record.currency,
+            buyerEmail: record.maskedPhone || record.uid,
+            reference: record.externalId,
+          });
+        } else if (['failed', 'cancelled', 'canceled', 'declined', 'rejected'].includes(rawStatus)) {
+          record.status = 'failed';
+          record.failureReason = `Malipo ya ${record.carrierName} yamekataliwa au yameghairiwa.`;
+        }
+      }
+    } catch {
+      // Transient upstream poll error — keep pending until next poll or TTL expiry
+    }
+  }
+
   if (record.status === 'pending_pin' && Date.now() > record.expiresAtMs) {
     record.status = 'expired';
     record.failureReason = 'PIN confirmation timed out.';
@@ -3646,9 +4202,13 @@ app.get('/api/payments/mobile-money/status/:txId', requireAuth, (req: AuthedRequ
     txId: record.txId,
     status: record.status,
     mode: record.mode,
+    gateway: record.gateway,
     carrierName: record.carrierName,
     maskedPhone: record.maskedPhone,
     reference: record.reference,
+    amountTzs: record.amountTzs,
+    netAmountTzs: record.netAmountTzs,
+    feeTzs: record.feeTzs,
     failureReason: record.failureReason,
   });
 });
@@ -3905,6 +4465,121 @@ app.post('/api/payments/webhook/flutterwave', (req: Request, res: Response) => {
   res.json({ received: true, reference: txRef });
 });
 
+app.post('/api/payments/webhook/harakapay', async (req: Request, res: Response) => {
+  if (!isHarakaPayConfigured()) {
+    res.status(503).json({ error: 'HARAKAPAY_API_KEY not configured on server.' });
+    return;
+  }
+
+  const safeEq = (a: string, b: string) => {
+    const bufA = Buffer.from(a, 'utf-8');
+    const bufB = Buffer.from(b, 'utf-8');
+    return bufA.length === bufB.length && bufA.length > 0 && crypto.timingSafeEqual(bufA, bufB);
+  };
+
+  // Optional webhook token check when HARAKAPAY_WEBHOOK_SECRET is configured
+  const webhookSecret = cleanEnvValue(process.env.HARAKAPAY_WEBHOOK_SECRET);
+  if (webhookSecret) {
+    const queryToken = typeof req.query.token === 'string' ? req.query.token.trim() : '';
+    const headerToken = String(
+      req.headers['x-webhook-secret'] || req.headers['verif-hash'] || ''
+    ).trim();
+    const sigHeader = String(
+      req.headers['x-harakapay-signature'] || req.headers['x-signature'] || ''
+    ).trim();
+    const rawBody = (req as Request & { rawBody?: string }).rawBody || JSON.stringify(req.body || {});
+    let tokenOk = false;
+    if (queryToken && safeEq(webhookSecret, queryToken)) {
+      tokenOk = true;
+    } else if (headerToken && safeEq(webhookSecret, headerToken)) {
+      tokenOk = true;
+    } else if (sigHeader) {
+      const expectedHmac = crypto.createHmac('sha256', webhookSecret).update(rawBody).digest('hex');
+      tokenOk = safeEq(expectedHmac, sigHeader.replace(/^sha256=/i, ''));
+    }
+    if (!tokenOk) {
+      recordWebhookEvent({
+        gateway: 'harakapay',
+        eventType: 'token_invalid',
+        reference: 'unknown',
+        status: 'rejected',
+        verified: false,
+      });
+      res.status(401).json({ error: 'Invalid HarakaPay webhook token.' });
+      return;
+    }
+  }
+
+  const body = (req.body || {}) as Record<string, unknown>;
+  const orderId = String(body.order_id || body.orderId || body.reference || '').trim();
+  if (!/^[A-Za-z0-9_-]{3,80}$/.test(orderId)) {
+    res.status(400).json({ error: 'Missing or invalid order_id in HarakaPay webhook.' });
+    return;
+  }
+
+  // Authoritative server-to-server verification: confirm status directly from HarakaPay API
+  let confirmedStatus = '';
+  try {
+    const verifyRes = await harakaPayRequest(`/api/v1/status/${encodeURIComponent(orderId)}`, {
+      method: 'GET',
+    });
+    if (!verifyRes.ok || verifyRes.json.success === false) {
+      recordWebhookEvent({
+        gateway: 'harakapay',
+        eventType: 'verify_failed',
+        reference: orderId,
+        status: `http_${verifyRes.status}`,
+        verified: false,
+      });
+      res.status(401).json({ error: 'Unable to verify HarakaPay order status.' });
+      return;
+    }
+    const payment =
+      verifyRes.json.payment && typeof verifyRes.json.payment === 'object'
+        ? (verifyRes.json.payment as Record<string, unknown>)
+        : {};
+    confirmedStatus = String(payment.status || '').toLowerCase();
+  } catch {
+    res.status(502).json({ error: 'Upstream verification with HarakaPay failed.' });
+    return;
+  }
+
+  const isSuccess = ['completed', 'succeeded', 'paid', 'success'].includes(confirmedStatus);
+  const isFail = ['failed', 'cancelled', 'canceled', 'declined', 'rejected'].includes(confirmedStatus);
+
+  for (const tx of mobileMoneyTxMap.values()) {
+    if (tx.externalId === orderId || tx.reference === orderId) {
+      const wasSucceeded = tx.status === 'succeeded';
+      if (isSuccess) {
+        tx.status = 'succeeded';
+        if (!wasSucceeded) {
+          void sendWhatsAppPaymentAlert({
+            kind: 'HarakaPay Webhook Confirmed',
+            itemTitle: tx.itemTitle,
+            provider: 'HarakaPay',
+            amountUsd: tx.amountUsd,
+            currency: tx.currency,
+            buyerEmail: tx.maskedPhone || tx.uid,
+            reference: orderId,
+          });
+        }
+      } else if (isFail && !wasSucceeded) {
+        tx.status = 'failed';
+      }
+      break;
+    }
+  }
+
+  recordWebhookEvent({
+    gateway: 'harakapay',
+    eventType: 'payment.status',
+    reference: orderId,
+    status: confirmedStatus || 'received',
+    verified: true,
+  });
+  res.json({ received: true, order_id: orderId, status: confirmedStatus, verified: true });
+});
+
 app.post('/api/payments/webhook/paypal', (req: Request, res: Response) => {
   const expectedWebhookId = cleanEnvValue(process.env.PAYPAL_WEBHOOK_ID);
   if (!expectedWebhookId) {
@@ -4121,6 +4796,116 @@ app.post('/api/notifications/email', requireAuth, async (req: AuthedRequest, res
     htmlBody,
   });
   res.json(result);
+});
+
+const adminUserEmailSchema = z.object({
+  recipientEmail: z.string().trim().email().max(200),
+  recipientName: z.string().trim().max(100).optional(),
+  subject: z.string().trim().min(2).max(140),
+  message: z.string().trim().min(5).max(3000),
+  kind: z.enum(['message', 'warning', 'suspension', 'vip', 'info']).default('message'),
+});
+
+app.post('/api/admin/users/send-email', requireAuth, async (req: AuthedRequest, res: Response) => {
+  if (!isVerifiedAdminRequest(req)) {
+    res.status(403).json({ sent: false, error: 'Administrator access required.' });
+    return;
+  }
+
+  const parsed = adminUserEmailSchema.safeParse(req.body || {});
+  if (!parsed.success) {
+    res.status(400).json({ sent: false, error: 'Invalid email details. Check subject and message.' });
+    return;
+  }
+
+  const { recipientEmail, recipientName, subject, message, kind } = parsed.data;
+  const metaMap: Record<
+    typeof kind,
+    { label: string; color: string; bg: string; heading: string }
+  > = {
+    warning: {
+      label: 'OFFICIAL WARNING',
+      color: '#F59E0B',
+      bg: '#2A1F0A',
+      heading: 'Important Account Warning',
+    },
+    suspension: {
+      label: 'ACCOUNT NOTICE',
+      color: '#EF4444',
+      bg: '#2A1012',
+      heading: 'Account Status Update',
+    },
+    vip: {
+      label: 'VIP MEMBER UPDATE',
+      color: '#FBBF24',
+      bg: '#26200D',
+      heading: 'VIP Membership Update',
+    },
+    info: {
+      label: 'MARKETPLACE NOTICE',
+      color: '#38BDF8',
+      bg: '#0E2230',
+      heading: 'Marketplace Information',
+    },
+    message: {
+      label: 'ADMIN MESSAGE',
+      color: '#10B981',
+      bg: '#0D261D',
+      heading: 'Message from Vortex Admin',
+    },
+  };
+  const meta = metaMap[kind];
+  const greeting = recipientName ? `Hello ${recipientName},` : 'Hello,';
+  const safeMessageHtml = escapeHtmlBasic(message).replace(/\r?\n/g, '<br/>');
+
+  const textBody = [
+    `[${meta.label}] ${meta.heading}`,
+    '',
+    greeting,
+    '',
+    message,
+    '',
+    '— Vortex Premium Market Administration',
+  ].join('\n');
+
+  const htmlBody = `
+    <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:#0D0F13;color:#F3F4F6;padding:28px;border-radius:16px;max-width:560px;margin:0 auto;border:1px solid #1F2937;">
+      <div style="display:inline-block;padding:4px 10px;border-radius:999px;background:${meta.bg};color:${meta.color};font-size:11px;font-weight:700;letter-spacing:0.08em;margin-bottom:14px;">
+        ${meta.label}
+      </div>
+      <h2 style="margin:0 0 10px;font-size:20px;color:#FFFFFF;">${escapeHtmlBasic(subject)}</h2>
+      <p style="margin:0 0 14px;font-size:14px;color:#D1D5DB;">${escapeHtmlBasic(greeting)}</p>
+      <div style="background:#13161D;border:1px solid #262B36;border-left:3px solid ${meta.color};border-radius:10px;padding:16px;margin:0 0 18px;font-size:14px;line-height:1.65;color:#E5E7EB;">
+        ${safeMessageHtml}
+      </div>
+      <p style="margin:0;font-size:12px;color:#9CA3AF;">
+        Sent by Vortex Premium Market Administration. Reply to this email if you need support.
+      </p>
+    </div>
+  `;
+
+  const provider = getOtpEmailProviderMode();
+  if (provider === 'unconfigured') {
+    res.json({
+      sent: false,
+      configured: false,
+      provider,
+      error: 'Email provider is not configured on server (add RESEND_API_KEY or SENDGRID_API_KEY in Secrets).',
+    });
+    return;
+  }
+
+  const result = await sendTransactionalEmail({
+    recipient: recipientEmail.toLowerCase(),
+    subject,
+    textBody,
+    htmlBody,
+  });
+  res.json({
+    ...result,
+    configured: true,
+    error: result.sent ? undefined : 'Email provider rejected the message. Verify sender domain and API key.',
+  });
 });
 
 const adminOtpRequestLimiter = rateLimit({

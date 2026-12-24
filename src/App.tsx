@@ -17,6 +17,7 @@ import { InAppChatModal } from './components/chat/InAppChatModal';
 import { InstallAppBanner } from './components/InstallAppBanner';
 import { NotificationToast } from './components/NotificationToast';
 import { NotificationsCenterView } from './components/NotificationsCenterView';
+import { VortexSplashScreen } from './components/VortexSplashScreen';
 import { auth, testFirestoreConnection } from './lib/firebase';
 import { fetchCatalogIntegrity } from './lib/api';
 import {
@@ -948,6 +949,7 @@ export default function App() {
 
   return (
     <ErrorBoundary>
+      <VortexSplashScreen active={!authReady || loadingCatalog} />
       <div className="min-h-screen flex flex-col bg-[#0D0F13] text-[#F3F4F6]">
         {/* Floating Scroll-Aware Header */}
         <header

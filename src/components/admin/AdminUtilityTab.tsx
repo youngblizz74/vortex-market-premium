@@ -59,18 +59,31 @@ export function AdminUtilityTab({ settings, appCount, userCount, onOpenSettings 
   }, [loadDiagnostics]);
 
   const copyWebhookUrl = async (endpoint: string) => {
+    const fullUrl = endpoint ? `${window.location.origin}${endpoint}` : window.location.origin;
+    const key = endpoint || '__BASE__';
     try {
-      const fullUrl = `${window.location.origin}${endpoint}`;
       await navigator.clipboard.writeText(fullUrl);
-      setCopiedEndpoint(endpoint);
-      window.setTimeout(() => setCopiedEndpoint(''), 2000);
     } catch {
-      // ignore clipboard errors
+      try {
+        const el = document.createElement('textarea');
+        el.value = fullUrl;
+        el.style.position = 'fixed';
+        el.style.opacity = '0';
+        document.body.appendChild(el);
+        el.select();
+        document.execCommand('copy');
+        document.body.removeChild(el);
+      } catch {
+        return;
+      }
     }
+    setCopiedEndpoint(key);
+    window.setTimeout(() => setCopiedEndpoint(''), 2000);
   };
 
   const webhookRows = webhooks
     ? [
+        { key: 'harakapay', label: 'HarakaPay Live Webhook', ...webhooks.webhooks.harakapay },
         { key: 'stripe', label: 'Stripe Live Webhook', ...webhooks.webhooks.stripe },
         { key: 'flutterwave', label: 'Flutterwave Card/Mobile Webhook', ...webhooks.webhooks.flutterwave },
         { key: 'paypal', label: 'PayPal Orders Webhook', ...webhooks.webhooks.paypal },
@@ -199,6 +212,32 @@ export function AdminUtilityTab({ settings, appCount, userCount, onOpenSettings 
               Copy callback URLs into your Stripe, Flutterwave, PayPal, or Mobile Money provider dashboards.
             </p>
           </div>
+        </div>
+
+        <div className="p-3.5 rounded-xl bg-[#1C2029] border border-emerald-500/25 flex items-center justify-between gap-3 min-w-0">
+          <div className="min-w-0 space-y-1">
+            <span className="text-xs font-bold text-white">App Base URL</span>
+            <p className="text-[11px] font-mono text-emerald-300 truncate">
+              {typeof window !== 'undefined' ? window.location.origin : ''}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => void copyWebhookUrl('')}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-[11px] font-semibold text-emerald-200 shrink-0"
+          >
+            {copiedEndpoint === '__BASE__' ? (
+              <>
+                <Check className="w-3 h-3 text-emerald-400" />
+                Copied
+              </>
+            ) : (
+              <>
+                <Copy className="w-3 h-3" />
+                Copy Base URL
+              </>
+            )}
+          </button>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">

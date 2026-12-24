@@ -1126,6 +1126,284 @@ export async function adminDeleteUser(uid: string): Promise<void> {
   }
 }
 
+export interface AdminUserProfileUpdates {
+  role?: 'user' | 'developer' | 'admin';
+  displayName?: string;
+  username?: string;
+  phone?: string;
+  country?: string;
+  bio?: string;
+  status?: 'active' | 'suspended';
+  emailVerified?: boolean;
+  phoneVerified?: boolean;
+  vipBlocked?: boolean;
+  autoPayoutEnabled?: boolean;
+}
+
+export async function adminUpdateUserProfile(
+  admin: UserPrivate,
+  targetUser: UserPrivate,
+  updates: AdminUserProfileUpdates
+): Promise<UserPrivate> {
+  const uid = targetUser.uid;
+  const payload: Record<string, unknown> = {
+    updatedAt: serverTimestamp(),
+  };
+
+  if (updates.role !== undefined) payload.role = updates.role;
+  if (updates.displayName !== undefined) {
+    payload.displayName = updates.displayName.trim().slice(0, 80) || targetUser.displayName;
+  }
+  if (updates.username !== undefined) {
+    const cleanUsername = updates.username.trim().replace(/^@+/, '').slice(0, 40);
+    if (cleanUsername.length >= 2) payload.username = cleanUsername;
+  }
+  if (updates.phone !== undefined) {
+    const cleanPhone = updates.phone.trim().slice(0, 40);
+    payload.phone = cleanPhone;
+    payload.phoneNumber = cleanPhone;
+  }
+  if (updates.country !== undefined) {
+    payload.country = updates.country.trim().slice(0, 64);
+  }
+  if (updates.bio !== undefined) {
+    payload.bio = updates.bio.trim().slice(0, 300);
+  }
+  if (updates.status !== undefined) {
+    payload.status = updates.status;
+    payload.suspended = updates.status === 'suspended';
+  }
+  if (updates.emailVerified !== undefined) payload.emailVerified = updates.emailVerified;
+  if (updates.phoneVerified !== undefined) payload.phoneVerified = updates.phoneVerified;
+  if (updates.vipBlocked !== undefined) payload.vipBlocked = updates.vipBlocked;
+  if (updates.autoPayoutEnabled !== undefined) payload.autoPayoutEnabled = updates.autoPayoutEnabled;
+
+  try {
+    await updateDoc(doc(db, 'users', uid), payload);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `users/${uid}`);
+  }
+
+  // Sync non-PII public profile safely if it exists
+  try {
+    const pubRef = doc(db, 'publicProfiles', uid);
+    const pubSnap = await getDoc(pubRef);
+    if (pubSnap.exists()) {
+      const pubPayload: Record<string, unknown> = { updatedAt: serverTimestamp() };
+      if (payload.displayName !== undefined) pubPayload.displayName = payload.displayName;
+      if (payload.username !== undefined) pubPayload.username = payload.username;
+      if (payload.bio !== undefined) pubPayload.bio = payload.bio;
+      if (updates.role !== undefined) pubPayload.isDeveloper = updates.role === 'developer';
+      await updateDoc(pubRef, pubPayload);
+    }
+  } catch {
+    // Non-critical public profile sync
+  }
+
+  // Sync admins/{uid} marker when role changes to/from admin
+  if (updates.role !== undefined && updates.role !== targetUser.role) {
+    try {
+      if (updates.role === 'admin') {
+        await setDoc(doc(db, 'admins', uid), {
+          uid,
+          email: targetUser.email,
+          grantedBy: admin.uid,
+          grantedAt: serverTimestamp(),
+        });
+      } else if (targetUser.role === 'admin' && uid !== admin.uid) {
+        await deleteDoc(doc(db, 'admins', uid));
+      }
+    } catch {
+      // Non-critical marker sync (root admin email always retains access)
+    }
+  }
+
+  const changedFields = Object.keys(updates).filter(
+    (k) => (updates as Record<string, unknown>)[k] !== undefined
+  );
+  await writeAuditLog({
+    actorUid: admin.uid,
+    actorLabel: admin.displayName || admin.email || 'Admin',
+    action: 'user_profile_updated',
+    targetType: 'user',
+    targetId: uid,
+    details: `Updated fields: ${changedFields.join(', ') || 'profile'}${
+      updates.role && updates.role !== targetUser.role
+        ? ` (role: ${targetUser.role} → ${updates.role})`
+        : ''
+    }`,
+  });
+
+  return {
+    ...targetUser,
+    role: updates.role ?? targetUser.role,
+    displayName: (payload.displayName as string | undefined) ?? targetUser.displayName,
+    username: (payload.username as string | undefined) ?? targetUser.username,
+    phone: (payload.phone as string | undefined) ?? targetUser.phone,
+    phoneNumber: (payload.phoneNumber as string | undefined) ?? targetUser.phoneNumber,
+    country: (payload.country as string | undefined) ?? targetUser.country,
+    bio: (payload.bio as string | undefined) ?? targetUser.bio,
+    status: updates.status ?? targetUser.status,
+    suspended: updates.status !== undefined ? updates.status === 'suspended' : targetUser.suspended,
+    emailVerified: updates.emailVerified ?? targetUser.emailVerified,
+    phoneVerified: updates.phoneVerified ?? targetUser.phoneVerified,
+    vipBlocked: updates.vipBlocked ?? targetUser.vipBlocked,
+    autoPayoutEnabled: updates.autoPayoutEnabled ?? targetUser.autoPayoutEnabled,
+  };
+}
+
+export async function adminSetUserVipExpiry(
+  admin: UserPrivate,
+  targetUser: UserPrivate,
+  vipExpiresAtMs: number,
+  actionLabel: string
+): Promise<UserPrivate> {
+  const uid = targetUser.uid;
+  try {
+    await updateDoc(doc(db, 'users', uid), {
+      vipExpiresAt: vipExpiresAtMs,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `users/${uid}`);
+  }
+
+  const isRevoked = vipExpiresAtMs <= Date.now();
+  await adminSendUserNotification({
+    admin,
+    recipientUid: uid,
+    type: isRevoked ? 'vip_suspension' : 'vip_welcome',
+    title: isRevoked ? 'VIP Access Updated' : 'VIP Access Granted',
+    message: isRevoked
+      ? 'Your VIP membership status has been updated by an administrator.'
+      : `Congratulations! Your account has been granted VIP access (${actionLabel}) until ${new Date(
+          vipExpiresAtMs
+        ).toLocaleDateString()}.`,
+  }).catch(() => {});
+
+  await writeAuditLog({
+    actorUid: admin.uid,
+    actorLabel: admin.displayName || admin.email || 'Admin',
+    action: isRevoked ? 'vip_revoked' : 'vip_granted',
+    targetType: 'user',
+    targetId: uid,
+    details: isRevoked
+      ? `Revoked VIP access for ${targetUser.displayName}`
+      : `Granted VIP (${actionLabel}) until ${new Date(vipExpiresAtMs).toISOString().slice(0, 10)}`,
+  });
+
+  return { ...targetUser, vipExpiresAt: vipExpiresAtMs };
+}
+
+export async function adminSendUserNotification(params: {
+  admin: UserPrivate;
+  recipientUid: string;
+  type: NotificationKind;
+  title: string;
+  message: string;
+  linkAppId?: string;
+}): Promise<NotificationItem> {
+  const cleanTitle = params.title.trim().slice(0, 100);
+  const cleanMessage = params.message.trim().slice(0, 500);
+  const safeTitle = cleanTitle.length >= 2 ? cleanTitle : 'Message from Admin';
+  const safeMessage = cleanMessage.length >= 2 ? cleanMessage : 'Please check your account details.';
+  const notifId = `msg-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
+  const docData: Record<string, unknown> = {
+    id: notifId,
+    recipientUid: params.recipientUid,
+    type: params.type,
+    title: safeTitle,
+    message: safeMessage,
+    read: false,
+    createdAt: serverTimestamp(),
+  };
+  if (params.linkAppId) docData.linkAppId = params.linkAppId.slice(0, 128);
+
+  try {
+    await setDoc(doc(db, 'notifications', notifId), docData);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `notifications/${notifId}`);
+  }
+
+  await writeAuditLog({
+    actorUid: params.admin.uid,
+    actorLabel: params.admin.displayName || params.admin.email || 'Admin',
+    action: `notification_${params.type}`,
+    targetType: 'user',
+    targetId: params.recipientUid,
+    details: `${safeTitle}: ${safeMessage.slice(0, 120)}`,
+  }).catch(() => {});
+
+  return {
+    id: notifId,
+    recipientUid: params.recipientUid,
+    type: params.type,
+    title: safeTitle,
+    message: safeMessage,
+    linkAppId: params.linkAppId,
+    read: false,
+    createdAt: new Date(),
+  };
+}
+
+export async function adminFetchUserNotifications(uid: string): Promise<NotificationItem[]> {
+  try {
+    const q = query(
+      collection(db, 'notifications'),
+      where('recipientUid', '==', uid),
+      limit(40)
+    );
+    const snap = await getDocs(q);
+    const items = snap.docs.map((d) => d.data() as NotificationItem);
+    const toMs = (val: unknown) => {
+      if (!val) return 0;
+      if (val instanceof Date) return val.getTime();
+      if (typeof (val as { toMillis?: () => number }).toMillis === 'function') {
+        return (val as { toMillis: () => number }).toMillis();
+      }
+      if (typeof val === 'number') return val;
+      return 0;
+    };
+    return items.sort((a, b) => toMs(b.createdAt) - toMs(a.createdAt));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, `notifications?recipientUid=${uid}`);
+    return [];
+  }
+}
+
+export async function adminDeleteNotification(notifId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'notifications', notifId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `notifications/${notifId}`);
+  }
+}
+
+export async function adminFetchUserAuditLogs(uid: string): Promise<AuditLogItem[]> {
+  try {
+    const q = query(
+      collection(db, 'auditLogs'),
+      where('targetId', '==', uid),
+      limit(30)
+    );
+    const snap = await getDocs(q);
+    const items = snap.docs.map((d) => d.data() as AuditLogItem);
+    const toMs = (val: unknown) => {
+      if (!val) return 0;
+      if (val instanceof Date) return val.getTime();
+      if (typeof (val as { toMillis?: () => number }).toMillis === 'function') {
+        return (val as { toMillis: () => number }).toMillis();
+      }
+      if (typeof val === 'number') return val;
+      return 0;
+    };
+    return items.sort((a, b) => toMs(b.createdAt) - toMs(a.createdAt));
+  } catch {
+    return [];
+  }
+}
+
 function normalizeAdminAppStatus(status?: string): AppStatus {
   if (status === 'active' || status === 'approved') return 'approved';
   if (status === 'pending_review' || status === 'pending') return 'pending';
