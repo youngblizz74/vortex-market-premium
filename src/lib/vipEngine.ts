@@ -38,6 +38,7 @@ export function createDefaultVipSettings(): VipEligibilitySettings {
     standardSellerCommissionRate: 20,
     sandboxPaymentsEnabled: true,
     paymentProviders: [
+      'HarakaPay API Gateway',
       'Card (Visa / Mastercard)',
       'Mobile Money (M-Pesa / Airtel / Tigo)',
       'PayPal Express',

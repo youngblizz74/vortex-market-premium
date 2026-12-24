@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { InAppChatModal } from './components/chat/InAppChatModal';
 import { InstallAppBanner } from './components/InstallAppBanner';
+import { NotificationToast } from './components/NotificationToast';
 import { auth, testFirestoreConnection } from './lib/firebase';
 import { fetchCatalogIntegrity } from './lib/api';
 import {
@@ -1652,6 +1653,13 @@ export default function App() {
 
         {/* Shared-origin PWA install is available to authenticated Admin and User sessions. */}
         <InstallAppBanner appMode={isAdmin ? 'admin' : 'user'} />
+
+        {/* Header Toast Popup Notifications */}
+        <NotificationToast
+          notifications={notifications}
+          currentUserUid={userProfile?.uid}
+          onOpenNotifications={() => setShowSidePanel(true)}
+        />
       </div>
     </ErrorBoundary>
   );
