@@ -336,39 +336,73 @@ export function HomeView({
         </section>
       )}
 
+      {/* Clean Empty Marketplace State (when no real releases exist yet) */}
+      {apps.length === 0 && (
+        <section className="rounded-3xl border border-white/10 bg-[#13161D] p-7 sm:p-10 text-center space-y-4">
+          <p className="text-xs font-bold uppercase tracking-[0.2em] text-[#34D399]">
+            Official Marketplace Launch
+          </p>
+          <h1 className="font-display text-2xl sm:text-4xl font-semibold text-white">
+            Vortex Premium Market
+          </h1>
+          <p className="max-w-lg mx-auto text-sm text-[#9CA3AF] leading-relaxed">
+            The catalog is ready for verified Android apps and games. Once developers or administrators publish their first release, listings will appear here automatically.
+          </p>
+          <div className="pt-2 flex flex-wrap items-center justify-center gap-3">
+            <button
+              type="button"
+              onClick={() => onNavigate('developer')}
+              className="px-5 py-2.5 rounded-full bg-[#10B981] hover:bg-[#34D399] text-[#0D0F13] text-xs font-bold transition-colors"
+            >
+              Developer Portal
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('vip')}
+              className="px-5 py-2.5 rounded-full border border-white/15 hover:border-white/30 text-white text-xs font-semibold transition-colors"
+            >
+              Explore VIP Access
+            </button>
+          </div>
+        </section>
+      )}
+
       {/* Recommended for you */}
-      <section className="space-y-4">
-        <div className="flex items-center justify-between gap-4">
-          <h2 className="text-lg sm:text-xl font-semibold text-[#F3F4F6]">
-            {t('home.recommended')}
-          </h2>
-          <button
-            type="button"
-            onClick={() => onNavigate('apps')}
-            className="text-xs font-medium text-[#34D399] hover:text-[#6EE7B7] whitespace-nowrap"
-          >
-            {t('home.seeAll')}
-          </button>
-        </div>
-        <div className="grid grid-flow-col auto-cols-[106px] sm:auto-cols-[120px] lg:auto-cols-auto lg:grid-flow-row lg:grid-cols-6 gap-4 sm:gap-5 overflow-x-auto no-scrollbar pb-1">
-          {recommendedTiles.map((app, i) => (
-            <AppCard
-              key={app.id}
-              app={app}
-              variant="tile"
-              index={i}
-              onSelect={onSelectApp}
-              onDownload={onDownloadApp}
-            />
-          ))}
-        </div>
-      </section>
+      {recommendedTiles.length > 0 && (
+        <section className="space-y-4">
+          <div className="flex items-center justify-between gap-4">
+            <h2 className="text-lg sm:text-xl font-semibold text-[#F3F4F6]">
+              {t('home.recommended')}
+            </h2>
+            <button
+              type="button"
+              onClick={() => onNavigate('apps')}
+              className="text-xs font-medium text-[#34D399] hover:text-[#6EE7B7] whitespace-nowrap"
+            >
+              {t('home.seeAll')}
+            </button>
+          </div>
+          <div className="grid grid-flow-col auto-cols-[106px] sm:auto-cols-[120px] lg:auto-cols-auto lg:grid-flow-row lg:grid-cols-6 gap-4 sm:gap-5 overflow-x-auto no-scrollbar pb-1">
+            {recommendedTiles.map((app, i) => (
+              <AppCard
+                key={app.id}
+                app={app}
+                variant="tile"
+                index={i}
+                onSelect={onSelectApp}
+                onDownload={onDownloadApp}
+              />
+            ))}
+          </div>
+        </section>
+      )}
 
       {/* Top Charts */}
-      <section className="space-y-5">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <h2 className="text-lg sm:text-xl font-semibold text-[#F3F4F6]">
-            {t('home.topCharts')}
+      {chartColumns.length > 0 && (
+        <section className="space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <h2 className="text-lg sm:text-xl font-semibold text-[#F3F4F6]">
+              {t('home.topCharts')}
           </h2>
           <div className="flex items-center gap-5 border-b border-white/[0.08] sm:border-0">
             {([
@@ -416,6 +450,7 @@ export function HomeView({
           ))}
         </div>
       </section>
+      )}
 
       {/* Games */}
       {featuredGames.length > 0 && (
@@ -499,61 +534,63 @@ export function HomeView({
       )}
 
       {/* Recently Updated */}
-      <section className="space-y-3">
-        <div className="flex items-center justify-between gap-4">
-          <h2 className="text-lg sm:text-xl font-semibold text-[#F3F4F6]">
-            {t('home.recentlyUpdated')}
-          </h2>
-          <button
-            type="button"
-            onClick={() => onNavigate('updates')}
-            className="text-xs font-medium text-[#34D399] hover:text-[#6EE7B7] whitespace-nowrap"
-          >
-            {t('home.allUpdates')}
-          </button>
-        </div>
-        <div className="divide-y divide-white/[0.07]">
-          {latestUpdates.map((app, i) => (
-            <div
-              key={app.id}
-              style={{ animationDelay: `${i * 40}ms` }}
-              onClick={() => onSelectApp(app)}
-              className="product-item-enter py-4 px-2 -mx-2 rounded-xl hover:bg-white/[0.03] active:scale-[0.995] transition-all cursor-pointer flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+      {latestUpdates.length > 0 && (
+        <section className="space-y-3">
+          <div className="flex items-center justify-between gap-4">
+            <h2 className="text-lg sm:text-xl font-semibold text-[#F3F4F6]">
+              {t('home.recentlyUpdated')}
+            </h2>
+            <button
+              type="button"
+              onClick={() => onNavigate('updates')}
+              className="text-xs font-medium text-[#34D399] hover:text-[#6EE7B7] whitespace-nowrap"
             >
-              <div className="flex items-start gap-3.5 min-w-0">
-                <AppIcon
-                  appId={app.id}
-                  title={app.title}
-                  iconUrl={app.iconUrl}
-                  size="sm"
-                  className="!w-11 !h-11 !rounded-[13px] app-squircle"
-                />
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-baseline gap-2">
-                    <h3 className="text-sm font-semibold text-[#F3F4F6]">{app.title}</h3>
-                    <span className="font-mono-nums text-[11px] text-[#9CA3AF]">
-                      v{app.currentVersion} · {formatDate(app.updatedAt)}
-                    </span>
-                  </div>
-                  <p className="text-xs text-[#9CA3AF] leading-relaxed mt-0.5 line-clamp-1">
-                    {app.whatsNew || app.shortDescription}
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onSelectApp(app, 'update');
-                }}
-                className="self-start sm:self-center px-4 py-1.5 text-xs font-semibold text-[#34D399] bg-[#10B981]/12 hover:bg-[#10B981] hover:text-[#0D0F13] active:scale-95 rounded-full transition-all whitespace-nowrap shrink-0"
+              {t('home.allUpdates')}
+            </button>
+          </div>
+          <div className="divide-y divide-white/[0.07]">
+            {latestUpdates.map((app, i) => (
+              <div
+                key={app.id}
+                style={{ animationDelay: `${i * 40}ms` }}
+                onClick={() => onSelectApp(app)}
+                className="product-item-enter py-4 px-2 -mx-2 rounded-xl hover:bg-white/[0.03] active:scale-[0.995] transition-all cursor-pointer flex flex-col sm:flex-row sm:items-center justify-between gap-3"
               >
-                {t('home.update')}
-              </button>
-            </div>
-          ))}
-        </div>
-      </section>
+                <div className="flex items-start gap-3.5 min-w-0">
+                  <AppIcon
+                    appId={app.id}
+                    title={app.title}
+                    iconUrl={app.iconUrl}
+                    size="sm"
+                    className="!w-11 !h-11 !rounded-[13px] app-squircle"
+                  />
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-baseline gap-2">
+                      <h3 className="text-sm font-semibold text-[#F3F4F6]">{app.title}</h3>
+                      <span className="font-mono-nums text-[11px] text-[#9CA3AF]">
+                        v{app.currentVersion} · {formatDate(app.updatedAt)}
+                      </span>
+                    </div>
+                    <p className="text-xs text-[#9CA3AF] leading-relaxed mt-0.5 line-clamp-1">
+                      {app.whatsNew || app.shortDescription}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onSelectApp(app, 'update');
+                  }}
+                  className="self-start sm:self-center px-4 py-1.5 text-xs font-semibold text-[#34D399] bg-[#10B981]/12 hover:bg-[#10B981] hover:text-[#0D0F13] active:scale-95 rounded-full transition-all whitespace-nowrap shrink-0"
+                >
+                  {t('home.update')}
+                </button>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
 
       {/* Admin-Managed Ads & Announcements Card */}
       {homeAds.length > 0 && (

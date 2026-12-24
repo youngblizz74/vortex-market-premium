@@ -157,7 +157,7 @@ export function InstallAppBanner({ appMode = 'user' }: InstallAppBannerProps) {
               src={appMode === 'admin' ? '/admin-pwa-192x192.png' : '/pwa-192x192.png'}
               alt={appMode === 'admin' ? 'Blizz Admin App Icon' : 'Vortex App Icon'}
               referrerPolicy="no-referrer"
-              className="w-12 h-12 rounded-xl border border-white/15 bg-black object-cover shrink-0 shadow-lg"
+              className="w-12 h-12 bg-transparent object-contain shrink-0"
             />
             <div className="flex-1 min-w-0">
               <div className="flex items-center justify-between gap-2">
@@ -214,7 +214,7 @@ export function InstallAppBanner({ appMode = 'user' }: InstallAppBannerProps) {
                   src={appMode === 'admin' ? '/admin-pwa-192x192.png' : '/pwa-192x192.png'}
                   alt={appMode === 'admin' ? 'Blizz Admin App Icon' : 'Vortex App Icon'}
                   referrerPolicy="no-referrer"
-                  className="w-10 h-10 rounded-xl border border-white/15 bg-black object-cover shrink-0"
+                  className="w-10 h-10 bg-transparent object-contain shrink-0"
                 />
                 <h3 id="vortex-install-title" className="font-display text-base font-bold text-white">
                   {appTitle}

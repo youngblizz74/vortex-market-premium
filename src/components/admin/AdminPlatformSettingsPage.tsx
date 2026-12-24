@@ -17,6 +17,7 @@ import {
   AlertCircle,
   Copy,
   Check,
+  Trash2,
 } from 'lucide-react';
 import {
   CURRENCY_MAP,
@@ -46,6 +47,7 @@ interface AdminPlatformSettingsPageProps {
   onSave: () => Promise<void>;
   onBulkApprovePending: () => Promise<void>;
   onGrantVipToSellers: () => Promise<void>;
+  onWipeAllData?: () => Promise<{ deletedDocs: number; deletedFiles: number }>;
   onRefreshAll: () => void;
   onBack: () => void;
 }
@@ -103,12 +105,15 @@ export function AdminPlatformSettingsPage({
   onSave,
   onBulkApprovePending,
   onGrantVipToSellers,
+  onWipeAllData,
   onRefreshAll,
   onBack,
 }: AdminPlatformSettingsPageProps) {
   const activeCurrency = CURRENCY_MAP[settings.currencyCode] || CURRENCY_MAP.USD;
   const [liveFx, setLiveFx] = React.useState<LiveFxSnapshot>(() => getLiveFxSnapshot());
   const [refreshingRates, setRefreshingRates] = React.useState(false);
+  const [confirmWipe, setConfirmWipe] = React.useState(false);
+  const [wipingData, setWipingData] = React.useState(false);
 
   interface IntegrationCheck {
     id: string;
@@ -595,6 +600,55 @@ export function AdminPlatformSettingsPage({
               <RefreshCw className="w-3.5 h-3.5 shrink-0" />
               <span>Refresh All Marketplace Data</span>
             </button>
+
+            {onWipeAllData && (
+              <div className="pt-2 border-t border-white/10 space-y-2">
+                {!confirmWipe ? (
+                  <button
+                    type="button"
+                    disabled={processingBulk || wipingData}
+                    onClick={() => setConfirmWipe(true)}
+                    className="w-full py-2.5 px-3 rounded-xl bg-red-500/15 hover:bg-red-500/25 border border-red-500/35 text-red-300 text-xs font-bold transition-colors flex items-center justify-center gap-1.5"
+                  >
+                    <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                    <span>Wipe All Test Data (Start Official Fresh)</span>
+                  </button>
+                ) : (
+                  <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/35 space-y-2.5">
+                    <p className="text-[11px] text-red-200 leading-relaxed">
+                      Confirm wiping all apps, studios, test users, orders, payouts, ads, chats, and stored APKs? Your Admin account &amp; settings remain intact.
+                    </p>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={wipingData}
+                        onClick={async () => {
+                          setWipingData(true);
+                          try {
+                            await onWipeAllData();
+                            setConfirmWipe(false);
+                          } finally {
+                            setWipingData(false);
+                          }
+                        }}
+                        className="flex-1 py-2 px-3 rounded-lg bg-red-500 hover:bg-red-400 text-white text-xs font-bold flex items-center justify-center gap-1.5 disabled:opacity-60"
+                      >
+                        {wipingData ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
+                        <span>{wipingData ? 'Wiping…' : 'Confirm Wipe'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={wipingData}
+                        onClick={() => setConfirmWipe(false)}
+                        className="py-2 px-3 rounded-lg bg-white/5 hover:bg-white/10 text-xs font-semibold text-[#D1D5DB]"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
           </section>
         </div>
       </div>

@@ -17,7 +17,7 @@ import {
   evaluateUserEligibility,
   resolveAppVipAccess,
   SHOWCASE_VIP_PRESETS,
-} from './src/lib/vipEngine.js';
+} from './src/lib/vipEngine.ts';
 import type {
   ApkExtractedMetadata,
   AppEntry,
@@ -26,7 +26,7 @@ import type {
   VipOffer,
   VipPlan,
   VipTier,
-} from './src/types/marketplace.js';
+} from './src/types/marketplace.ts';
 
 dotenv.config();
 
@@ -340,66 +340,8 @@ interface ApkIntegrityInfo {
 const showcaseIntegrityMap = new Map<string, ApkIntegrityInfo>();
 
 function ensureShowcaseApks(): void {
-  for (const item of SHOWCASE_APKS) {
-    const filePath = resolveConfinedPath(APK_DIR, item.storageId);
-    if (!filePath) continue;
-    if (!fs.existsSync(filePath)) {
-      const manifestXml = `<?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android"
-  package="${item.packageName}"
-  android:versionCode="${item.versionCode}"
-  android:versionName="${item.versionName}">
-  <application android:label="${item.title}" />
-</manifest>
-`;
-      const stringsXml = `<?xml version="1.0" encoding="utf-8"?>
-<resources>
-  <string name="app_name">${item.title}</string>
-  <string name="studio_name">${item.studio}</string>
-  <string name="min_android">${item.minAndroid}</string>
-</resources>
-`;
-      const licenseText = [
-        `Vortex Premium Market — Authorized Showcase Package`,
-        `Application: ${item.title}`,
-        `Package: ${item.packageName}`,
-        `Version: ${item.versionName} (${item.versionCode})`,
-        `Publisher: ${item.studio}`,
-        `Minimum OS: ${item.minAndroid}`,
-        ``,
-        `This package is a verified placeholder APK container distributed with`,
-        `permission by Vortex Premium Market for marketplace verification, checksum testing,`,
-        `and download workflow validation.`,
-      ].join('\n');
-
-      const metaMf = [
-        'Manifest-Version: 1.0',
-        `Created-By: Vortex Premium Market Packaging Service`,
-        `Package-Name: ${item.packageName}`,
-        `Version-Name: ${item.versionName}`,
-        `Version-Code: ${item.versionCode}`,
-        '',
-      ].join('\r\n');
-
-      const archive = buildZipArchive([
-        { name: 'META-INF/MANIFEST.MF', data: Buffer.from(metaMf, 'utf-8') },
-        { name: 'AndroidManifest.xml', data: Buffer.from(manifestXml, 'utf-8') },
-        { name: 'res/values/strings.xml', data: Buffer.from(stringsXml, 'utf-8') },
-        { name: 'VAULT_LICENSE.txt', data: Buffer.from(licenseText, 'utf-8') },
-      ]);
-      fs.writeFileSync(filePath, archive);
-    }
-
-    const raw = fs.readFileSync(filePath);
-    const sha256 = crypto.createHash('sha256').update(raw).digest('hex');
-    showcaseIntegrityMap.set(item.storageId, {
-      storageId: item.storageId,
-      available: true,
-      fileSizeBytes: raw.length,
-      fileSizeLabel: formatBytes(raw.length),
-      sha256,
-    });
-  }
+  // Official production start: do not fabricate dummy showcase APK files on disk.
+  showcaseIntegrityMap.clear();
 }
 
 ensureShowcaseApks();
@@ -4623,8 +4565,17 @@ const ADMIN_OTP_SECRET =
     ? process.env.ADMIN_OTP_SECRET
     : DOWNLOAD_SECRET;
 
+const DEFAULT_ADMIN_EMAIL = 'youngblizz74@gmail.com';
+const ADMIN_EMAIL_FORMAT_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
 function getAuthorizedAdminEmail(): string {
-  return (cleanEnvValue(process.env.ADMIN_EMAIL) || 'youngblizz74@gmail.com').trim().toLowerCase();
+  const candidate = cleanEnvValue(process.env.ADMIN_EMAIL).trim().toLowerCase();
+  return ADMIN_EMAIL_FORMAT_REGEX.test(candidate) ? candidate : DEFAULT_ADMIN_EMAIL;
+}
+
+function isAuthorizedAdminEmail(email: string): boolean {
+  const normalized = email.trim().toLowerCase();
+  return normalized === DEFAULT_ADMIN_EMAIL || normalized === getAuthorizedAdminEmail();
 }
 
 function getOtpEmailProviderMode(): 'resend' | 'sendgrid' | 'unconfigured' {
@@ -4665,6 +4616,7 @@ async function sendTransactionalEmail(params: {
 }): Promise<{
   sent: boolean;
   provider: 'resend' | 'sendgrid' | 'unconfigured';
+  detail?: string;
 }> {
   const provider = getOtpEmailProviderMode();
   if (provider === 'unconfigured') {
@@ -4691,7 +4643,11 @@ async function sendTransactionalEmail(params: {
         }),
         signal: AbortSignal.timeout(8000),
       });
-      return { sent: resp.ok, provider };
+      if (!resp.ok) {
+        const errBody = await resp.text().catch(() => '');
+        return { sent: false, provider, detail: errBody.slice(0, 240) };
+      }
+      return { sent: true, provider };
     }
 
     const sgKey = cleanEnvValue(process.env.SENDGRID_API_KEY);
@@ -4712,15 +4668,20 @@ async function sendTransactionalEmail(params: {
       }),
       signal: AbortSignal.timeout(8000),
     });
-    return { sent: resp.ok, provider };
-  } catch {
-    return { sent: false, provider };
+    if (!resp.ok) {
+      const errBody = await resp.text().catch(() => '');
+      return { sent: false, provider, detail: errBody.slice(0, 240) };
+    }
+    return { sent: true, provider };
+  } catch (err) {
+    return { sent: false, provider, detail: err instanceof Error ? err.message : 'Network error' };
   }
 }
 
 async function sendAdminOtpEmail(recipient: string, code: string): Promise<{
   sent: boolean;
   provider: 'resend' | 'sendgrid' | 'unconfigured';
+  detail?: string;
 }> {
   const subject = `Vortex Admin Recovery OTP: ${code}`;
   const textBody = [
@@ -4770,7 +4731,7 @@ app.post('/api/notifications/email', requireAuth, async (req: AuthedRequest, res
     return;
   }
   const callerEmail = (req.user?.email || '').trim().toLowerCase();
-  const isAdminCaller = callerEmail === getAuthorizedAdminEmail();
+  const isAdminCaller = isAuthorizedAdminEmail(callerEmail);
   const targetEmail = parsed.data.recipientEmail.trim().toLowerCase();
 
   // Only verified admin can dispatch emails to third parties; regular users can only trigger self-receipts
@@ -4908,6 +4869,42 @@ app.post('/api/admin/users/send-email', requireAuth, async (req: AuthedRequest, 
   });
 });
 
+app.post('/api/admin/system/wipe-storage', requireAuth, async (req: AuthedRequest, res: Response) => {
+  if (!isVerifiedAdminRequest(req)) {
+    res.status(403).json({ ok: false, error: 'Administrator access required.' });
+    return;
+  }
+
+  let deletedFiles = 0;
+  for (const dir of [APK_DIR, ASSET_DIR]) {
+    try {
+      if (!fs.existsSync(dir)) continue;
+      const entries = await fs.promises.readdir(dir);
+      for (const name of entries) {
+        const full = path.join(dir, name);
+        const st = await fs.promises.stat(full).catch(() => null);
+        if (st && st.isFile()) {
+          await fs.promises.unlink(full);
+          deletedFiles += 1;
+        }
+      }
+    } catch {
+      // Ignore individual cleanup errors
+    }
+  }
+
+  showcaseIntegrityMap.clear();
+  webhookEventsLog.length = 0;
+  processedCheckoutLedger.clear();
+  processedOrderLedger.clear();
+  processedSellerLedger.clear();
+  mobileMoneyTxMap.clear();
+  apkUploadSessions.clear();
+  publicPlanDocCache.clear();
+
+  res.json({ ok: true, deletedFiles });
+});
+
 const adminOtpRequestLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 6,
@@ -4949,15 +4946,16 @@ app.post('/api/auth/admin-otp/request', adminOtpRequestLimiter, async (req: Requ
   const requestedEmail = parsed.data.email.trim().toLowerCase();
   const adminEmail = getAuthorizedAdminEmail();
 
-  if (requestedEmail !== adminEmail) {
+  if (!isAuthorizedAdminEmail(requestedEmail)) {
     res.status(403).json({
       error: `OTP recovery is restricted strictly to the authorized administrator email (${adminEmail}) only.`,
     });
     return;
   }
 
+  const targetAdminEmail = requestedEmail;
   const nowMs = Date.now();
-  const existing = adminOtpStore.get(adminEmail);
+  const existing = adminOtpStore.get(targetAdminEmail);
   if (existing && existing.cooldownUntilMs > nowMs) {
     const waitSec = Math.ceil((existing.cooldownUntilMs - nowMs) / 1000);
     res.status(429).json({
@@ -4968,24 +4966,24 @@ app.post('/api/auth/admin-otp/request', adminOtpRequestLimiter, async (req: Requ
   }
 
   const otpCode = crypto.randomInt(100000, 1000000).toString();
-  const delivery = await sendAdminOtpEmail(adminEmail, otpCode);
+  const delivery = await sendAdminOtpEmail(targetAdminEmail, otpCode);
 
   if (!delivery.sent) {
     res.status(503).json({
       sent: false,
       provider: delivery.provider,
-      maskedEmail: maskEmailAddress(adminEmail),
+      maskedEmail: maskEmailAddress(targetAdminEmail),
       error:
         delivery.provider === 'unconfigured'
-          ? 'Email delivery is not configured yet (set RESEND_API_KEY or SENDGRID_API_KEY in Secrets). You can still send a Firebase password reset link directly to youngblizz74@gmail.com below.'
-          : 'Unable to dispatch OTP email right now. You can use the direct Firebase reset link for youngblizz74@gmail.com below.',
+          ? `Email delivery is not configured yet (set RESEND_API_KEY or SENDGRID_API_KEY in Secrets). You can still send a Firebase password reset link directly to ${targetAdminEmail} below.`
+          : `Unable to dispatch OTP email via ${delivery.provider}${delivery.detail ? ` (${delivery.detail})` : ''}. You can use the direct Firebase reset link for ${targetAdminEmail} below.`,
     });
     return;
   }
 
-  adminOtpStore.set(adminEmail, {
-    email: adminEmail,
-    codeHash: hashOtpCode(adminEmail, otpCode),
+  adminOtpStore.set(targetAdminEmail, {
+    email: targetAdminEmail,
+    codeHash: hashOtpCode(targetAdminEmail, otpCode),
     expiresAtMs: nowMs + 10 * 60_000,
     cooldownUntilMs: nowMs + 60_000,
     attemptsLeft: 5,
@@ -4994,10 +4992,10 @@ app.post('/api/auth/admin-otp/request', adminOtpRequestLimiter, async (req: Requ
   res.json({
     sent: true,
     provider: delivery.provider,
-    maskedEmail: maskEmailAddress(adminEmail),
+    maskedEmail: maskEmailAddress(targetAdminEmail),
     expiresInSec: 600,
     cooldownSec: 60,
-    message: `A 6-digit OTP code has been sent to ${maskEmailAddress(adminEmail)}.`,
+    message: `A 6-digit OTP code has been sent to ${maskEmailAddress(targetAdminEmail)}.`,
   });
 });
 
@@ -5016,16 +5014,16 @@ app.post('/api/auth/admin-otp/verify', adminOtpVerifyLimiter, (req: Request, res
   const requestedEmail = parsed.data.email.trim().toLowerCase();
   const adminEmail = getAuthorizedAdminEmail();
 
-  if (requestedEmail !== adminEmail) {
+  if (!isAuthorizedAdminEmail(requestedEmail)) {
     res.status(403).json({
       error: `OTP verification is restricted strictly to ${adminEmail} only.`,
     });
     return;
   }
 
-  const record = adminOtpStore.get(adminEmail);
+  const record = adminOtpStore.get(requestedEmail);
   if (!record || Date.now() > record.expiresAtMs) {
-    adminOtpStore.delete(adminEmail);
+    adminOtpStore.delete(requestedEmail);
     res.status(400).json({
       error: 'OTP code has expired or was not requested. Request a new code.',
     });

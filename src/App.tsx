@@ -18,13 +18,9 @@ import { InstallAppBanner } from './components/InstallAppBanner';
 import { NotificationToast } from './components/NotificationToast';
 import { NotificationsCenterView } from './components/NotificationsCenterView';
 import { VortexSplashScreen } from './components/VortexSplashScreen';
-import { auth, testFirestoreConnection } from './lib/firebase';
+import { auth, consumeGoogleRedirectResult, testFirestoreConnection } from './lib/firebase';
 import { fetchCatalogIntegrity } from './lib/api';
-import {
-  buildInitialApps,
-  INITIAL_CATEGORIES,
-  INITIAL_DEVELOPERS,
-} from './data/seedCatalog';
+import { INITIAL_CATEGORIES } from './data/seedCatalog';
 import {
   ensureUserDocuments,
   fetchApprovedApps,
@@ -102,8 +98,6 @@ import {
 } from './lib/rewardsService';
 import {
   buildAdminVipMembership,
-  createDefaultVipCampaigns,
-  createDefaultVipOffers,
   createDefaultVipPlans,
   createDefaultVipSettings,
   evaluateMembershipState,
@@ -181,9 +175,7 @@ export default function App() {
   // Data state
   const [apps, setApps] = useState<AppEntry[]>([]);
   const [categories, setCategories] = useState<MarketplaceCategory[]>(INITIAL_CATEGORIES);
-  const [developers, setDevelopers] = useState<DeveloperProfile[]>(
-    INITIAL_DEVELOPERS as DeveloperProfile[]
-  );
+  const [developers, setDevelopers] = useState<DeveloperProfile[]>([]);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [homeAds, setHomeAds] = useState<HomeAd[]>([]);
   const [loadingCatalog, setLoadingCatalog] = useState(true);
@@ -211,10 +203,8 @@ export default function App() {
   );
   const vipSettingsRef = useRef(vipSettings);
   vipSettingsRef.current = vipSettings;
-  const [vipOffers, setVipOffers] = useState<VipOffer[]>(() => createDefaultVipOffers());
-  const [vipCampaigns, setVipCampaigns] = useState<VipCampaign[]>(() =>
-    createDefaultVipCampaigns()
-  );
+  const [vipOffers, setVipOffers] = useState<VipOffer[]>([]);
+  const [vipCampaigns, setVipCampaigns] = useState<VipCampaign[]>([]);
   const [vipMembership, setVipMembership] = useState<VipMembership | null>(null);
   const [vipPayments, setVipPayments] = useState<VipMembershipPayment[]>([]);
   const [vipEvents, setVipEvents] = useState<VipMembershipEvent[]>([]);
@@ -340,11 +330,11 @@ export default function App() {
         });
         setApps(merged);
       } else {
-        setApps(buildInitialApps(integrityMap) as AppEntry[]);
+        setApps([]);
       }
 
       if (remoteCats.length > 0) setCategories(remoteCats);
-      if (remoteDevs.length > 0) setDevelopers(remoteDevs);
+      setDevelopers(remoteDevs);
       setNotifications(remoteNotifs);
       setHomeAds(remoteHomeAds);
       if (remoteSellerPlans && remoteSellerPlans.length > 0) {
@@ -379,6 +369,7 @@ export default function App() {
   useEffect(() => {
     savePendingReferralFromUrl();
     testFirestoreConnection();
+    void consumeGoogleRedirectResult().catch(() => null);
     loadCatalog().then(() => {
       catalogLoadedOnceRef.current = true;
     });
@@ -447,7 +438,27 @@ export default function App() {
       }
 
       try {
-        const profile = await ensureUserDocuments(fbUser);
+        let profile: UserPrivate;
+        try {
+          profile = await ensureUserDocuments(fbUser);
+        } catch (docErr) {
+          console.error('ensureUserDocuments fallback:', docErr);
+          const fallbackEmail = fbUser.email || `${fbUser.uid}@local.user`;
+          const fallbackName = fbUser.displayName || fallbackEmail.split('@')[0] || 'Member';
+          profile = {
+            uid: fbUser.uid,
+            email: fallbackEmail,
+            username: fallbackName.toLowerCase().replace(/[^a-z0-9_]/g, '').slice(0, 24) || 'member',
+            displayName: fallbackName,
+            photoURL: fbUser.photoURL || '',
+            bio: '',
+            role: 'user',
+            emailVerified: fbUser.emailVerified,
+            notifReleases: true,
+            notifUpdates: true,
+            notifAnnouncements: true,
+          };
+        }
         setUserProfile(profile);
 
         const catalogOrNotifsPromise = catalogLoadedOnceRef.current
@@ -949,7 +960,11 @@ export default function App() {
 
   return (
     <ErrorBoundary>
-      <VortexSplashScreen active={!authReady || loadingCatalog} />
+      <VortexSplashScreen
+        active={!authReady || loadingCatalog}
+        logoSrc="/pwa-512x512.png"
+        logoAlt="Vortex"
+      />
       <div className="min-h-screen flex flex-col bg-[#0D0F13] text-[#F3F4F6]">
         {/* Floating Scroll-Aware Header */}
         <header

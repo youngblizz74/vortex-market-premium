@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   onAuthStateChanged,
+  sendEmailVerification,
   signInWithEmailAndPassword,
-  signInWithPopup,
   signOut,
 } from 'firebase/auth';
 import { doc, getDoc, setDoc, serverTimestamp } from 'firebase/firestore';
@@ -29,17 +29,25 @@ import {
   Banknote,
   DollarSign,
 } from 'lucide-react';
-import { auth, db, googleProvider, testFirestoreConnection } from '../lib/firebase';
+import {
+  auth,
+  consumeGoogleRedirectResult,
+  db,
+  INITIAL_ADMIN_EMAIL,
+  signInWithGoogleSmart,
+  testFirestoreConnection,
+} from '../lib/firebase';
 import { AdminOtpRecoveryPanel } from '../components/AdminOtpRecoveryPanel';
 import { formatFriendlyAuthError } from '../lib/adminOtpService';
 import { runAutoEndExpiredSubscriptions } from '../lib/autoSubEnderService';
 import {
+  ensureCategoriesIfNeeded,
   ensureUserDocuments,
   fetchCategories,
   fetchDevelopers,
   isInitialAdminEmail,
-  seedMarketplaceIfNeeded,
   adminFetchUsers,
+  adminWipeAllMarketplaceData,
   fetchAllAppsForAdmin,
   adminSetAppStatus,
   adminDeleteApp,
@@ -227,6 +235,7 @@ export default function AdminApp() {
 
   useEffect(() => {
     testFirestoreConnection();
+    void consumeGoogleRedirectResult().catch(() => null);
   }, []);
 
   useEffect(() => {
@@ -238,7 +247,27 @@ export default function AdminApp() {
         return;
       }
       try {
-        const profile = await ensureUserDocuments(fbUser);
+        let profile: UserPrivate;
+        try {
+          profile = await ensureUserDocuments(fbUser);
+        } catch (docErr) {
+          console.error('Admin ensureUserDocuments fallback:', docErr);
+          const fallbackEmail = fbUser.email || `${fbUser.uid}@local.user`;
+          const fallbackName = fbUser.displayName || fallbackEmail.split('@')[0] || 'Admin';
+          profile = {
+            uid: fbUser.uid,
+            email: fallbackEmail,
+            username: fallbackName.toLowerCase().replace(/[^a-z0-9_]/g, '').slice(0, 24) || 'admin',
+            displayName: fallbackName,
+            photoURL: fbUser.photoURL || '',
+            bio: '',
+            role: isInitialAdminEmail(fbUser.email, fbUser.emailVerified) ? 'admin' : 'user',
+            emailVerified: fbUser.emailVerified,
+            notifReleases: true,
+            notifUpdates: true,
+            notifAnnouncements: true,
+          };
+        }
         setUserProfile(profile);
         let adminFlag = isInitialAdminEmail(fbUser.email, fbUser.emailVerified);
         if (!adminFlag) {
@@ -247,12 +276,13 @@ export default function AdminApp() {
         }
         setIsAdmin(adminFlag);
         if (adminFlag) {
-          await seedMarketplaceIfNeeded(fbUser);
+          await ensureCategoriesIfNeeded(fbUser);
           await seedVipEcosystemIfNeeded({ ...profile, role: 'admin' });
           await loadAdminDataRef.current(true);
         }
       } catch (err) {
         console.error('Admin auth hydration error:', err);
+        setAuthError(formatFriendlyAuthError(err, 'admin'));
       } finally {
         setAuthReady(true);
       }
@@ -264,7 +294,7 @@ export default function AdminApp() {
     setSigningIn(true);
     setAuthError('');
     try {
-      await signInWithPopup(auth, googleProvider);
+      await signInWithGoogleSmart();
     } catch (err) {
       setAuthError(formatFriendlyAuthError(err, 'admin'));
     } finally {
@@ -466,6 +496,22 @@ export default function AdminApp() {
     }
   };
 
+  const handleWipeAllData = async () => {
+    if (!userProfile) return { deletedDocs: 0, deletedFiles: 0 };
+    setProcessingBulk(true);
+    try {
+      const res = await adminWipeAllMarketplaceData(userProfile, { includeNonAdminUsers: true });
+      await loadAdminData(true);
+      setActionStatus(
+        `Data zote zimefutwa (${res.deletedDocs} rekodi, mafaili ${res.deletedFiles}). App iko tayari kwa data halisi.`
+      );
+      window.setTimeout(() => setActionStatus(''), 5000);
+      return res;
+    } finally {
+      setProcessingBulk(false);
+    }
+  };
+
   return (
     <ErrorBoundary>
       <VortexSplashScreen
@@ -473,6 +519,8 @@ export default function AdminApp() {
         ariaLabel="Vortex Central Admin Panel — Protas Felix"
         subtitle="CENTRAL ADMIN PANEL"
         ownerName="PROTAS FELIX"
+        logoSrc="/admin-pwa-512x512.png"
+        logoAlt="Blizz Admin"
       />
       <div className="min-h-screen flex flex-col bg-[#0D0F13] text-[#F3F4F6] overflow-x-clip">
         {!authReady ? (
@@ -495,7 +543,7 @@ export default function AdminApp() {
                       src="/admin-pwa-192x192.png"
                       alt="Blizz Admin"
                       referrerPolicy="no-referrer"
-                      className="w-16 h-16 rounded-2xl border border-white/15 bg-black object-cover mx-auto shadow-xl"
+                      className="w-16 h-16 bg-transparent object-contain mx-auto"
                     />
                     <h1 className="font-display text-2xl sm:text-3xl font-semibold text-white">
                       Administrator Sign In
@@ -514,6 +562,12 @@ export default function AdminApp() {
                     {signingIn ? <Loader2 className="w-4 h-4 animate-spin" /> : <Shield className="w-4 h-4" />}
                     Continue with Google
                   </button>
+
+                  {authError && (
+                    <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/30 text-xs text-red-300 leading-relaxed text-left">
+                      {authError}
+                    </div>
+                  )}
 
                   <div className="flex items-center gap-3 text-[11px] text-[#9CA3AF]">
                     <span className="h-px flex-1 bg-white/[0.08]" />
@@ -545,7 +599,6 @@ export default function AdminApp() {
                         <input
                           type={showPassword ? 'text' : 'password'}
                           required
-                          minLength={6}
                           autoComplete="current-password"
                           value={loginPassword}
                           onChange={(e) => setLoginPassword(e.target.value)}
@@ -562,12 +615,6 @@ export default function AdminApp() {
                         </button>
                       </div>
                     </label>
-
-                    {authError && (
-                      <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/30 text-xs text-red-300 leading-relaxed">
-                        {authError}
-                      </div>
-                    )}
 
                     <button
                       type="submit"
@@ -598,14 +645,49 @@ export default function AdminApp() {
         ) : !isAdmin ? (
           <div className="max-w-md mx-auto py-28 text-center space-y-4 px-4">
             <ShieldAlert className="w-10 h-10 text-red-400 mx-auto" />
-            <h1 className="font-display text-3xl font-semibold text-white">Access Denied</h1>
+            <h1 className="font-display text-3xl font-semibold text-white">
+              {userProfile.email?.toLowerCase() === INITIAL_ADMIN_EMAIL.toLowerCase() && !auth.currentUser?.emailVerified
+                ? 'Verify Administrator Email'
+                : 'Access Denied'}
+            </h1>
             <p className="text-sm text-[#9CA3AF] leading-relaxed">
-              Signed in as <span className="text-white font-medium">{userProfile.email}</span>, which does not have administrator privileges.
+              {userProfile.email?.toLowerCase() === INITIAL_ADMIN_EMAIL.toLowerCase() && !auth.currentUser?.emailVerified
+                ? `Signed in as ${userProfile.email}, but your email is not verified yet. Verify your email or sign out and use Continue with Google.`
+                : (
+                  <>
+                    Signed in as <span className="text-white font-medium">{userProfile.email}</span>, which does not have administrator privileges.
+                  </>
+                )}
             </p>
+            {authError && (
+              <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-200 leading-relaxed">
+                {authError}
+              </div>
+            )}
             <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+              {userProfile.email?.toLowerCase() === INITIAL_ADMIN_EMAIL.toLowerCase() && !auth.currentUser?.emailVerified && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (!auth.currentUser) return;
+                    try {
+                      await sendEmailVerification(auth.currentUser);
+                      setAuthError(`Verification email sent to ${userProfile.email}. Check your inbox, then sign in again.`);
+                    } catch (err) {
+                      setAuthError(formatFriendlyAuthError(err, 'admin'));
+                    }
+                  }}
+                  className="px-4 py-2 rounded-lg bg-amber-500 text-[#0D0F13] text-xs font-semibold hover:bg-amber-400"
+                >
+                  Send Verification Email
+                </button>
+              )}
               <button
                 type="button"
-                onClick={() => signOut(auth)}
+                onClick={() => {
+                  setAuthError('');
+                  void signOut(auth);
+                }}
                 className="px-4 py-2 rounded-lg border border-white/15 text-xs text-white hover:border-white/30"
               >
                 Switch Account
@@ -647,7 +729,7 @@ export default function AdminApp() {
                           src="/admin-pwa-192x192.png"
                           alt="Blizz Admin"
                           referrerPolicy="no-referrer"
-                          className="w-9 h-9 rounded-xl border border-white/15 bg-black object-cover shrink-0"
+                          className="w-9 h-9 bg-transparent object-contain shrink-0"
                         />
                         <div className="min-w-0">
                           <p className="font-bold text-white text-sm truncate">Admin Console</p>
@@ -1006,6 +1088,7 @@ export default function AdminApp() {
                   appCount={allApps.length}
                   userCount={users.length}
                   onOpenSettings={openPlatformSettingsPage}
+                  onWipeAllData={handleWipeAllData}
                 />
               )}
               {currentTab === 'payouts' && (
@@ -1095,6 +1178,7 @@ export default function AdminApp() {
                   onSave={handleSavePlatformSettings}
                   onBulkApprovePending={handleBulkApprovePending}
                   onGrantVipToSellers={handleGrantVipToSellers}
+                  onWipeAllData={handleWipeAllData}
                   onRefreshAll={() => loadAdminData()}
                   onBack={() => setCurrentTab('home')}
                 />

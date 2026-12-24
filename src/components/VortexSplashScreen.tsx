@@ -6,6 +6,8 @@ interface VortexSplashScreenProps {
   ariaLabel?: string;
   subtitle?: string;
   ownerName?: string;
+  logoSrc?: string;
+  logoAlt?: string;
 }
 
 const EXIT_FADE_MS = 380;
@@ -15,6 +17,8 @@ export function VortexSplashScreen({
   ariaLabel = 'Vortex Premium Market loading',
   subtitle = 'PREMIUM MARKET',
   ownerName,
+  logoSrc,
+  logoAlt = 'Vortex',
 }: VortexSplashScreenProps) {
   const [mounted, setMounted] = useState(active);
   const [exiting, setExiting] = useState(false);
@@ -48,6 +52,13 @@ export function VortexSplashScreen({
       }`}
     >
       <div className="flex flex-col items-center justify-center px-6 text-center">
+        {logoSrc && (
+          <img
+            src={logoSrc}
+            alt={logoAlt}
+            className="vortex-splash-logo"
+          />
+        )}
         <div className="vortex-splash-wordmark" aria-hidden="true">
           <span className="vortex-splash-v">V</span>
           <span className="vortex-splash-rest-track">

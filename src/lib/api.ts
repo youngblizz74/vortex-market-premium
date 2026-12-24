@@ -868,3 +868,18 @@ export async function fetchEmailProviderStatus(): Promise<{
     return { emailProviderConfigured: false, provider: 'unconfigured' };
   }
 }
+
+export async function adminWipeServerStorage(): Promise<{ ok: boolean; deletedFiles: number }> {
+  try {
+    const headers = await authHeaders();
+    const res = await fetch('/api/admin/system/wipe-storage', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...headers },
+    });
+    if (!res.ok) return { ok: false, deletedFiles: 0 };
+    const data = (await res.json()) as { ok?: boolean; deletedFiles?: number };
+    return { ok: Boolean(data.ok), deletedFiles: Number(data.deletedFiles || 0) };
+  } catch {
+    return { ok: false, deletedFiles: 0 };
+  }
+}

@@ -81,30 +81,55 @@ export function formatFriendlyAuthError(
   err: unknown,
   context: 'market' | 'admin' = 'market'
 ): string {
+  const code =
+    err && typeof err === 'object' && 'code' in err && typeof (err as { code?: unknown }).code === 'string'
+      ? (err as { code: string }).code
+      : '';
   const raw = err instanceof Error ? err.message : 'Authentication failed.';
-  if (raw.includes('operation-not-allowed')) {
-    return 'Email/Password sign-in is not yet enabled in Firebase Console. Open Firebase Console → Authentication → Sign-in method and enable Email/Password, or use Continue with Google.';
+  const combined = `${code} ${raw}`;
+
+  if (combined.includes('operation-not-allowed')) {
+    return 'Email/Password sign-in is not yet enabled in Firebase Console (Authentication → Sign-in method → enable Email/Password), or use Continue with Google.';
   }
-  if (raw.includes('email-already-in-use')) {
+  if (combined.includes('unauthorized-domain')) {
+    const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+    return `Domain "${host}" is not yet authorized in Firebase Console (Authentication → Settings → Authorized domains). Add "${host}" there to enable Sign-In.`;
+  }
+  if (combined.includes('popup-blocked')) {
+    return 'Google sign-in popup was blocked by your browser. Allow popups for this site or open the page in a normal browser tab and try again.';
+  }
+  if (combined.includes('cancelled-popup-request')) {
+    return 'Sign-in popup request was superseded. Click Continue with Google once and wait for the Google window.';
+  }
+  if (combined.includes('popup-closed-by-user')) {
+    return 'Google sign-in window was closed before completing.';
+  }
+  if (combined.includes('account-exists-with-different-credential')) {
+    return 'An account with this email already exists using another sign-in method (such as Google). Please use Continue with Google.';
+  }
+  if (combined.includes('email-already-in-use')) {
     return 'An account with this email already exists. Sign in or click "Forgot password?" below to reset it.';
   }
-  if (raw.includes('weak-password')) {
+  if (combined.includes('weak-password')) {
     return 'Password must be at least 6 characters long.';
   }
-  if (raw.includes('invalid-credential') || raw.includes('wrong-password') || raw.includes('user-not-found')) {
+  if (combined.includes('invalid-credential') || combined.includes('wrong-password') || combined.includes('user-not-found')) {
     if (context === 'admin') {
-      return 'Invalid email or password. If you forgot the admin password, click "Forgot password?" below.';
+      return 'Invalid email/password, or this account uses Google Sign-In (no password set yet). Use Continue with Google or click "Forgot password?" below.';
     }
-    return 'Invalid email or password. Check your details or click "Forgot password?" below to reset your password.';
+    return 'Invalid email/password, or this email was registered via Google Sign-In. Try Continue with Google or click "Forgot password?" below.';
   }
-  if (raw.includes('too-many-requests')) {
+  if (combined.includes('too-many-requests')) {
     return 'Too many failed attempts. Please wait a few minutes and try again.';
   }
-  if (raw.includes('invalid-email')) {
+  if (combined.includes('invalid-email')) {
     return 'Please enter a valid email address.';
   }
-  if (raw.includes('popup-closed-by-user')) {
-    return 'Google sign-in popup was closed before completing.';
+  if (combined.includes('network-request-failed')) {
+    return 'Network error while reaching Firebase Auth. Check your internet connection and try again.';
+  }
+  if (combined.includes('user-disabled')) {
+    return 'This account has been disabled by an administrator.';
   }
   return raw.replace(/^Firebase:\s*/i, '');
 }

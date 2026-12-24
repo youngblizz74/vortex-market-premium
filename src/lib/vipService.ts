@@ -63,15 +63,13 @@ function makeId(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 }
 
-// Seed configurable VIP Plans, Settings, Offers, and Campaigns once if empty (admin only writes to Firestore)
+// Seed structural VIP Plans & Settings once if empty (never seed fake promotional offers or campaigns)
 export async function seedVipEcosystemIfNeeded(adminUser?: UserPrivate | null): Promise<void> {
   if (!adminUser || adminUser.role !== 'admin') return;
   try {
-    const [plansSnap, settingsSnap, offersSnap, campSnap] = await Promise.all([
+    const [plansSnap, settingsSnap] = await Promise.all([
       getDocs(query(collection(db, 'vipPlans'), limit(5))),
       getDoc(doc(db, 'vipSettings', 'global')),
-      getDocs(query(collection(db, 'vipOffers'), limit(5))),
-      getDocs(query(collection(db, 'vipCampaigns'), limit(5))),
     ]);
 
     const batch = writeBatch(db);
@@ -90,28 +88,6 @@ export async function seedVipEcosystemIfNeeded(adminUser?: UserPrivate | null): 
       for (const plan of createDefaultVipPlans()) {
         batch.set(doc(db, 'vipPlans', plan.id), {
           ...plan,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-        writes += 1;
-      }
-    }
-
-    if (offersSnap.empty) {
-      for (const offer of createDefaultVipOffers()) {
-        batch.set(doc(db, 'vipOffers', offer.id), {
-          ...offer,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-        writes += 1;
-      }
-    }
-
-    if (campSnap.empty) {
-      for (const camp of createDefaultVipCampaigns()) {
-        batch.set(doc(db, 'vipCampaigns', camp.id), {
-          ...camp,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
@@ -154,20 +130,20 @@ export async function fetchVipCatalogData(): Promise<{
     const offers =
       offersSnap && !offersSnap.empty
         ? offersSnap.docs.map((d) => d.data() as VipOffer)
-        : createDefaultVipOffers();
+        : [];
 
     const campaigns =
       campSnap && !campSnap.empty
         ? campSnap.docs.map((d) => d.data() as VipCampaign)
-        : createDefaultVipCampaigns();
+        : [];
 
     return { plans, settings, offers, campaigns };
   } catch {
     return {
       plans: createDefaultVipPlans(),
       settings: createDefaultVipSettings(),
-      offers: createDefaultVipOffers(),
-      campaigns: createDefaultVipCampaigns(),
+      offers: [],
+      campaigns: [],
     };
   }
 }

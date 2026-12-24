@@ -96,7 +96,7 @@ export function AdminHeader({
               src="/admin-pwa-192x192.png"
               alt="Blizz Admin"
               referrerPolicy="no-referrer"
-              className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl border border-white/15 bg-black object-cover shrink-0"
+              className="w-8 h-8 sm:w-9 sm:h-9 bg-transparent object-contain shrink-0"
             />
             <div className="min-w-0 hidden sm:block">
               <p className="font-display text-sm sm:text-base font-semibold text-white leading-none truncate">

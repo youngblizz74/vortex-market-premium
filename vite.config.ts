@@ -25,6 +25,12 @@ export default defineConfig(() => {
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
           }
+          const builtAdminHtml = path.join(distDir, 'admin.html');
+          if (fs.existsSync(builtAdminHtml)) {
+            const adminRouteDir = path.join(distDir, 'vortex-ops-7d91c4e8b2f64a1f');
+            fs.mkdirSync(adminRouteDir, {recursive: true});
+            fs.copyFileSync(builtAdminHtml, path.join(adminRouteDir, 'index.html'));
+          }
         },
       },
     ],

@@ -283,6 +283,13 @@ export function ProfileView({
 
   const handlePasswordReset = async () => {
     if (!user.email) return;
+    const hasPasswordProvider = auth.currentUser?.providerData?.some(
+      (provider) => provider.providerId === 'password'
+    );
+    if (!hasPasswordProvider) {
+      setNotice('This account uses Google Sign-In and does not have a separate password.');
+      return;
+    }
     try {
       await sendPasswordResetEmail(auth, user.email);
       setNotice('Password reset instructions sent to your email.');

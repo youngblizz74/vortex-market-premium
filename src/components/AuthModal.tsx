@@ -1,14 +1,13 @@
 import { useState } from 'react';
 import {
-  signInWithPopup,
   signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
   sendPasswordResetEmail,
   sendEmailVerification,
   updateProfile,
 } from 'firebase/auth';
-import { X, Mail, Lock, User, Phone, Loader2, ShieldCheck, Eye, EyeOff, KeyRound, CheckCircle2 } from 'lucide-react';
-import { auth, googleProvider } from '../lib/firebase';
+import { X, Mail, Lock, User, Loader2, ShieldCheck, Eye, EyeOff, KeyRound } from 'lucide-react';
+import { auth, signInWithGoogleSmart } from '../lib/firebase';
 import {
   AUTHORIZED_ADMIN_OTP_EMAIL,
   formatFriendlyAuthError,
@@ -23,14 +22,11 @@ interface AuthModalProps {
 }
 
 export function AuthModal({ initialMode = 'signin', onClose, onSuccess }: AuthModalProps) {
-  const [mode, setMode] = useState<'signin' | 'signup' | 'reset' | 'admin-otp' | 'phone-verify'>(initialMode);
+  const [mode, setMode] = useState<'signin' | 'signup' | 'reset' | 'admin-otp'>(initialMode);
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
-  const [phone, setPhone] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
-  const [phoneCode, setPhoneCode] = useState('');
-  const [codeSent, setCodeSent] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -40,7 +36,7 @@ export function AuthModal({ initialMode = 'signin', onClose, onSuccess }: AuthMo
     if (pwd.length < 8) return 'Password must be at least 8 characters long.';
     if (!/[A-Z]/.test(pwd)) return 'Password must contain at least one uppercase letter (A-Z).';
     if (!/[a-z]/.test(pwd)) return 'Password must contain at least one lowercase letter (a-z).';
-    if (!/[0-9]/.test(pwd)) return 'Password must contain at least one number (0-9).(e.g., 0-9)';
+    if (!/[0-9]/.test(pwd)) return 'Password must contain at least one number (0-9).';
     if (!/[^A-Za-z0-9]/.test(pwd)) return 'Password must contain at least one special symbol (e.g., @, #, $, !, %).';
     return null;
   };
@@ -50,73 +46,14 @@ export function AuthModal({ initialMode = 'signin', onClose, onSuccess }: AuthMo
     setError('');
     setNotice('');
     try {
-      await signInWithPopup(auth, googleProvider);
-      onSuccess();
-      onClose();
+      const { redirected } = await signInWithGoogleSmart();
+      if (!redirected) {
+        onSuccess();
+        onClose();
+      }
     } catch (err) {
       setError(formatFriendlyAuthError(err));
     } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleSendPhoneCode = (e: React.FormEvent) => {
-    e.preventDefault();
-    setError('');
-    setNotice('');
-
-    if (!name.trim()) {
-      setError('Please enter your full name.');
-      return;
-    }
-    if (!email.trim() || !email.includes('@')) {
-      setError('Please enter a valid email address.');
-      return;
-    }
-    const pwdErr = validateStrongPassword(password);
-    if (pwdErr) {
-      setError(pwdErr);
-      return;
-    }
-    if (!phone.trim() || phone.trim().length < 9) {
-      setError('Please enter a valid phone number with country code (e.g., +255754123456).');
-      return;
-    }
-
-    setBusy(true);
-    // Simulate secure SMS verification code dispatch
-    window.setTimeout(() => {
-      setBusy(false);
-      setCodeSent(true);
-      setMode('phone-verify');
-      setNotice(`A 6-digit verification code has been sent securely via SMS to ${phone.trim()}. (Demo code: 777888)`);
-    }, 1200);
-  };
-
-  const handleVerifyAndCompleteSignup = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError('');
-    setNotice('');
-
-    if (phoneCode.trim() !== '777888' && phoneCode.trim() !== '123456') {
-      setError('Invalid verification code. Please enter the correct 6-digit SMS code sent to your phone (Demo code: 777888).');
-      return;
-    }
-
-    setBusy(true);
-    try {
-      const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
-      if (name.trim()) {
-        await updateProfile(cred.user, { displayName: name.trim().slice(0, 80) });
-      }
-      await sendEmailVerification(cred.user).catch(() => {});
-      setNotice('Account created successfully! Email verification link and phone number verified.');
-      window.setTimeout(() => {
-        onSuccess();
-        onClose();
-      }, 1500);
-    } catch (err) {
-      setError(formatFriendlyAuthError(err));
       setBusy(false);
     }
   };
@@ -126,25 +63,49 @@ export function AuthModal({ initialMode = 'signin', onClose, onSuccess }: AuthMo
     setError('');
     setNotice('');
 
-    if (mode === 'reset' && isAuthorizedAdminOtpEmail(email)) {
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail || !trimmedEmail.includes('@')) {
+      setError('Please enter a valid email address.');
+      return;
+    }
+
+    if (mode === 'reset' && isAuthorizedAdminOtpEmail(trimmedEmail)) {
       setMode('admin-otp');
       return;
     }
 
     if (mode === 'signup') {
-      handleSendPhoneCode(e);
-      return;
+      if (!name.trim()) {
+        setError('Please enter your full name.');
+        return;
+      }
+      const pwdErr = validateStrongPassword(password);
+      if (pwdErr) {
+        setError(pwdErr);
+        return;
+      }
     }
 
     setBusy(true);
     try {
       if (mode === 'reset') {
-        await sendPasswordResetEmail(auth, email.trim());
+        await sendPasswordResetEmail(auth, trimmedEmail);
         setNotice(
-          `Password reset link sent to ${email.trim()} if an account exists. Check your inbox and spam folder.`
+          `If an Email/Password account exists for ${trimmedEmail}, a reset link has been sent (check inbox & spam). Note: accounts created with "Continue with Google" don't use a password — sign in with Google instead.`
         );
+      } else if (mode === 'signup') {
+        const cred = await createUserWithEmailAndPassword(auth, trimmedEmail, password);
+        if (name.trim()) {
+          await updateProfile(cred.user, { displayName: name.trim().slice(0, 80) }).catch(() => {});
+        }
+        await sendEmailVerification(cred.user).catch(() => {});
+        setNotice('Account created! Verification email sent. Signing you in…');
+        onSuccess();
+        window.setTimeout(() => {
+          onClose();
+        }, 900);
       } else if (mode === 'signin') {
-        await signInWithEmailAndPassword(auth, email.trim(), password);
+        await signInWithEmailAndPassword(auth, trimmedEmail, password);
         onSuccess();
         onClose();
       }
@@ -169,19 +130,15 @@ export function AuthModal({ initialMode = 'signin', onClose, onSuccess }: AuthMo
               {mode === 'signin'
                 ? 'Sign In'
                 : mode === 'signup'
-                ? 'Create Secure Account'
-                : mode === 'phone-verify'
-                ? 'Phone Verification (OTP)'
+                ? 'Create Account'
                 : mode === 'admin-otp'
                 ? 'Admin OTP'
                 : 'Reset Password'}
             </h2>
             <p className="text-xs text-[#9CA3AF] mt-1">
-              {mode === 'phone-verify'
-                ? 'Enter the 6-digit SMS verification code to verify your phone.'
-                : mode === 'admin-otp'
+              {mode === 'admin-otp'
                 ? `Verification strictly for ${AUTHORIZED_ADMIN_OTP_EMAIL}.`
-                : 'High-security registration with email verification & phone authentication.'}
+                : 'Sign in quickly with Google or use your email & password.'}
             </p>
           </div>
           <button
@@ -205,56 +162,6 @@ export function AuthModal({ initialMode = 'signin', onClose, onSuccess }: AuthMo
               }}
             />
           </div>
-        ) : mode === 'phone-verify' ? (
-          <form onSubmit={handleVerifyAndCompleteSignup} className="mt-5 space-y-4">
-            <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-300 flex items-center gap-2.5">
-              <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0" />
-              <span>SMS verification code sent to <strong className="text-white">{phone}</strong>. Use code <span className="underline font-mono font-bold">777888</span>.</span>
-            </div>
-
-            <label className="block">
-              <span className="text-xs text-[#9CA3AF]">6-Digit SMS Code</span>
-              <div className="relative mt-1">
-                <KeyRound className="w-4 h-4 text-[#6B6B66] absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  required
-                  maxLength={6}
-                  value={phoneCode}
-                  onChange={(e) => setPhoneCode(e.target.value)}
-                  placeholder="777888"
-                  className="w-full pl-9 pr-3 py-3 bg-[#0D0F13] border border-white/10 focus:border-[#10B981]/60 rounded-xl text-lg font-mono tracking-widest text-[#F3F4F6] placeholder:text-[#6B6B66] outline-none text-center"
-                />
-              </div>
-            </label>
-
-            {error && (
-              <p className="text-xs text-red-400 leading-relaxed pt-1">{error}</p>
-            )}
-            {notice && (
-              <p className="text-xs text-emerald-400 leading-relaxed pt-1">{notice}</p>
-            )}
-
-            <button
-              type="submit"
-              disabled={busy}
-              className="w-full inline-flex items-center justify-center gap-2 py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-[#0D0F13] text-sm font-semibold transition-colors disabled:opacity-60"
-            >
-              {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <ShieldCheck className="w-4 h-4" />}
-              Verify Phone &amp; Complete Registration
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setMode('signup');
-                setError('');
-              }}
-              className="w-full text-xs text-[#9CA3AF] hover:text-white transition-colors pt-1 text-center block"
-            >
-              Back to registration form
-            </button>
-          </form>
         ) : (
           <>
             <button
@@ -269,43 +176,26 @@ export function AuthModal({ initialMode = 'signin', onClose, onSuccess }: AuthMo
 
             <div className="my-5 flex items-center gap-3 text-[11px] text-[#9CA3AF]">
               <span className="h-px flex-1 bg-white/[0.08]" />
-              <span>or secure email &amp; phone registration</span>
+              <span>or continue with email &amp; password</span>
               <span className="h-px flex-1 bg-white/[0.08]" />
             </div>
 
             <form onSubmit={handleEmailSubmit} className="space-y-3.5">
               {mode === 'signup' && (
-                <>
-                  <label className="block">
-                    <span className="text-xs text-[#9CA3AF]">Full name</span>
-                    <div className="relative mt-1">
-                      <User className="w-4 h-4 text-[#6B6B66] absolute left-3 top-1/2 -translate-y-1/2" />
-                      <input
-                        type="text"
-                        required
-                        value={name}
-                        onChange={(e) => setName(e.target.value)}
-                        placeholder="Alex Mercer"
-                        className="w-full pl-9 pr-3 py-2.5 bg-[#0D0F13] border border-white/10 focus:border-[#10B981]/60 rounded-xl text-sm text-[#F3F4F6] placeholder:text-[#6B6B66] outline-none"
-                      />
-                    </div>
-                  </label>
-
-                  <label className="block">
-                    <span className="text-xs text-[#9CA3AF]">Phone Number (with Country Code)</span>
-                    <div className="relative mt-1">
-                      <Phone className="w-4 h-4 text-[#6B6B66] absolute left-3 top-1/2 -translate-y-1/2" />
-                      <input
-                        type="tel"
-                        required
-                        value={phone}
-                        onChange={(e) => setPhone(e.target.value)}
-                        placeholder="+255 754 123 456"
-                        className="w-full pl-9 pr-3 py-2.5 bg-[#0D0F13] border border-white/10 focus:border-[#10B981]/60 rounded-xl text-sm text-[#F3F4F6] placeholder:text-[#6B6B66] outline-none font-mono"
-                      />
-                    </div>
-                  </label>
-                </>
+                <label className="block">
+                  <span className="text-xs text-[#9CA3AF]">Full name</span>
+                  <div className="relative mt-1">
+                    <User className="w-4 h-4 text-[#6B6B66] absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      required
+                      value={name}
+                      onChange={(e) => setName(e.target.value)}
+                      placeholder="Your full name"
+                      className="w-full pl-9 pr-3 py-2.5 bg-[#0D0F13] border border-white/10 focus:border-[#10B981]/60 rounded-xl text-sm text-[#F3F4F6] placeholder:text-[#6B6B66] outline-none"
+                    />
+                  </div>
+                </label>
               )}
 
               <label className="block">
@@ -334,7 +224,7 @@ export function AuthModal({ initialMode = 'signin', onClose, onSuccess }: AuthMo
                     <input
                       type={showPassword ? 'text' : 'password'}
                       required
-                      minLength={8}
+                      minLength={mode === 'signup' ? 8 : 1}
                       autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
@@ -359,10 +249,14 @@ export function AuthModal({ initialMode = 'signin', onClose, onSuccess }: AuthMo
               )}
 
               {error && (
-                <p className="text-xs text-red-400 leading-relaxed pt-1">{error}</p>
+                <div className="p-2.5 rounded-xl bg-red-500/10 border border-red-500/30 text-xs text-red-300 leading-relaxed">
+                  {error}
+                </div>
               )}
               {notice && (
-                <p className="text-xs text-emerald-400 leading-relaxed pt-1">{notice}</p>
+                <div className="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-300 leading-relaxed">
+                  {notice}
+                </div>
               )}
 
               <button
@@ -374,8 +268,8 @@ export function AuthModal({ initialMode = 'signin', onClose, onSuccess }: AuthMo
                 {mode === 'signin'
                   ? 'Continue with Email & Password'
                   : mode === 'signup'
-                  ? 'Send SMS Verification Code'
-                  : 'Send reset link'}
+                  ? 'Create Account'
+                  : 'Send Reset Link'}
               </button>
             </form>
 

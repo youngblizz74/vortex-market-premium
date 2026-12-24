@@ -33,8 +33,8 @@ import {
   adminUpdateDeveloper,
   adminUpsertCategory,
   createNotification,
+  ensureCategoriesIfNeeded,
   fetchAllAppsForAdmin,
-  seedMarketplaceIfNeeded,
 } from '../lib/marketplaceService';
 import { auth } from '../lib/firebase';
 import {
@@ -202,8 +202,8 @@ export function AdminDashboardView({
   const handleSeed = async () => {
     if (!auth.currentUser) return;
     setBusy(true);
-    const seeded = await seedMarketplaceIfNeeded(auth.currentUser);
-    setNotice(seeded ? 'Curated catalog seeded into Firestore.' : 'Catalog was already initialized.');
+    const synced = await ensureCategoriesIfNeeded(auth.currentUser);
+    setNotice(synced ? 'Categories initialized in Firestore.' : 'Categories already configured.');
     await loadAdminData();
     onDataChanged();
     setBusy(false);
@@ -297,7 +297,7 @@ export function AdminDashboardView({
             disabled={busy}
             className="px-3.5 py-2 text-xs text-[#10B981] border border-[#10B981]/40 rounded-lg hover:bg-[#10B981]/10"
           >
-            Initialize Catalog
+            Sync Categories
           </button>
           <button
             type="button"

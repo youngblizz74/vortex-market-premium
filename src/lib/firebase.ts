@@ -3,8 +3,13 @@ import {
   getAuth,
   GoogleAuthProvider,
   createUserWithEmailAndPassword,
+  signInWithPopup,
+  signInWithRedirect,
+  getRedirectResult,
+  browserPopupRedirectResolver,
   updateProfile,
   signOut,
+  type UserCredential,
 } from 'firebase/auth';
 import { getFirestore, doc, getDocFromServer } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
@@ -14,6 +19,53 @@ export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+let googlePopupPromise: Promise<UserCredential | null> | null = null;
+
+function isInsideIframe(): boolean {
+  try {
+    return typeof window !== 'undefined' && window.self !== window.top;
+  } catch {
+    return true;
+  }
+}
+
+export async function signInWithGoogleSmart(): Promise<{
+  credential: UserCredential | null;
+  redirected: boolean;
+}> {
+  if (googlePopupPromise) {
+    const credential = await googlePopupPromise;
+    return { credential, redirected: false };
+  }
+
+  googlePopupPromise = signInWithPopup(auth, googleProvider, browserPopupRedirectResolver);
+  try {
+    const credential = await googlePopupPromise;
+    return { credential, redirected: false };
+  } catch (err) {
+    const code = (err as { code?: string })?.code || '';
+    // Outside iframes (e.g. standalone PWA or strict mobile browsers), fall back to redirect when popups are blocked
+    if (
+      !isInsideIframe() &&
+      (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment')
+    ) {
+      await signInWithRedirect(auth, googleProvider, browserPopupRedirectResolver);
+      return { credential: null, redirected: true };
+    }
+    throw err;
+  } finally {
+    googlePopupPromise = null;
+  }
+}
+
+export async function consumeGoogleRedirectResult(): Promise<UserCredential | null> {
+  try {
+    return await getRedirectResult(auth, browserPopupRedirectResolver);
+  } catch {
+    return null;
+  }
+}
 
 export const INITIAL_ADMIN_EMAIL = 'youngblizz74@gmail.com';
 

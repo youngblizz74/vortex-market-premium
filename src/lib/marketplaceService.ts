@@ -22,12 +22,8 @@ import {
   OperationType,
   provisionAuthUserWithEmailPassword,
 } from './firebase';
-import { fetchCatalogIntegrity, sendNotificationEmail } from './api';
-import {
-  buildInitialApps,
-  INITIAL_CATEGORIES,
-  INITIAL_DEVELOPERS,
-} from '../data/seedCatalog';
+import { adminWipeServerStorage, sendNotificationEmail } from './api';
+import { INITIAL_CATEGORIES } from '../data/seedCatalog';
 import { slugifyId } from './format';
 import type {
   AppEntry,
@@ -97,14 +93,18 @@ export async function ensureUserDocuments(user: User): Promise<UserPrivate> {
     }
 
     const email = user.email || `${user.uid}@local.user`;
-    const baseName = user.displayName || email.split('@')[0] || 'Member';
+    const baseName = (user.displayName || email.split('@')[0] || 'Member').trim() || 'Member';
     const rawSlug = slugifyId(baseName).slice(0, 28);
     const username = rawSlug.length >= 2 ? rawSlug : `${rawSlug || 'member'}_vtx`.slice(0, 28);
-    const photoURL = user.photoURL || '';
+    const rawPhoto = (user.photoURL || '').trim();
+    const photoURL =
+      rawPhoto.length <= 500 && (rawPhoto.startsWith('https://') || rawPhoto.startsWith('http://'))
+        ? rawPhoto
+        : '';
 
     const newPrivate: Record<string, unknown> = {
       uid: user.uid,
-      email,
+      email: email.slice(0, 200),
       username,
       displayName: baseName.slice(0, 80),
       photoURL,
@@ -150,75 +150,30 @@ export async function ensureUserDocuments(user: User): Promise<UserPrivate> {
   }
 }
 
-export async function seedMarketplaceIfNeeded(adminUser: User): Promise<boolean> {
+export async function ensureCategoriesIfNeeded(adminUser: User): Promise<boolean> {
   if (!isInitialAdminEmail(adminUser.email, adminUser.emailVerified)) {
     return false;
   }
-  const markerRef = doc(db, 'system', 'seed_v1');
   try {
-    const markerSnap = await getDoc(markerRef);
-    if (markerSnap.exists() && markerSnap.data()?.seeded === true) {
+    const existingCats = await getDocs(query(collection(db, 'categories'), limit(1)));
+    if (!existingCats.empty) {
       return false;
     }
-
-    const integrityMap = await fetchCatalogIntegrity();
-    const apps = buildInitialApps(integrityMap);
-
     const batch = writeBatch(db);
     for (const cat of INITIAL_CATEGORIES) {
       batch.set(doc(db, 'categories', cat.id), cat);
     }
-    for (const dev of INITIAL_DEVELOPERS) {
-      batch.set(doc(db, 'developers', dev.id), {
-        ...dev,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    }
-    for (const entry of apps) {
-      batch.set(doc(db, 'apps', entry.id), {
-        ...entry,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-      batch.set(doc(db, 'apps', entry.id, 'versions', `v-${entry.currentVersionCode}`), {
-        id: `v-${entry.currentVersionCode}`,
-        appId: entry.id,
-        versionName: entry.currentVersion,
-        versionCode: entry.currentVersionCode,
-        changelog: entry.whatsNew || 'Initial verified marketplace release.',
-        fileSizeBytes: entry.fileSizeBytes,
-        fileSizeLabel: entry.fileSizeLabel,
-        minAndroid: entry.minAndroid,
-        sha256: entry.sha256,
-        apkStorageId: entry.apkStorageId,
-        uploadedBy: adminUser.uid,
-        createdAt: serverTimestamp(),
-      });
-    }
-
-    batch.set(doc(db, 'notifications', 'welcome-launch'), {
-      id: 'welcome-launch',
-      recipientUid: 'broadcast',
-      type: 'announcement',
-      title: 'Welcome to Vortex Premium Market',
-      message: 'Every package in the curated catalog includes live SHA-256 verification and signed temporary downloads.',
-      linkAppId: 'citadel-crown',
-      read: false,
-      createdAt: serverTimestamp(),
-    });
-
-    batch.set(markerRef, {
-      seeded: true,
-      updatedAt: serverTimestamp(),
-    });
-
     await batch.commit();
     return true;
   } catch (err) {
-    console.warn('Catalog seed skipped or failed:', err);
+    console.warn('Category initialization skipped or failed:', err);
     return false;
   }
+}
+
+export async function seedMarketplaceIfNeeded(adminUser: User): Promise<boolean> {
+  // Official production mode: only initialize category taxonomy, never seed demo apps or fake studios.
+  return ensureCategoriesIfNeeded(adminUser);
 }
 
 export async function fetchApprovedApps(): Promise<AppEntry[]> {
@@ -1910,4 +1865,125 @@ export async function adminModerateReview(
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `apps/${appId}/reviews/${authorUid}`);
   }
+}
+
+export async function adminWipeAllMarketplaceData(
+  admin: UserPrivate,
+  options?: { includeNonAdminUsers?: boolean }
+): Promise<{ deletedDocs: number; deletedFiles: number }> {
+  let deletedDocs = 0;
+  const includeUsers = options?.includeNonAdminUsers !== false;
+
+  const deleteCollectionDocs = async (colRef: ReturnType<typeof collection>) => {
+    for (let pass = 0; pass < 25; pass++) {
+      const snap = await getDocs(query(colRef, limit(200))).catch(() => null);
+      if (!snap || snap.empty) break;
+      const batch = writeBatch(db);
+      for (const d of snap.docs) {
+        batch.delete(d.ref);
+      }
+      try {
+        await batch.commit();
+        deletedDocs += snap.size;
+      } catch {
+        for (const d of snap.docs) {
+          try {
+            await deleteDoc(d.ref);
+            deletedDocs += 1;
+          } catch {
+            // Skip protected documents
+          }
+        }
+      }
+      if (snap.size < 200) break;
+    }
+  };
+
+  // 1. Wipe apps & subcollections (versions, reviews, review votes)
+  for (let pass = 0; pass < 25; pass++) {
+    const appsSnap = await getDocs(query(collection(db, 'apps'), limit(100))).catch(() => null);
+    if (!appsSnap || appsSnap.empty) break;
+    for (const appDoc of appsSnap.docs) {
+      await deleteCollectionDocs(collection(db, 'apps', appDoc.id, 'versions'));
+      const revSnap = await getDocs(query(collection(db, 'apps', appDoc.id, 'reviews'), limit(200))).catch(() => null);
+      if (revSnap && !revSnap.empty) {
+        for (const revDoc of revSnap.docs) {
+          await deleteCollectionDocs(collection(db, 'apps', appDoc.id, 'reviews', revDoc.id, 'votes'));
+          await deleteDoc(revDoc.ref).then(() => { deletedDocs += 1; }).catch(() => {});
+        }
+      }
+      await deleteDoc(appDoc.ref).then(() => { deletedDocs += 1; }).catch(() => {});
+    }
+    if (appsSnap.size < 100) break;
+  }
+
+  // 2. Wipe all marketplace operational collections (keep categories, vipPlans, vipSettings, sellerPlans, platformSettings, admins)
+  const collectionsToWipe = [
+    'developers',
+    'notifications',
+    'homeAds',
+    'reports',
+    'chatMessages',
+    'orders',
+    'sellerPayouts',
+    'vipOffers',
+    'vipCampaigns',
+    'vipMemberships',
+    'vipSupport',
+    'sellerSubscriptions',
+    'referrals',
+  ];
+  for (const colName of collectionsToWipe) {
+    await deleteCollectionDocs(collection(db, colName));
+  }
+
+  // 3. Clear admin's own test library history (saved, downloads, recent, following, unlockedApps)
+  for (const sub of ['saved', 'downloads', 'recent', 'following', 'unlockedApps']) {
+    await deleteCollectionDocs(collection(db, 'users', admin.uid, sub));
+  }
+
+  // 4. Wipe non-admin test user accounts & publicProfiles (preserving real Admin accounts)
+  if (includeUsers) {
+    const adminUids = new Set<string>([admin.uid]);
+    const usersSnap = await getDocs(query(collection(db, 'users'), limit(500))).catch(() => null);
+    if (usersSnap && !usersSnap.empty) {
+      for (const uDoc of usersSnap.docs) {
+        const uData = uDoc.data() as UserPrivate;
+        if (uData.role === 'admin' || isInitialAdminEmail(uData.email, true)) {
+          adminUids.add(uDoc.id);
+          continue;
+        }
+        for (const sub of ['saved', 'downloads', 'recent', 'following', 'rewards', 'unlockedApps']) {
+          await deleteCollectionDocs(collection(db, 'users', uDoc.id, sub));
+        }
+        await deleteDoc(uDoc.ref).then(() => { deletedDocs += 1; }).catch(() => {});
+      }
+    }
+
+    const pubSnap = await getDocs(query(collection(db, 'publicProfiles'), limit(500))).catch(() => null);
+    if (pubSnap && !pubSnap.empty) {
+      for (const pDoc of pubSnap.docs) {
+        if (adminUids.has(pDoc.id)) continue;
+        await deleteDoc(pDoc.ref).then(() => { deletedDocs += 1; }).catch(() => {});
+      }
+    }
+  }
+
+  // 5. Ensure categories remain intact
+  const catsSnap = await getDocs(query(collection(db, 'categories'), limit(1))).catch(() => null);
+  if (catsSnap && catsSnap.empty) {
+    const catBatch = writeBatch(db);
+    for (const cat of INITIAL_CATEGORIES) {
+      catBatch.set(doc(db, 'categories', cat.id), cat);
+    }
+    await catBatch.commit().catch(() => {});
+  }
+
+  // 6. Wipe local storage vault & server memory caches
+  const storageRes = await adminWipeServerStorage();
+
+  return {
+    deletedDocs,
+    deletedFiles: storageRes.deletedFiles,
+  };
 }

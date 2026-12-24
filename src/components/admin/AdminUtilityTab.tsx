@@ -13,6 +13,8 @@ import {
   Check,
   ShieldCheck,
   AlertCircle,
+  Trash2,
+  Loader2,
 } from 'lucide-react';
 import { CURRENCY_MAP, type PlatformSettings } from '../../lib/platformSettings';
 import {
@@ -27,15 +29,25 @@ interface AdminUtilityTabProps {
   appCount: number;
   userCount: number;
   onOpenSettings: () => void;
+  onWipeAllData?: () => Promise<{ deletedDocs: number; deletedFiles: number }>;
 }
 
-export function AdminUtilityTab({ settings, appCount, userCount, onOpenSettings }: AdminUtilityTabProps) {
+export function AdminUtilityTab({
+  settings,
+  appCount,
+  userCount,
+  onOpenSettings,
+  onWipeAllData,
+}: AdminUtilityTabProps) {
   const currency = CURRENCY_MAP[settings.currencyCode] || CURRENCY_MAP.USD;
   const [storage, setStorage] = useState<StorageVaultStatus | null>(null);
   const [webhooks, setWebhooks] = useState<WebhookDiagnosticsStatus | null>(null);
   const [loadingDiag, setLoadingDiag] = useState(false);
   const [diagError, setDiagError] = useState('');
   const [copiedEndpoint, setCopiedEndpoint] = useState('');
+  const [confirmWipe, setConfirmWipe] = useState(false);
+  const [wiping, setWiping] = useState(false);
+  const [wipeNotice, setWipeNotice] = useState('');
 
   const loadDiagnostics = useCallback(async () => {
     setLoadingDiag(true);
@@ -355,6 +367,81 @@ export function AdminUtilityTab({ settings, appCount, userCount, onOpenSettings 
           ))}
         </div>
       </div>
+
+      {/* Official Launch Clean Reset */}
+      {onWipeAllData && (
+        <div className="p-5 sm:p-6 rounded-2xl bg-[#191318] border border-red-500/30 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-bold text-red-300 flex items-center gap-2">
+                <Trash2 className="w-4 h-4 shrink-0" />
+                Wipe All Test Data &amp; Start Official Production
+              </h3>
+              <p className="text-xs text-[#D1D5DB]/80 mt-1 leading-relaxed">
+                Removes all seeded or test apps, studios, non-admin test accounts, ads, notifications, chats, payouts, orders, VIP offers, and stored APK files so the marketplace begins 100% clean with real data.
+              </p>
+            </div>
+            {!confirmWipe && (
+              <button
+                type="button"
+                onClick={() => {
+                  setWipeNotice('');
+                  setConfirmWipe(true);
+                }}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-red-500/15 hover:bg-red-500/25 border border-red-500/40 text-xs font-bold text-red-300 transition-colors shrink-0"
+              >
+                <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                Wipe All Data
+              </button>
+            )}
+          </div>
+
+          {wipeNotice && (
+            <div className="p-3 rounded-xl bg-emerald-500/15 border border-emerald-500/35 text-xs text-emerald-300 font-medium">
+              {wipeNotice}
+            </div>
+          )}
+
+          {confirmWipe && (
+            <div className="p-3.5 rounded-xl bg-red-500/10 border border-red-500/35 flex flex-wrap items-center justify-between gap-3">
+              <p className="text-xs text-red-200 font-medium">
+                Are you sure? This permanently deletes all marketplace data (your Admin account &amp; settings stay safe).
+              </p>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={wiping}
+                  onClick={async () => {
+                    setWiping(true);
+                    try {
+                      const res = await onWipeAllData();
+                      setConfirmWipe(false);
+                      setWipeNotice(
+                        `Cleared ${res.deletedDocs} database records and ${res.deletedFiles} stored files. Platform is now clean for real data.`
+                      );
+                      await loadDiagnostics();
+                    } finally {
+                      setWiping(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-red-500 hover:bg-red-400 text-white text-xs font-bold transition-colors disabled:opacity-60"
+                >
+                  {wiping ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
+                  {wiping ? 'Wiping…' : 'Confirm Wipe'}
+                </button>
+                <button
+                  type="button"
+                  disabled={wiping}
+                  onClick={() => setConfirmWipe(false)}
+                  className="px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-xs font-semibold text-[#D1D5DB]"
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }
