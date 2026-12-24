@@ -35,7 +35,6 @@ service cloud.firestore {
 
     function isAdmin() {
       return isSignedIn() && (
-        request.auth.token.email == 'youngblizz74@gmail.com' ||
         (isVerified() && request.auth.token.email == 'youngblizz74@gmail.com') ||
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
@@ -1393,10 +1392,24 @@ service cloud.firestore {
         (resource != null && (resource.data.buyerUid == request.auth.uid || resource.data.developerOwnerUid == request.auth.uid))
       );
       allow create: if isSignedIn() && isValidId(orderId)
-        && incoming().buyerUid == request.auth.uid;
+        && incoming().buyerUid == request.auth.uid
+        && (!('id' in incoming()) || incoming().id == orderId)
+        && (!('status' in incoming()) || incoming().status in ['pending', 'processing', 'completed', 'paid', 'failed', 'cancelled'])
+        && (!('amount' in incoming()) || (incoming().amount is number && incoming().amount >= 0))
+        && (!('amountUsd' in incoming()) || (incoming().amountUsd is number && incoming().amountUsd >= 0))
+        && (!('totalAmount' in incoming()) || (incoming().totalAmount is number && incoming().totalAmount >= 0))
+        && (!('createdAt' in incoming()) || incoming().createdAt == request.time);
       allow update: if isAdmin();
       allow delete: if isAdmin();
     }
+
+    // Server-only persistence collections (Admin SDK only; never accessible from clients)
+    match /serverCheckoutLedger/{docId} { allow read, write: if false; }
+    match /serverOrderLedger/{docId} { allow read, write: if false; }
+    match /serverSellerLedger/{docId} { allow read, write: if false; }
+    match /serverMobileMoneyTxs/{docId} { allow read, write: if false; }
+    match /serverWebhookEvents/{docId} { allow read, write: if false; }
+    match /serverAdminOtps/{docId} { allow read, write: if false; }
 
     // Global Platform Settings (display currency, commission, access toggles)
     match /platformSettings/{docId} {
