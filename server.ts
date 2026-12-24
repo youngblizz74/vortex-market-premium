@@ -28,31 +28,42 @@ import type {
   VipTier,
 } from './src/types/marketplace.ts';
 
+import {
+  cleanEnvValue as sharedCleanEnvValue,
+  firebaseConfig,
+  getAuthorizedAdminEmail,
+  hasStrictLivePaymentsOnly,
+  isAuthorizedAdminEmail,
+  DOWNLOAD_SECRET,
+  IS_PROD,
+} from './server/config.ts';
+import {
+  escapeHtmlBasic as sharedEscapeHtmlBasic,
+  hashOtpCode,
+  isVerifiedAdminUser,
+  signDownloadToken,
+  signVipPayload,
+  verifyDownloadToken,
+  verifyVipPayload,
+  type VerifiedAuthUser,
+} from './server/security.ts';
+import {
+  PersistentLedger,
+  fetchMobileMoneyTx,
+  fetchRecentWebhookEvents,
+  getPersistenceMode,
+  persistMobileMoneyTx,
+  persistWebhookEvent,
+  persistentAdminOtpStore,
+} from './server/persistence.ts';
+
 dotenv.config();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
-const IS_PROD = process.env.NODE_ENV === 'production';
-
-// Load Firebase projectId & firestoreDatabaseId from firebase-applet-config.json
-let firebaseProjectId = 'regal-fulcrum-w4flp';
-let firestoreDatabaseId = '(default)';
-try {
-  const cfgPath = path.resolve(__dirname, 'firebase-applet-config.json');
-  if (fs.existsSync(cfgPath)) {
-    const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf-8'));
-    if (typeof parsed.projectId === 'string' && parsed.projectId.length > 0) {
-      firebaseProjectId = parsed.projectId;
-    }
-    if (typeof parsed.firestoreDatabaseId === 'string' && parsed.firestoreDatabaseId.length > 0) {
-      firestoreDatabaseId = parsed.firestoreDatabaseId;
-    }
-  }
-} catch {
-  // Fall back to default project ID if config unreadable
-}
+const { projectId: firebaseProjectId, firestoreDatabaseId } = firebaseConfig;
 
 type FsRestValue = {
   stringValue?: string;
@@ -119,20 +130,12 @@ async function fetchPublicFirestorePlanDoc(
   }
 }
 
-// Signing secret for temporary download URLs (ephemeral fallback if unset)
-const DOWNLOAD_SECRET =
-  process.env.DOWNLOAD_TOKEN_SECRET && process.env.DOWNLOAD_TOKEN_SECRET.length >= 16
-    ? process.env.DOWNLOAD_TOKEN_SECRET
-    : crypto.randomBytes(32).toString('hex');
-
-const VIP_RECEIPT_SECRET =
-  process.env.VIP_RECEIPT_SECRET && process.env.VIP_RECEIPT_SECRET.length >= 16
-    ? process.env.VIP_RECEIPT_SECRET
-    : DOWNLOAD_SECRET;
+export { signVipPayload, verifyVipPayload };
 
 const MAX_LEDGER_ENTRIES = 2000;
-const processedCheckoutLedger = new Map<string, { statusCode: number; body: Record<string, unknown> }>();
-const processedOrderLedger = new Map<string, { statusCode: number; body: Record<string, unknown> }>();
+const checkoutLedger = new PersistentLedger('serverCheckoutLedger', MAX_LEDGER_ENTRIES);
+const orderLedger = new PersistentLedger('serverOrderLedger', MAX_LEDGER_ENTRIES);
+const sellerLedger = new PersistentLedger('serverSellerLedger', MAX_LEDGER_ENTRIES);
 
 function setBoundedLedger<T>(map: Map<string, T>, key: string, value: T): void {
   if (map.size >= MAX_LEDGER_ENTRIES && !map.has(key)) {
@@ -142,36 +145,6 @@ function setBoundedLedger<T>(map: Map<string, T>, key: string, value: T): void {
     }
   }
   map.set(key, value);
-}
-
-export function signVipPayload(payload: Record<string, unknown>): string {
-  const encoded = Buffer.from(JSON.stringify(payload), 'utf-8').toString('base64url');
-  const sig = crypto.createHmac('sha256', VIP_RECEIPT_SECRET).update(encoded).digest('base64url');
-  return `${encoded}.${sig}`;
-}
-
-export function verifyVipPayload<T extends Record<string, unknown>>(token: string): T | null {
-  if (typeof token !== 'string' || !token.includes('.')) return null;
-  const parts = token.split('.');
-  if (parts.length !== 2) return null;
-  const expectedSig = crypto
-    .createHmac('sha256', VIP_RECEIPT_SECRET)
-    .update(parts[0])
-    .digest('base64url');
-  const actualBuf = Buffer.from(parts[1], 'utf-8');
-  const expectedBuf = Buffer.from(expectedSig, 'utf-8');
-  if (actualBuf.length !== expectedBuf.length) return null;
-  if (!crypto.timingSafeEqual(actualBuf, expectedBuf)) return null;
-
-  try {
-    const data = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf-8')) as T & { exp?: number };
-    if (typeof data.exp === 'number' && Date.now() > data.exp) {
-      return null;
-    }
-    return data;
-  } catch {
-    return null;
-  }
 }
 
 function verifyMembershipProofForUid(
@@ -368,11 +341,7 @@ async function getGooglePublicCerts(): Promise<Record<string, string>> {
   return cachedCerts;
 }
 
-interface VerifiedAuthUser {
-  uid: string;
-  email?: string;
-  emailVerified: boolean;
-}
+// VerifiedAuthUser interface is imported from ./server/security.ts
 
 function base64UrlDecode(segment: string): Buffer {
   const padded = segment.replace(/-/g, '+').replace(/_/g, '/');
@@ -448,56 +417,7 @@ async function requireAuth(req: AuthedRequest, res: Response, next: NextFunction
   next();
 }
 
-// HMAC-signed download token helpers
-function signDownloadToken(payload: {
-  storageId: string;
-  fileName: string;
-  sha256: string;
-  exp: number;
-}): string {
-  const encoded = Buffer.from(JSON.stringify(payload), 'utf-8').toString('base64url');
-  const sig = crypto.createHmac('sha256', DOWNLOAD_SECRET).update(encoded).digest('base64url');
-  return `${encoded}.${sig}`;
-}
-
-function verifyDownloadToken(token: string): {
-  storageId: string;
-  fileName: string;
-  sha256: string;
-  exp: number;
-} | null {
-  const parts = token.split('.');
-  if (parts.length !== 2) return null;
-  const expectedSig = crypto
-    .createHmac('sha256', DOWNLOAD_SECRET)
-    .update(parts[0])
-    .digest('base64url');
-  const actualBuf = Buffer.from(parts[1], 'utf-8');
-  const expectedBuf = Buffer.from(expectedSig, 'utf-8');
-  if (actualBuf.length !== expectedBuf.length) return null;
-  if (!crypto.timingSafeEqual(actualBuf, expectedBuf)) return null;
-
-  try {
-    const data = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf-8')) as {
-      storageId?: string;
-      fileName?: string;
-      sha256?: string;
-      exp?: number;
-    };
-    if (!data.storageId || !data.fileName || !data.sha256 || typeof data.exp !== 'number') {
-      return null;
-    }
-    if (Date.now() > data.exp) return null;
-    return {
-      storageId: data.storageId,
-      fileName: data.fileName,
-      sha256: data.sha256,
-      exp: data.exp,
-    };
-  } catch {
-    return null;
-  }
-}
+// HMAC-signed download token helpers are imported from ./server/security.ts
 
 // File upload validation (Multer)
 const MAX_APK_SIZE_BYTES = 500 * 1024 * 1024; // 500 MB (matches Firestore rules)
@@ -1035,7 +955,12 @@ app.use('/api', apiLimiter);
 
 // Health check
 app.get('/api/health', (_req, res) => {
-  res.json({ status: 'ok', packagesAvailable: showcaseIntegrityMap.size });
+  res.json({
+    status: 'ok',
+    packagesAvailable: showcaseIntegrityMap.size,
+    persistenceMode: getPersistenceMode(),
+    strictLivePayments: hasStrictLivePaymentsOnly(),
+  });
 });
 
 // HarakaPay API Gateway Integration endpoint (live server-side proxy)
@@ -1084,12 +1009,7 @@ function normalizeHarakaPayPhone(rawPhone: string): string | null {
 }
 
 function isVerifiedAdminRequest(req: AuthedRequest): boolean {
-  const adminEmail = (process.env.ADMIN_EMAIL || 'youngblizz74@gmail.com').trim().toLowerCase();
-  return (
-    Boolean(req.user?.emailVerified) &&
-    typeof req.user?.email === 'string' &&
-    req.user.email.trim().toLowerCase() === adminEmail
-  );
+  return isVerifiedAdminUser(req.user);
 }
 
 function convertToTzsAmount(amount: number, currency: string): number {
@@ -1249,7 +1169,7 @@ app.post('/api/payments/harakapay/charge', requireAuth, async (req: AuthedReques
       createdAtMs: Date.now(),
       expiresAtMs: Date.now() + MOBILE_MONEY_TX_TTL_MS,
     };
-    setBoundedLedger(mobileMoneyTxMap, txId, record);
+    saveMobileMoneyTx(txId, record);
 
     res.json({
       success: true,
@@ -2415,7 +2335,7 @@ const vipCheckoutVerifySchema = z.object({
   sandboxReference: z.string().max(120).optional(),
 });
 
-app.post('/api/vip/checkout/verify', requireAuth, (req: AuthedRequest, res: Response) => {
+app.post('/api/vip/checkout/verify', requireAuth, async (req: AuthedRequest, res: Response) => {
   const parsed = vipCheckoutVerifySchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Invalid payment verification payload.' });
@@ -2450,8 +2370,16 @@ app.post('/api/vip/checkout/verify', requireAuth, (req: AuthedRequest, res: Resp
     return;
   }
 
+  if (hasStrictLivePaymentsOnly() && !simulateFailure) {
+    res.status(409).json({
+      error:
+        'STRICT_LIVE_PAYMENTS is enabled: VIP membership proof can only be issued after gateway-verified payment confirmation.',
+    });
+    return;
+  }
+
   const ledgerKey = `${req.user!.uid}:${intent.idempotencyKey}:${Boolean(simulateFailure)}`;
-  const cached = processedCheckoutLedger.get(ledgerKey);
+  const cached = await checkoutLedger.get(ledgerKey);
   if (cached) {
     res.status(cached.statusCode).json(cached.body);
     return;
@@ -2475,7 +2403,7 @@ app.post('/api/vip/checkout/verify', requireAuth, (req: AuthedRequest, res: Resp
       }),
       failureReason: 'Payment declined by sandbox processor. VIP membership was NOT activated.',
     };
-    setBoundedLedger(processedCheckoutLedger, ledgerKey, { statusCode: 402, body: failedBody });
+    await checkoutLedger.set(ledgerKey, { statusCode: 402, body: failedBody });
     res.status(402).json(failedBody);
     return;
   }
@@ -2531,7 +2459,7 @@ app.post('/api/vip/checkout/verify', requireAuth, (req: AuthedRequest, res: Resp
     verifiedAtMs: nowMs,
   };
 
-  setBoundedLedger(processedCheckoutLedger, ledgerKey, { statusCode: 200, body: okBody });
+  await checkoutLedger.set(ledgerKey, { statusCode: 200, body: okBody });
   void sendWhatsAppPaymentAlert({
     kind: 'VIP Membership',
     itemTitle: `${intent.planName || 'VIP Plan'} (${intent.durationMonths || 1} mo)`,
@@ -2610,7 +2538,7 @@ const vipOrderCompleteSchema = z.object({
   simulateFailure: z.boolean().optional(),
 });
 
-app.post('/api/vip/orders/complete', requireAuth, (req: AuthedRequest, res: Response) => {
+app.post('/api/vip/orders/complete', requireAuth, async (req: AuthedRequest, res: Response) => {
   const parsed = vipOrderCompleteSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Invalid VIP order completion request.' });
@@ -2645,7 +2573,7 @@ app.post('/api/vip/orders/complete', requireAuth, (req: AuthedRequest, res: Resp
   }
 
   const ledgerKey = `${req.user!.uid}:${idempotencyKey}`;
-  const cached = processedOrderLedger.get(ledgerKey);
+  const cached = await orderLedger.get(ledgerKey);
   if (cached) {
     res.status(cached.statusCode).json(cached.body);
     return;
@@ -2653,7 +2581,7 @@ app.post('/api/vip/orders/complete', requireAuth, (req: AuthedRequest, res: Resp
 
   if (simulateFailure) {
     const failedBody = { error: 'Product checkout payment declined by sandbox processor.' };
-    setBoundedLedger(processedOrderLedger, ledgerKey, { statusCode: 402, body: failedBody });
+    await orderLedger.set(ledgerKey, { statusCode: 402, body: failedBody });
     res.status(402).json(failedBody);
     return;
   }
@@ -2707,7 +2635,7 @@ app.post('/api/vip/orders/complete', requireAuth, (req: AuthedRequest, res: Resp
     status: 'completed',
   };
 
-  setBoundedLedger(processedOrderLedger, ledgerKey, { statusCode: 200, body: okBody });
+  await orderLedger.set(ledgerKey, { statusCode: 200, body: okBody });
   void sendWhatsAppPaymentAlert({
     kind: 'Product Purchase',
     itemTitle: quote.appId,
@@ -2749,7 +2677,7 @@ const SELLER_SERVER_PLANS: Record<
   },
 };
 
-const processedSellerLedger = new Map<string, { statusCode: number; body: Record<string, unknown> }>();
+// Seller subscription idempotency uses Firestore-backed sellerLedger above
 
 const sellerCheckoutCreateSchema = z.object({
   planId: z.string().min(1).max(64),
@@ -2837,7 +2765,7 @@ const sellerCheckoutVerifySchema = z.object({
   simulateFailure: z.boolean().optional(),
 });
 
-app.post('/api/seller/subscription/verify', requireAuth, (req: AuthedRequest, res: Response) => {
+app.post('/api/seller/subscription/verify', requireAuth, async (req: AuthedRequest, res: Response) => {
   const parsed = sellerCheckoutVerifySchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Invalid seller payment verification payload.' });
@@ -2864,8 +2792,16 @@ app.post('/api/seller/subscription/verify', requireAuth, (req: AuthedRequest, re
     return;
   }
 
+  if (hasStrictLivePaymentsOnly() && !simulateFailure) {
+    res.status(409).json({
+      error:
+        'STRICT_LIVE_PAYMENTS is enabled: Seller subscription proof can only be issued after gateway-verified payment confirmation.',
+    });
+    return;
+  }
+
   const ledgerKey = `${req.user!.uid}:${intent.idempotencyKey}:${Boolean(simulateFailure)}`;
-  const cached = processedSellerLedger.get(ledgerKey);
+  const cached = await sellerLedger.get(ledgerKey);
   if (cached) {
     res.status(cached.statusCode).json(cached.body);
     return;
@@ -2880,7 +2816,7 @@ app.post('/api/seller/subscription/verify', requireAuth, (req: AuthedRequest, re
       transactionRef,
       failureReason: 'Payment declined by sandbox processor. Seller Subscription was NOT activated.',
     };
-    setBoundedLedger(processedSellerLedger, ledgerKey, { statusCode: 402, body: failedBody });
+    await sellerLedger.set(ledgerKey, { statusCode: 402, body: failedBody });
     res.status(402).json(failedBody);
     return;
   }
@@ -2909,7 +2845,7 @@ app.post('/api/seller/subscription/verify', requireAuth, (req: AuthedRequest, re
     transactionRef,
     verificationProof,
   };
-  setBoundedLedger(processedSellerLedger, ledgerKey, { statusCode: 200, body: okBody });
+  await sellerLedger.set(ledgerKey, { statusCode: 200, body: okBody });
   void sendWhatsAppPaymentAlert({
     kind: 'Seller Subscription',
     itemTitle: intent.planName || 'Seller Plan',
@@ -3169,6 +3105,11 @@ interface MobileMoneyTxRecord {
 const MOBILE_MONEY_TX_TTL_MS = 5 * 60 * 1000;
 const mobileMoneyTxMap = new Map<string, MobileMoneyTxRecord>();
 
+function saveMobileMoneyTx(txId: string, record: MobileMoneyTxRecord): void {
+  setBoundedLedger(mobileMoneyTxMap, txId, record);
+  void persistMobileMoneyTx(record);
+}
+
 const MOBILE_MONEY_CARRIER_MAP: Array<{
   match: string[];
   code: string;
@@ -3322,14 +3263,16 @@ interface WebhookLogEntry {
 const webhookEventsLog: WebhookLogEntry[] = [];
 
 function recordWebhookEvent(entry: Omit<WebhookLogEntry, 'id' | 'receivedAt'>): void {
-  webhookEventsLog.unshift({
+  const event: WebhookLogEntry = {
     id: `wh-${crypto.randomUUID().slice(0, 8)}`,
     receivedAt: new Date().toISOString(),
     ...entry,
-  });
+  };
+  webhookEventsLog.unshift(event);
   if (webhookEventsLog.length > 50) {
     webhookEventsLog.length = 50;
   }
+  void persistWebhookEvent(event);
 }
 
 app.get('/api/payments/gateways/status', (_req, res) => {
@@ -3385,7 +3328,12 @@ app.get('/api/payments/gateways/status', (_req, res) => {
   });
 });
 
-app.get('/api/payments/webhooks/status', requireAuth, (_req: AuthedRequest, res: Response) => {
+app.get('/api/payments/webhooks/status', requireAuth, async (req: AuthedRequest, res: Response) => {
+  if (!isVerifiedAdminRequest(req)) {
+    res.status(403).json({ error: 'Administrator access required.' });
+    return;
+  }
+  const persisted = await fetchRecentWebhookEvents(20);
   res.json({
     webhooks: {
       harakapay: {
@@ -3415,11 +3363,16 @@ app.get('/api/payments/webhooks/status', requireAuth, (_req: AuthedRequest, res:
         ),
       },
     },
-    recentEvents: webhookEventsLog.slice(0, 20),
+    persistenceMode: getPersistenceMode(),
+    recentEvents: persisted && persisted.length > 0 ? persisted : webhookEventsLog.slice(0, 20),
   });
 });
 
-app.get('/api/storage/status', requireAuth, async (_req: AuthedRequest, res: Response) => {
+app.get('/api/storage/status', requireAuth, async (req: AuthedRequest, res: Response) => {
+  if (!isVerifiedAdminRequest(req)) {
+    res.status(403).json({ error: 'Administrator access required.' });
+    return;
+  }
   try {
     const gcsBucketName = cleanEnvValue(process.env.GCS_BUCKET_NAME);
     const publicStorageBaseUrl = cleanEnvValue(process.env.PUBLIC_STORAGE_BASE_URL);
@@ -3599,7 +3552,7 @@ app.post(
           createdAtMs: nowMs,
           expiresAtMs: nowMs + MOBILE_MONEY_TX_TTL_MS,
         };
-        setBoundedLedger(mobileMoneyTxMap, txId, liveRecord);
+        saveMobileMoneyTx(txId, liveRecord);
 
         res.json({
           txId,
@@ -3753,7 +3706,7 @@ app.post(
           createdAtMs: nowMs,
           expiresAtMs: nowMs + MOBILE_MONEY_TX_TTL_MS,
         };
-        setBoundedLedger(mobileMoneyTxMap, txId, liveRecord);
+        saveMobileMoneyTx(txId, liveRecord);
 
         res.json({
           txId,
@@ -3835,7 +3788,7 @@ app.post(
           createdAtMs: nowMs,
           expiresAtMs: nowMs + MOBILE_MONEY_TX_TTL_MS,
         };
-        setBoundedLedger(mobileMoneyTxMap, txId, liveRecord);
+        saveMobileMoneyTx(txId, liveRecord);
 
         res.json({
           txId,
@@ -3878,7 +3831,7 @@ app.post(
       createdAtMs: nowMs,
       expiresAtMs: nowMs + MOBILE_MONEY_TX_TTL_MS,
     };
-    setBoundedLedger(mobileMoneyTxMap, txId, sandboxRecord);
+    saveMobileMoneyTx(txId, sandboxRecord);
 
     res.json({
       txId,
@@ -4089,7 +4042,14 @@ app.post(
 
 app.get('/api/payments/mobile-money/status/:txId', requireAuth, async (req: AuthedRequest, res: Response) => {
   const txId = String(req.params.txId || '');
-  const record = mobileMoneyTxMap.get(txId);
+  let record = mobileMoneyTxMap.get(txId);
+  if (!record) {
+    const persisted = await fetchMobileMoneyTx<MobileMoneyTxRecord>(txId);
+    if (persisted) {
+      setBoundedLedger(mobileMoneyTxMap, txId, persisted);
+      record = persisted;
+    }
+  }
   if (!record || record.uid !== req.user!.uid) {
     res.status(404).json({ error: 'Payment request not found.' });
     return;
@@ -4167,7 +4127,14 @@ app.post('/api/payments/mobile-money/sandbox-confirm', requireAuth, async (req: 
     res.status(400).json({ error: 'Enter a valid 4-digit confirmation PIN.' });
     return;
   }
-  const record = mobileMoneyTxMap.get(parsed.data.txId);
+  let record = mobileMoneyTxMap.get(parsed.data.txId);
+  if (!record) {
+    const persisted = await fetchMobileMoneyTx<MobileMoneyTxRecord>(parsed.data.txId);
+    if (persisted) {
+      setBoundedLedger(mobileMoneyTxMap, parsed.data.txId, persisted);
+      record = persisted;
+    }
+  }
   if (!record || record.uid !== req.user!.uid) {
     res.status(404).json({ error: 'Payment request not found.' });
     return;
@@ -4560,23 +4527,7 @@ app.post('/api/payments/webhook/paypal', (req: Request, res: Response) => {
 
 // ================== ADMIN PASSWORD RECOVERY OTP (RESTRICTED TO ADMIN EMAIL ONLY) ==================
 
-const ADMIN_OTP_SECRET =
-  process.env.ADMIN_OTP_SECRET && process.env.ADMIN_OTP_SECRET.length >= 16
-    ? process.env.ADMIN_OTP_SECRET
-    : DOWNLOAD_SECRET;
-
-const DEFAULT_ADMIN_EMAIL = 'youngblizz74@gmail.com';
-const ADMIN_EMAIL_FORMAT_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-
-function getAuthorizedAdminEmail(): string {
-  const candidate = cleanEnvValue(process.env.ADMIN_EMAIL).trim().toLowerCase();
-  return ADMIN_EMAIL_FORMAT_REGEX.test(candidate) ? candidate : DEFAULT_ADMIN_EMAIL;
-}
-
-function isAuthorizedAdminEmail(email: string): boolean {
-  const normalized = email.trim().toLowerCase();
-  return normalized === DEFAULT_ADMIN_EMAIL || normalized === getAuthorizedAdminEmail();
-}
+// Admin email, OTP secret, and hashing helpers are imported from ./server/config.ts and ./server/security.ts
 
 function getOtpEmailProviderMode(): 'resend' | 'sendgrid' | 'unconfigured' {
   if (cleanEnvValue(process.env.RESEND_API_KEY)) return 'resend';
@@ -4589,23 +4540,6 @@ function maskEmailAddress(email: string): string {
   if (!local || !domain) return '***';
   if (local.length <= 2) return `${local[0] || '*'}*@${domain}`;
   return `${local[0]}${'*'.repeat(Math.min(Math.max(local.length - 2, 3), 8))}${local[local.length - 1]}@${domain}`;
-}
-
-interface AdminOtpRecord {
-  email: string;
-  codeHash: string;
-  expiresAtMs: number;
-  cooldownUntilMs: number;
-  attemptsLeft: number;
-}
-
-const adminOtpStore = new Map<string, AdminOtpRecord>();
-
-function hashOtpCode(email: string, code: string): string {
-  return crypto
-    .createHmac('sha256', ADMIN_OTP_SECRET)
-    .update(`admin_otp:${email}:${code}`)
-    .digest('hex');
 }
 
 async function sendTransactionalEmail(params: {
@@ -4731,7 +4665,7 @@ app.post('/api/notifications/email', requireAuth, async (req: AuthedRequest, res
     return;
   }
   const callerEmail = (req.user?.email || '').trim().toLowerCase();
-  const isAdminCaller = isAuthorizedAdminEmail(callerEmail);
+  const isAdminCaller = isVerifiedAdminRequest(req);
   const targetEmail = parsed.data.recipientEmail.trim().toLowerCase();
 
   // Only verified admin can dispatch emails to third parties; regular users can only trigger self-receipts
@@ -4895,9 +4829,9 @@ app.post('/api/admin/system/wipe-storage', requireAuth, async (req: AuthedReques
 
   showcaseIntegrityMap.clear();
   webhookEventsLog.length = 0;
-  processedCheckoutLedger.clear();
-  processedOrderLedger.clear();
-  processedSellerLedger.clear();
+  checkoutLedger.clearMemory();
+  orderLedger.clearMemory();
+  sellerLedger.clearMemory();
   mobileMoneyTxMap.clear();
   apkUploadSessions.clear();
   publicPlanDocCache.clear();
@@ -4955,7 +4889,7 @@ app.post('/api/auth/admin-otp/request', adminOtpRequestLimiter, async (req: Requ
 
   const targetAdminEmail = requestedEmail;
   const nowMs = Date.now();
-  const existing = adminOtpStore.get(targetAdminEmail);
+  const existing = await persistentAdminOtpStore.get(targetAdminEmail);
   if (existing && existing.cooldownUntilMs > nowMs) {
     const waitSec = Math.ceil((existing.cooldownUntilMs - nowMs) / 1000);
     res.status(429).json({
@@ -4981,7 +4915,7 @@ app.post('/api/auth/admin-otp/request', adminOtpRequestLimiter, async (req: Requ
     return;
   }
 
-  adminOtpStore.set(targetAdminEmail, {
+  await persistentAdminOtpStore.set(targetAdminEmail, {
     email: targetAdminEmail,
     codeHash: hashOtpCode(targetAdminEmail, otpCode),
     expiresAtMs: nowMs + 10 * 60_000,
@@ -5004,7 +4938,7 @@ const adminOtpVerifySchema = z.object({
   code: z.string().trim().regex(/^\d{6}$/, 'Enter all 6 digits of the OTP code.'),
 });
 
-app.post('/api/auth/admin-otp/verify', adminOtpVerifyLimiter, (req: Request, res: Response) => {
+app.post('/api/auth/admin-otp/verify', adminOtpVerifyLimiter, async (req: Request, res: Response) => {
   const parsed = adminOtpVerifySchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Enter a valid email and 6-digit OTP code.' });
@@ -5021,9 +4955,9 @@ app.post('/api/auth/admin-otp/verify', adminOtpVerifyLimiter, (req: Request, res
     return;
   }
 
-  const record = adminOtpStore.get(requestedEmail);
+  const record = await persistentAdminOtpStore.get(requestedEmail);
   if (!record || Date.now() > record.expiresAtMs) {
-    adminOtpStore.delete(requestedEmail);
+    await persistentAdminOtpStore.delete(requestedEmail);
     res.status(400).json({
       error: 'OTP code has expired or was not requested. Request a new code.',
     });
@@ -5031,7 +4965,7 @@ app.post('/api/auth/admin-otp/verify', adminOtpVerifyLimiter, (req: Request, res
   }
 
   if (record.attemptsLeft <= 0) {
-    adminOtpStore.delete(adminEmail);
+    await persistentAdminOtpStore.delete(requestedEmail);
     res.status(429).json({
       error: 'Too many invalid attempts. Please request a new OTP code.',
     });
@@ -5039,38 +4973,39 @@ app.post('/api/auth/admin-otp/verify', adminOtpVerifyLimiter, (req: Request, res
   }
 
   const expectedBuf = Buffer.from(record.codeHash, 'hex');
-  const actualBuf = Buffer.from(hashOtpCode(adminEmail, parsed.data.code), 'hex');
+  const actualBuf = Buffer.from(hashOtpCode(requestedEmail, parsed.data.code), 'hex');
 
   if (expectedBuf.length !== actualBuf.length || !crypto.timingSafeEqual(expectedBuf, actualBuf)) {
-    record.attemptsLeft -= 1;
-    if (record.attemptsLeft <= 0) {
-      adminOtpStore.delete(adminEmail);
+    const nextAttempts = record.attemptsLeft - 1;
+    if (nextAttempts <= 0) {
+      await persistentAdminOtpStore.delete(requestedEmail);
       res.status(429).json({
         error: 'Too many invalid attempts. Request a fresh OTP code.',
         attemptsLeft: 0,
       });
       return;
     }
+    await persistentAdminOtpStore.set(requestedEmail, { ...record, attemptsLeft: nextAttempts });
     res.status(400).json({
-      error: `Incorrect OTP code. ${record.attemptsLeft} attempt(s) remaining.`,
-      attemptsLeft: record.attemptsLeft,
+      error: `Incorrect OTP code. ${nextAttempts} attempt(s) remaining.`,
+      attemptsLeft: nextAttempts,
     });
     return;
   }
 
   // Single-use token: delete immediately on success
-  adminOtpStore.delete(adminEmail);
+  await persistentAdminOtpStore.delete(requestedEmail);
   const resetTicket = signVipPayload({
     kind: 'admin_otp_verified',
-    email: adminEmail,
+    email: requestedEmail,
     exp: Date.now() + 5 * 60_000,
   });
 
   res.json({
     verified: true,
-    email: adminEmail,
+    email: requestedEmail,
     resetTicket,
-    message: `OTP verified for ${adminEmail}. Sending password reset instructions.`,
+    message: `OTP verified for ${requestedEmail}. Sending password reset instructions.`,
   });
 });
 
