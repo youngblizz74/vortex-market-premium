@@ -1,22 +1,18 @@
 import { useEffect, useState } from 'react';
-import { Download, X, Smartphone, Share } from 'lucide-react';
+import { Download, X, Smartphone, Share, Monitor } from 'lucide-react';
+import { openInstallGuideModal, usePWAInstall } from '../lib/pwaInstall';
 
-type InstallPromptEvent = Event & {
-  prompt: () => Promise<void>;
-  userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform?: string }>;
-};
-
-const DISMISS_KEY = 'vortex_install_dismissed_at';
 const DISMISS_DAYS = 7;
 
-function isStandalone() {
-  return window.matchMedia('(display-mode: standalone)').matches ||
-    (window.navigator as Navigator & { standalone?: boolean }).standalone === true;
+function getDismissKey(appMode: 'admin' | 'user') {
+  return appMode === 'admin'
+    ? 'vortex_install_dismissed_at_admin'
+    : 'vortex_install_dismissed_at_user';
 }
 
-function wasRecentlyDismissed() {
+function wasRecentlyDismissed(appMode: 'admin' | 'user') {
   try {
-    const dismissedAt = Number(localStorage.getItem(DISMISS_KEY) || 0);
+    const dismissedAt = Number(localStorage.getItem(getDismissKey(appMode)) || 0);
     return dismissedAt > 0 && Date.now() - dismissedAt < DISMISS_DAYS * 24 * 60 * 60 * 1000;
   } catch {
     return false;
@@ -27,96 +23,169 @@ interface InstallAppBannerProps {
   appMode?: 'admin' | 'user';
 }
 
+export function GetAppButton({
+  appMode = 'user',
+  variant = 'header',
+}: {
+  appMode?: 'admin' | 'user';
+  variant?: 'header' | 'drawer';
+}) {
+  const { isInstallable, isInstalled, triggerInstall } = usePWAInstall();
+
+  if (isInstalled) return null;
+
+  const handleClick = async () => {
+    const outcome = await triggerInstall();
+    if (outcome === 'unavailable') {
+      openInstallGuideModal();
+    }
+  };
+
+  if (variant === 'drawer') {
+    return (
+      <button
+        type="button"
+        onClick={handleClick}
+        className="w-full flex items-center justify-between gap-3 px-3.5 py-3 rounded-xl text-xs font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/35 hover:bg-emerald-500/25 transition-colors"
+      >
+        <span className="flex items-center gap-2.5 min-w-0">
+          <Download className="w-4 h-4 text-emerald-400 shrink-0" />
+          <span className="truncate">
+            {appMode === 'admin' ? 'Get Blizz Admin App' : 'Get Vortex App'}
+          </span>
+        </span>
+        <span className="px-2 py-0.5 rounded-md bg-emerald-500 text-[#0D0F13] text-[10px] font-extrabold shrink-0">
+          {isInstallable ? 'INSTALL' : 'GET'}
+        </span>
+      </button>
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      onClick={handleClick}
+      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-[#0D0F13] text-[11px] font-extrabold transition-colors whitespace-nowrap shrink-0 shadow-sm"
+      title={appMode === 'admin' ? 'Install Blizz Admin App' : 'Install Vortex App'}
+    >
+      <Download className="w-3.5 h-3.5 shrink-0" />
+      <span>Get App</span>
+    </button>
+  );
+}
+
 export function InstallAppBanner({ appMode = 'user' }: InstallAppBannerProps) {
-  const appTitle = appMode === 'admin' ? 'Install Vortex Admin' : 'Install Vortex Market';
-  const appDescription = appMode === 'admin'
-    ? 'Add the Vortex Admin workspace to your home screen for quick, full-screen access.'
-    : 'Add Vortex to your home screen for a full-screen app experience.';
+  const { isInstallable, isInstalled, isIOS, triggerInstall } = usePWAInstall();
+  const appTitle = appMode === 'admin' ? 'Get Blizz Admin App' : 'Get Vortex Market App';
+  const appDescription =
+    appMode === 'admin'
+      ? 'Install Vortex Admin Console on your phone or desktop for instant full-screen access.'
+      : 'Install Vortex on your home screen for a fast, full-screen app experience.';
+
   const [showBanner, setShowBanner] = useState(false);
   const [showInstructions, setShowInstructions] = useState(false);
-  const [deferredPrompt, setDeferredPrompt] = useState<InstallPromptEvent | null>(null);
 
   useEffect(() => {
-    if (isStandalone()) return;
-
-    const onBeforeInstallPrompt = (event: Event) => {
-      event.preventDefault();
-      setDeferredPrompt(event as InstallPromptEvent);
-      if (!wasRecentlyDismissed()) setShowBanner(true);
-    };
-
-    const onInstalled = () => {
+    if (isInstalled) {
       setShowBanner(false);
       setShowInstructions(false);
-      setDeferredPrompt(null);
-      try { localStorage.removeItem(DISMISS_KEY); } catch { /* storage may be unavailable */ }
-    };
-
-    window.addEventListener('beforeinstallprompt', onBeforeInstallPrompt);
-    window.addEventListener('appinstalled', onInstalled);
-
-    // Some browsers (including iOS Safari) do not expose beforeinstallprompt.
-    // Show a gentle fallback so users can find the browser's own install action.
-    const timer = window.setTimeout(() => {
-      if (!wasRecentlyDismissed() && !isStandalone()) setShowBanner(true);
-    }, 2500);
-
-    return () => {
-      window.clearTimeout(timer);
-      window.removeEventListener('beforeinstallprompt', onBeforeInstallPrompt);
-      window.removeEventListener('appinstalled', onInstalled);
-    };
-  }, []);
-
-  const handleInstall = async () => {
-    if (!deferredPrompt) {
-      setShowInstructions(true);
       return;
     }
 
-    try {
-      await deferredPrompt.prompt();
-      const result = await deferredPrompt.userChoice;
-      if (result.outcome === 'accepted') setShowBanner(false);
-    } catch {
+    if (isInstallable && !wasRecentlyDismissed(appMode)) {
+      setShowBanner(true);
+    }
+
+    const timer = window.setTimeout(() => {
+      if (!isInstalled && !wasRecentlyDismissed(appMode)) {
+        setShowBanner(true);
+      }
+    }, 1400);
+
+    const onOpenGuide = () => {
       setShowInstructions(true);
-    } finally {
-      setDeferredPrompt(null);
+    };
+
+    window.addEventListener('vortex:open-install-guide', onOpenGuide);
+
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('vortex:open-install-guide', onOpenGuide);
+    };
+  }, [appMode, isInstallable, isInstalled]);
+
+  const handleInstall = async () => {
+    const outcome = await triggerInstall();
+    if (outcome === 'accepted') {
+      setShowBanner(false);
+      setShowInstructions(false);
+      try {
+        localStorage.removeItem(getDismissKey(appMode));
+      } catch {
+        /* storage may be unavailable */
+      }
+      return;
+    }
+    if (outcome === 'unavailable') {
+      setShowInstructions(true);
     }
   };
 
   const dismiss = () => {
     setShowBanner(false);
     setShowInstructions(false);
-    try { localStorage.setItem(DISMISS_KEY, String(Date.now())); } catch { /* storage may be unavailable */ }
+    try {
+      localStorage.setItem(getDismissKey(appMode), String(Date.now()));
+    } catch {
+      /* storage may be unavailable */
+    }
   };
 
-  if (!showBanner && !showInstructions) return null;
+  if (isInstalled || (!showBanner && !showInstructions)) return null;
+
+  const isInIframe = typeof window !== 'undefined' && window.self !== window.top;
 
   return (
     <>
       {showBanner && (
-        <aside className="fixed bottom-4 left-4 right-4 sm:left-auto sm:right-6 sm:max-w-md z-[100] rounded-2xl border border-emerald-500/35 bg-[#13161D]/95 p-4 shadow-2xl backdrop-blur-xl" aria-label={appTitle}>
+        <aside
+          className="fixed bottom-4 left-4 right-4 sm:left-auto sm:right-6 sm:max-w-md z-[100] rounded-2xl border border-emerald-500/35 bg-[#13161D]/95 p-4 shadow-2xl backdrop-blur-xl"
+          aria-label={appTitle}
+        >
           <div className="flex items-start gap-3.5">
-            <div className="w-11 h-11 rounded-xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400 shrink-0">
-              <Download className="w-5 h-5" />
-            </div>
+            <img
+              src={appMode === 'admin' ? '/admin-pwa-192x192.png' : '/pwa-192x192.png'}
+              alt={appMode === 'admin' ? 'Blizz Admin App Icon' : 'Vortex App Icon'}
+              referrerPolicy="no-referrer"
+              className="w-12 h-12 rounded-xl border border-white/15 bg-black object-cover shrink-0 shadow-lg"
+            />
             <div className="flex-1 min-w-0">
               <div className="flex items-center justify-between gap-2">
                 <h4 className="font-display text-sm font-bold text-white">{appTitle}</h4>
-                <button type="button" onClick={dismiss} className="text-[#9CA3AF] hover:text-white p-1" aria-label="Close install banner">
+                <button
+                  type="button"
+                  onClick={dismiss}
+                  className="text-[#9CA3AF] hover:text-white p-1"
+                  aria-label="Close install banner"
+                >
                   <X className="w-4 h-4" />
                 </button>
               </div>
-              <p className="text-xs text-[#9CA3AF] mt-1 leading-relaxed">
-                {appDescription}
-              </p>
+              <p className="text-xs text-[#9CA3AF] mt-1 leading-relaxed">{appDescription}</p>
               <div className="mt-3 flex items-center gap-2">
-                <button type="button" onClick={handleInstall} className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-[#0D0F13] text-xs font-bold transition-colors flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={handleInstall}
+                  className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-[#0D0F13] text-xs font-extrabold transition-colors flex items-center gap-1.5"
+                >
                   <Download className="w-3.5 h-3.5" />
-                  <span>{deferredPrompt ? 'Install App' : 'How to Install'}</span>
+                  <span>{isInstallable ? 'Install App' : 'Get App'}</span>
                 </button>
-                <button type="button" onClick={dismiss} className="px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-[#D1D5DB] text-xs font-semibold">
+                <button
+                  type="button"
+                  onClick={dismiss}
+                  className="px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-[#D1D5DB] text-xs font-semibold"
+                >
                   Later
                 </button>
               </div>
@@ -126,29 +195,93 @@ export function InstallAppBanner({ appMode = 'user' }: InstallAppBannerProps) {
       )}
 
       {showInstructions && (
-        <div className="fixed inset-0 z-[110] flex items-end sm:items-center justify-center bg-black/70 p-4" role="presentation" onClick={(event) => {
-          if (event.target === event.currentTarget) setShowInstructions(false);
-        }}>
-          <section role="dialog" aria-modal="true" aria-labelledby="vortex-install-title" className="w-full max-w-md rounded-3xl border border-white/10 bg-[#13161D] p-5 shadow-2xl">
+        <div
+          className="fixed inset-0 z-[110] flex items-end sm:items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+          role="presentation"
+          onClick={(event) => {
+            if (event.target === event.currentTarget) setShowInstructions(false);
+          }}
+        >
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="vortex-install-title"
+            className="w-full max-w-md rounded-3xl border border-white/10 bg-[#13161D] p-5 shadow-2xl"
+          >
             <div className="flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2.5">
-                <div className="w-10 h-10 rounded-xl bg-emerald-500/15 flex items-center justify-center text-emerald-400"><Smartphone className="w-5 h-5" /></div>
-                <h3 id="vortex-install-title" className="font-display text-base font-bold text-white">{appTitle}</h3>
+              <div className="flex items-center gap-3">
+                <img
+                  src={appMode === 'admin' ? '/admin-pwa-192x192.png' : '/pwa-192x192.png'}
+                  alt={appMode === 'admin' ? 'Blizz Admin App Icon' : 'Vortex App Icon'}
+                  referrerPolicy="no-referrer"
+                  className="w-10 h-10 rounded-xl border border-white/15 bg-black object-cover shrink-0"
+                />
+                <h3 id="vortex-install-title" className="font-display text-base font-bold text-white">
+                  {appTitle}
+                </h3>
               </div>
-              <button type="button" onClick={() => setShowInstructions(false)} className="p-2 text-[#9CA3AF] hover:text-white" aria-label="Close instructions"><X className="w-5 h-5" /></button>
+              <button
+                type="button"
+                onClick={() => setShowInstructions(false)}
+                className="p-2 text-[#9CA3AF] hover:text-white"
+                aria-label="Close instructions"
+              >
+                <X className="w-5 h-5" />
+              </button>
             </div>
+
             <div className="mt-4 space-y-3 text-sm text-[#D1D5DB]">
+              {isInIframe && (
+                <div className="rounded-2xl border border-amber-400/30 bg-amber-400/10 p-3 text-xs text-amber-200 leading-relaxed">
+                  Direct browser installation is disabled inside embedded previews. Open this page directly in Chrome, Edge, or Safari to get the 1-tap <strong>Install</strong> button.
+                </div>
+              )}
+
+              {!isIOS && (
+                <div className="rounded-2xl bg-white/5 p-3">
+                  <p className="font-semibold text-white flex items-center gap-2">
+                    <Smartphone className="w-4 h-4 text-emerald-400 shrink-0" />
+                    <span>Android · Chrome / Edge</span>
+                  </p>
+                  <p className="mt-1 text-xs text-[#D1D5DB]">
+                    Tap the browser menu (<strong className="text-white">⋮</strong>) and choose{' '}
+                    <strong className="text-emerald-300">Install app</strong> or{' '}
+                    <strong className="text-emerald-300">Add to Home screen</strong>.
+                  </p>
+                </div>
+              )}
+
               <div className="rounded-2xl bg-white/5 p-3">
-                <p className="font-semibold text-white">Android · Chrome</p>
-                <p className="mt-1">Open the browser menu (⋮), then choose <strong className="text-emerald-300">Install app</strong> or <strong className="text-emerald-300">Add to Home screen</strong>.</p>
+                <p className="font-semibold text-white flex items-center gap-2">
+                  <Share className="w-4 h-4 text-emerald-400 shrink-0" />
+                  <span>iPhone / iPad · Safari</span>
+                </p>
+                <p className="mt-1 text-xs text-[#D1D5DB]">
+                  Tap <strong className="text-white">Share</strong> in Safari, scroll down and choose{' '}
+                  <strong className="text-emerald-300">Add to Home Screen</strong>, then tap <strong className="text-white">Add</strong>.
+                </p>
               </div>
-              <div className="rounded-2xl bg-white/5 p-3">
-                <p className="font-semibold text-white">iPhone · Safari</p>
-                <p className="mt-1 flex items-center gap-1.5">Tap <Share className="inline w-4 h-4" /> Share, choose <strong className="text-emerald-300">Add to Home Screen</strong>, then tap Add.</p>
-              </div>
-              <p className="text-xs text-[#9CA3AF]">The exact wording can vary by browser. If Install App is not listed, make sure this page is open over HTTPS and reload it.</p>
+
+              {!isIOS && (
+                <div className="rounded-2xl bg-white/5 p-3">
+                  <p className="font-semibold text-white flex items-center gap-2">
+                    <Monitor className="w-4 h-4 text-emerald-400 shrink-0" />
+                    <span>Desktop · Chrome / Edge</span>
+                  </p>
+                  <p className="mt-1 text-xs text-[#D1D5DB]">
+                    Click the <strong className="text-emerald-300">Install</strong> icon in the address bar or open browser menu → <strong className="text-emerald-300">Install {appMode === 'admin' ? 'Vortex Admin Console' : 'Vortex Premium Market'}</strong>.
+                  </p>
+                </div>
+              )}
             </div>
-            <button type="button" onClick={() => setShowInstructions(false)} className="mt-5 w-full rounded-xl bg-emerald-500 px-4 py-3 text-sm font-bold text-[#0D0F13]">Got it</button>
+
+            <button
+              type="button"
+              onClick={() => setShowInstructions(false)}
+              className="mt-5 w-full rounded-xl bg-emerald-500 hover:bg-emerald-400 px-4 py-3 text-sm font-bold text-[#0D0F13] transition-colors"
+            >
+              Got it
+            </button>
           </section>
         </div>
       )}

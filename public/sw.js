@@ -1,14 +1,19 @@
-const CACHE_NAME = 'vortex-shell-v2';
+const CACHE_NAME = 'vortex-shell-v4';
 const APP_SHELL = [
   '/',
   '/index.html',
   '/manifest.webmanifest',
   '/admin-manifest.webmanifest',
-  '/vortex-icon.svg',
+  '/favicon.ico',
   '/pwa-192x192.png',
   '/pwa-512x512.png',
   '/pwa-maskable-512x512.png',
   '/apple-touch-icon.png',
+  '/admin-favicon.ico',
+  '/admin-pwa-192x192.png',
+  '/admin-pwa-512x512.png',
+  '/admin-pwa-maskable-512x512.png',
+  '/admin-apple-touch-icon.png',
 ];
 
 self.addEventListener('install', (event) => {

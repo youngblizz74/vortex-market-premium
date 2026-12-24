@@ -1,7 +1,6 @@
 import React from 'react';
 import {
   Menu,
-  Shield,
   LogOut,
   ArrowUpRight,
   Home,
@@ -20,6 +19,7 @@ import {
 import type { UserPrivate } from '../../types/marketplace';
 import { isSafeUrl } from '../../lib/format';
 import { CURRENCY_MAP, type CurrencyCode } from '../../lib/platformSettings';
+import { GetAppButton } from '../InstallAppBanner';
 
 export type AdminTab =
   | 'home'
@@ -92,9 +92,12 @@ export function AdminHeader({
           </button>
 
           <div className="flex items-center gap-2 min-w-0">
-            <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-emerald-500/15 border border-emerald-500/35 flex items-center justify-center text-emerald-400 shrink-0">
-              <Shield className="w-4 h-4" />
-            </div>
+            <img
+              src="/admin-pwa-192x192.png"
+              alt="Blizz Admin"
+              referrerPolicy="no-referrer"
+              className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl border border-white/15 bg-black object-cover shrink-0"
+            />
             <div className="min-w-0 hidden sm:block">
               <p className="font-display text-sm sm:text-base font-semibold text-white leading-none truncate">
                 Vortex Admin
@@ -133,8 +136,10 @@ export function AdminHeader({
           })}
         </nav>
 
-        {/* Right: Currency quick button, Settings, Market link, Profile & Sign out */}
+        {/* Right: Get App, Currency quick button, Settings, Market link, Profile & Sign out */}
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          <GetAppButton appMode="admin" variant="header" />
+
           <button
             type="button"
             onClick={onOpenSettings}

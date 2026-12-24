@@ -106,6 +106,8 @@ import { AdminAchievementsTab } from '../components/admin/AdminAchievementsTab';
 import { AdminDiagnosticsTab } from '../components/admin/AdminDiagnosticsTab';
 import { AdminPriceCenterTab } from '../components/admin/AdminPriceCenterTab';
 import { VortexSplashScreen } from '../components/VortexSplashScreen';
+import { GetAppButton, InstallAppBanner } from '../components/InstallAppBanner';
+import { GetAppButton, InstallAppBanner } from '../components/InstallAppBanner';
 
 export default function AdminApp() {
   const [authReady, setAuthReady] = useState(false);
@@ -490,9 +492,12 @@ export default function AdminApp() {
               ) : (
                 <>
                   <div className="text-center space-y-2">
-                    <div className="w-14 h-14 rounded-2xl bg-emerald-500/15 border border-emerald-500/35 flex items-center justify-center mx-auto text-emerald-400">
-                      <Shield className="w-6 h-6" />
-                    </div>
+                    <img
+                      src="/admin-pwa-192x192.png"
+                      alt="Blizz Admin"
+                      referrerPolicy="no-referrer"
+                      className="w-16 h-16 rounded-2xl border border-white/15 bg-black object-cover mx-auto shadow-xl"
+                    />
                     <h1 className="font-display text-2xl sm:text-3xl font-semibold text-white">
                       Administrator Sign In
                     </h1>
@@ -639,9 +644,12 @@ export default function AdminApp() {
                     {/* Header */}
                     <div className="flex items-center justify-between gap-2 border-b border-white/10 pb-4">
                       <div className="flex items-center gap-2.5 min-w-0">
-                        <div className="w-9 h-9 rounded-xl bg-emerald-500/15 border border-emerald-500/35 flex items-center justify-center text-emerald-400 shrink-0">
-                          <Shield className="w-5 h-5" />
-                        </div>
+                        <img
+                          src="/admin-pwa-192x192.png"
+                          alt="Blizz Admin"
+                          referrerPolicy="no-referrer"
+                          className="w-9 h-9 rounded-xl border border-white/15 bg-black object-cover shrink-0"
+                        />
                         <div className="min-w-0">
                           <p className="font-bold text-white text-sm truncate">Admin Console</p>
                           <p className="text-[10px] text-emerald-400 font-mono truncate">
@@ -736,6 +744,8 @@ export default function AdminApp() {
                           {platformSettings.currencyCode}
                         </span>
                       </button>
+
+                      <GetAppButton appMode="admin" variant="drawer" />
 
                       {/* Auto Subscription Ender ON/OFF Toggle */}
                       <button
@@ -1240,6 +1250,7 @@ export default function AdminApp() {
             />
           </>
         )}
+        {authReady && <InstallAppBanner appMode="admin" />}
       </div>
     </ErrorBoundary>
   );

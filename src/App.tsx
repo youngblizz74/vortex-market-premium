@@ -1594,8 +1594,8 @@ export default function App() {
           />
         )}
 
-        {/* Shared-origin PWA install is available to authenticated Admin and User sessions. */}
-        <InstallAppBanner appMode={isAdmin ? 'admin' : 'user'} />
+        {/* Public Market PWA install banner */}
+        <InstallAppBanner appMode="user" />
 
         {/* Header Toast Popup Notifications */}
         <NotificationToast

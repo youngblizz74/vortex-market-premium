@@ -27,6 +27,8 @@ import {
 } from 'lucide-react';
 import { signOut } from 'firebase/auth';
 import { auth } from '../lib/firebase';
+import { GetAppButton } from './InstallAppBanner';
+import { GetAppButton } from './InstallAppBanner';
 import type {
   ActiveView,
   LegalPageKey,
@@ -521,8 +523,9 @@ export function SidePanel({
           )}
         </div>
 
-        {/* Bottom Auth Action */}
-        <div className="p-4 border-t border-white/[0.07]">
+        {/* Bottom Install & Auth Action */}
+        <div className="p-4 border-t border-white/[0.07] space-y-2.5">
+          <GetAppButton appMode="user" variant="drawer" />
           {user ? (
             <button
               type="button"
