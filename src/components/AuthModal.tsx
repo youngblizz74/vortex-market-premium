@@ -13,12 +13,15 @@ import {
   formatFriendlyAuthError,
   isAuthorizedAdminOtpEmail,
 } from '../lib/adminOtpService';
+import { ensureUserDocuments } from '../lib/marketplaceService';
+import type { UserPrivate } from '../types/marketplace';
+import type { User as FirebaseUser } from 'firebase/auth';
 import { AdminOtpRecoveryPanel } from './AdminOtpRecoveryPanel';
 
 interface AuthModalProps {
   initialMode?: 'signin' | 'signup' | 'reset';
   onClose: () => void;
-  onSuccess: () => void;
+  onSuccess: (user?: FirebaseUser, profile?: UserPrivate) => void;
 }
 
 export function AuthModal({ initialMode = 'signin', onClose, onSuccess }: AuthModalProps) {
@@ -31,13 +34,9 @@ export function AuthModal({ initialMode = 'signin', onClose, onSuccess }: AuthMo
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
 
-  // Password validation helper: at least 8 chars, uppercase, lowercase, number, symbol
-  const validateStrongPassword = (pwd: string): string | null => {
-    if (pwd.length < 8) return 'Password must be at least 8 characters long.';
-    if (!/[A-Z]/.test(pwd)) return 'Password must contain at least one uppercase letter (A-Z).';
-    if (!/[a-z]/.test(pwd)) return 'Password must contain at least one lowercase letter (a-z).';
-    if (!/[0-9]/.test(pwd)) return 'Password must contain at least one number (0-9).';
-    if (!/[^A-Za-z0-9]/.test(pwd)) return 'Password must contain at least one special symbol (e.g., @, #, $, !, %).';
+  // Password validation helper: at least 6 characters
+  const validatePassword = (pwd: string): string | null => {
+    if (pwd.length < 6) return 'Nenosiri (password) lazima liwe na angalau herufi au namba 6.';
     return null;
   };
 
@@ -46,13 +45,20 @@ export function AuthModal({ initialMode = 'signin', onClose, onSuccess }: AuthMo
     setError('');
     setNotice('');
     try {
-      const { redirected } = await signInWithGoogleSmart();
-      if (!redirected) {
-        onSuccess();
+      const { credential, redirected } = await signInWithGoogleSmart(auth);
+      const targetUser = credential?.user || auth.currentUser;
+      if (!redirected && targetUser) {
+        let profile: UserPrivate | undefined;
+        try {
+          profile = await ensureUserDocuments(targetUser);
+        } catch (docErr) {
+          console.warn('ensureUserDocuments warning:', docErr);
+        }
+        onSuccess(targetUser, profile);
         onClose();
       }
     } catch (err) {
-      setError(formatFriendlyAuthError(err));
+      setError(formatFriendlyAuthError(err, 'market'));
     } finally {
       setBusy(false);
     }
@@ -65,7 +71,7 @@ export function AuthModal({ initialMode = 'signin', onClose, onSuccess }: AuthMo
 
     const trimmedEmail = email.trim();
     if (!trimmedEmail || !trimmedEmail.includes('@')) {
-      setError('Please enter a valid email address.');
+      setError('Tafadhali weka barua pepe (email) iliyo sahihi.');
       return;
     }
 
@@ -76,10 +82,10 @@ export function AuthModal({ initialMode = 'signin', onClose, onSuccess }: AuthMo
 
     if (mode === 'signup') {
       if (!name.trim()) {
-        setError('Please enter your full name.');
+        setError('Tafadhali andika jina lako kamili.');
         return;
       }
-      const pwdErr = validateStrongPassword(password);
+      const pwdErr = validatePassword(password);
       if (pwdErr) {
         setError(pwdErr);
         return;
@@ -99,18 +105,42 @@ export function AuthModal({ initialMode = 'signin', onClose, onSuccess }: AuthMo
           await updateProfile(cred.user, { displayName: name.trim().slice(0, 80) }).catch(() => {});
         }
         await sendEmailVerification(cred.user).catch(() => {});
-        setNotice('Account created! Verification email sent. Signing you in…');
-        onSuccess();
+        let profile: UserPrivate | undefined;
+        try {
+          profile = await ensureUserDocuments(cred.user);
+        } catch (docErr) {
+          console.warn('ensureUserDocuments warning:', docErr);
+        }
+        setNotice('Akaunti imetengenezwa kikamilifu! Unaingizwa sasa hivi…');
+        onSuccess(cred.user, profile);
         window.setTimeout(() => {
           onClose();
-        }, 900);
+        }, 600);
       } else if (mode === 'signin') {
-        await signInWithEmailAndPassword(auth, trimmedEmail, password);
-        onSuccess();
+        const cred = await signInWithEmailAndPassword(auth, trimmedEmail, password);
+        let profile: UserPrivate | undefined;
+        try {
+          profile = await ensureUserDocuments(cred.user);
+        } catch (docErr) {
+          console.warn('ensureUserDocuments warning:', docErr);
+        }
+        onSuccess(cred.user, profile);
         onClose();
       }
     } catch (err) {
-      setError(formatFriendlyAuthError(err));
+      const raw = err instanceof Error ? err.message : String(err);
+      if (
+        mode === 'signin' &&
+        (raw.includes('user-not-found') ||
+          raw.includes('invalid-credential') ||
+          raw.includes('wrong-password'))
+      ) {
+        setError(
+          'Barua pepe au nenosiri si sahihi. Kama bado huna akaunti kwenye Vortex, bonyeza tab ya "Jisajili" hapo juu kutengeneza akaunti.'
+        );
+      } else {
+        setError(formatFriendlyAuthError(err, 'market'));
+      }
     } finally {
       setBusy(false);
     }
@@ -128,17 +158,17 @@ export function AuthModal({ initialMode = 'signin', onClose, onSuccess }: AuthMo
           <div>
             <h2 className="font-display text-3xl font-semibold text-[#F3F4F6] tracking-tight">
               {mode === 'signin'
-                ? 'Sign In'
+                ? 'Ingia (Sign In)'
                 : mode === 'signup'
-                ? 'Create Account'
+                ? 'Jisajili (Create Account)'
                 : mode === 'admin-otp'
                 ? 'Admin OTP'
-                : 'Reset Password'}
+                : 'Rudisha Nenosiri'}
             </h2>
             <p className="text-xs text-[#9CA3AF] mt-1">
               {mode === 'admin-otp'
                 ? `Verification strictly for ${AUTHORIZED_ADMIN_OTP_EMAIL}.`
-                : 'Sign in quickly with Google or use your email & password.'}
+                : 'Ingia haraka na Google au tumia barua pepe na nenosiri lako.'}
             </p>
           </div>
           <button
@@ -150,6 +180,41 @@ export function AuthModal({ initialMode = 'signin', onClose, onSuccess }: AuthMo
             <X className="w-4 h-4" />
           </button>
         </div>
+
+        {mode !== 'admin-otp' && mode !== 'reset' && (
+          <div className="grid grid-cols-2 gap-1.5 mt-5 p-1 bg-[#101319] border border-white/10 rounded-xl">
+            <button
+              type="button"
+              onClick={() => {
+                setMode('signin');
+                setError('');
+                setNotice('');
+              }}
+              className={`py-2 text-xs font-semibold rounded-lg transition-all ${
+                mode === 'signin'
+                  ? 'bg-emerald-500 text-[#0D0F13] shadow-md font-bold'
+                  : 'text-[#9CA3AF] hover:text-white'
+              }`}
+            >
+              Ingia (Sign In)
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMode('signup');
+                setError('');
+                setNotice('');
+              }}
+              className={`py-2 text-xs font-semibold rounded-lg transition-all ${
+                mode === 'signup'
+                  ? 'bg-emerald-500 text-[#0D0F13] shadow-md font-bold'
+                  : 'text-[#9CA3AF] hover:text-white'
+              }`}
+            >
+              Jisajili (Create Account)
+            </button>
+          </div>
+        )}
 
         {mode === 'admin-otp' ? (
           <div className="mt-5">
@@ -168,22 +233,22 @@ export function AuthModal({ initialMode = 'signin', onClose, onSuccess }: AuthMo
               type="button"
               onClick={handleGoogleSignIn}
               disabled={busy}
-              className="mt-6 w-full flex items-center justify-center gap-2.5 px-4 py-3 text-sm font-semibold text-[#0D0F13] bg-[#10B981] hover:bg-[#34D399] rounded-xl transition-all active:scale-[0.98] disabled:opacity-60"
+              className="mt-5 w-full flex items-center justify-center gap-2.5 px-4 py-3 text-sm font-semibold text-[#0D0F13] bg-[#10B981] hover:bg-[#34D399] rounded-xl transition-all active:scale-[0.98] disabled:opacity-60"
             >
               {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <ShieldCheck className="w-4 h-4" />}
-              Continue with Google
+              Continue with Google (Ingia na Google)
             </button>
 
-            <div className="my-5 flex items-center gap-3 text-[11px] text-[#9CA3AF]">
+            <div className="my-4 flex items-center gap-3 text-[11px] text-[#9CA3AF]">
               <span className="h-px flex-1 bg-white/[0.08]" />
-              <span>or continue with email &amp; password</span>
+              <span>au tumia barua pepe na nenosiri</span>
               <span className="h-px flex-1 bg-white/[0.08]" />
             </div>
 
             <form onSubmit={handleEmailSubmit} className="space-y-3.5">
               {mode === 'signup' && (
                 <label className="block">
-                  <span className="text-xs text-[#9CA3AF]">Full name</span>
+                  <span className="text-xs text-[#9CA3AF]">Jina Kamili (Full Name)</span>
                   <div className="relative mt-1">
                     <User className="w-4 h-4 text-[#6B6B66] absolute left-3 top-1/2 -translate-y-1/2" />
                     <input
@@ -191,7 +256,7 @@ export function AuthModal({ initialMode = 'signin', onClose, onSuccess }: AuthMo
                       required
                       value={name}
                       onChange={(e) => setName(e.target.value)}
-                      placeholder="Your full name"
+                      placeholder="e.g. Salim Rashid"
                       className="w-full pl-9 pr-3 py-2.5 bg-[#0D0F13] border border-white/10 focus:border-[#10B981]/60 rounded-xl text-sm text-[#F3F4F6] placeholder:text-[#6B6B66] outline-none"
                     />
                   </div>
@@ -199,7 +264,7 @@ export function AuthModal({ initialMode = 'signin', onClose, onSuccess }: AuthMo
               )}
 
               <label className="block">
-                <span className="text-xs text-[#9CA3AF]">Email address</span>
+                <span className="text-xs text-[#9CA3AF]">Barua pepe (Email address)</span>
                 <div className="relative mt-1">
                   <Mail className="w-4 h-4 text-[#6B6B66] absolute left-3 top-1/2 -translate-y-1/2" />
                   <input
@@ -208,7 +273,7 @@ export function AuthModal({ initialMode = 'signin', onClose, onSuccess }: AuthMo
                     autoComplete="email"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    placeholder="you@domain.com"
+                    placeholder="you@example.com"
                     className="w-full pl-9 pr-3 py-2.5 bg-[#0D0F13] border border-white/10 focus:border-[#10B981]/60 rounded-xl text-sm text-[#F3F4F6] placeholder:text-[#6B6B66] outline-none"
                   />
                 </div>
@@ -216,19 +281,34 @@ export function AuthModal({ initialMode = 'signin', onClose, onSuccess }: AuthMo
 
               {mode !== 'reset' && (
                 <label className="block">
-                  <span className="text-xs text-[#9CA3AF]">
-                    {mode === 'signup' ? 'Strong Password (min 8 chars, A-Z, a-z, 0-9, symbol)' : 'Password'}
-                  </span>
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs text-[#9CA3AF]">
+                      {mode === 'signup' ? 'Nenosiri (Angalau herufi au namba 6)' : 'Nenosiri (Password)'}
+                    </span>
+                    {mode === 'signin' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setError('');
+                          setNotice('');
+                          setMode('reset');
+                        }}
+                        className="text-[11px] text-[#10B981] hover:underline"
+                      >
+                        Umesahau nenosiri?
+                      </button>
+                    )}
+                  </div>
                   <div className="relative mt-1">
                     <Lock className="w-4 h-4 text-[#6B6B66] absolute left-3 top-1/2 -translate-y-1/2" />
                     <input
                       type={showPassword ? 'text' : 'password'}
                       required
-                      minLength={mode === 'signup' ? 8 : 1}
+                      minLength={mode === 'signup' ? 6 : 1}
                       autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
-                      placeholder={mode === 'signup' ? 'e.g. Vortex@2026!' : 'Enter password'}
+                      placeholder={mode === 'signup' ? 'Weka angalau herufi 6' : 'Weka nenosiri lako'}
                       className="w-full pl-9 pr-10 py-2.5 bg-[#0D0F13] border border-white/10 focus:border-[#10B981]/60 rounded-xl text-sm text-[#F3F4F6] placeholder:text-[#6B6B66] outline-none"
                     />
                     <button
@@ -240,11 +320,6 @@ export function AuthModal({ initialMode = 'signin', onClose, onSuccess }: AuthMo
                       {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                     </button>
                   </div>
-                  {mode === 'signup' && (
-                    <p className="text-[10px] text-[#9CA3AF] mt-1 leading-relaxed">
-                      Must have 8+ characters, uppercase &amp; lowercase letters, number &amp; symbol.
-                    </p>
-                  )}
                 </label>
               )}
 
@@ -266,10 +341,10 @@ export function AuthModal({ initialMode = 'signin', onClose, onSuccess }: AuthMo
               >
                 {busy && <Loader2 className="w-4 h-4 animate-spin" />}
                 {mode === 'signin'
-                  ? 'Continue with Email & Password'
+                  ? 'Ingia (Sign In)'
                   : mode === 'signup'
-                  ? 'Create Account'
-                  : 'Send Reset Link'}
+                  ? 'Tengeneza Akaunti (Create Account)'
+                  : 'Tuma Kiungo cha Kurudisha Nenosiri'}
               </button>
             </form>
 
@@ -288,33 +363,8 @@ export function AuthModal({ initialMode = 'signin', onClose, onSuccess }: AuthMo
               </button>
             )}
 
-            <div className="mt-5 flex items-center justify-between text-xs text-[#9CA3AF]">
-              {mode === 'signin' ? (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setError('');
-                      setNotice('');
-                      setMode('reset');
-                    }}
-                    className="hover:text-[#10B981] transition-colors"
-                  >
-                    Forgot password?
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setError('');
-                      setNotice('');
-                      setMode('signup');
-                    }}
-                    className="hover:text-[#10B981] transition-colors"
-                  >
-                    Create an account
-                  </button>
-                </>
-              ) : (
+            <div className="mt-4 flex items-center justify-center text-xs text-[#9CA3AF]">
+              {mode === 'reset' ? (
                 <button
                   type="button"
                   onClick={() => {
@@ -324,8 +374,38 @@ export function AuthModal({ initialMode = 'signin', onClose, onSuccess }: AuthMo
                   }}
                   className="hover:text-[#10B981] transition-colors"
                 >
-                  Back to sign in
+                  ← Rudi kwenye Ingia (Back to sign in)
                 </button>
+              ) : mode === 'signin' ? (
+                <p className="text-center text-[#9CA3AF]">
+                  Huna akaunti bado?{' '}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setError('');
+                      setNotice('');
+                      setMode('signup');
+                    }}
+                    className="text-[#10B981] font-semibold hover:underline"
+                  >
+                    Jisajili Hapa
+                  </button>
+                </p>
+              ) : (
+                <p className="text-center text-[#9CA3AF]">
+                  Tayari una akaunti?{' '}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setError('');
+                      setNotice('');
+                      setMode('signin');
+                    }}
+                    className="text-[#10B981] font-semibold hover:underline"
+                  >
+                    Ingia Hapa
+                  </button>
+                </p>
               )}
             </div>
           </>

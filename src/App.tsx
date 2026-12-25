@@ -157,13 +157,10 @@ const VIEW_PATHS: Record<ActiveView, string> = {
   'report-issue': '/report-issue',
 };
 
-function parseRouteFromLocation(isInitial = false): { view: ActiveView; appId: string | null } {
+function parseRouteFromLocation(): { view: ActiveView; appId: string | null } {
   const path = window.location.pathname.replace(/\/+$/, '') || '/';
   if (path.startsWith('/app/')) {
     return { view: 'detail', appId: decodeURIComponent(path.slice(5)) };
-  }
-  if (isInitial && path === '/') {
-    return { view: 'seller', appId: null };
   }
   const match = (Object.entries(VIEW_PATHS) as Array<[ActiveView, string]>).find(
     ([k, p]) => k !== 'detail' && p === path
@@ -173,7 +170,7 @@ function parseRouteFromLocation(isInitial = false): { view: ActiveView; appId: s
 
 export default function App() {
   const { t } = usePreferences();
-  const initialRoute = parseRouteFromLocation(true);
+  const initialRoute = parseRouteFromLocation();
   const [view, setView] = useState<ActiveView>(initialRoute.view);
   const [selectedAppId, setSelectedAppId] = useState<string | null>(initialRoute.appId);
   const [detailActionMode, setDetailActionMode] = useState<'download' | 'update'>('download');
@@ -190,7 +187,6 @@ export default function App() {
 
   // Auth & user library state
   const [authReady, setAuthReady] = useState(false);
-  const [redirectProcessing, setRedirectProcessing] = useState(true);
   const [userProfile, setUserProfile] = useState<UserPrivate | null>(null);
   const [sellerSubscription, setSellerSubscription] = useState<SellerSubscription | null>(null);
   const [showSellerSubModal, setShowSellerSubModal] = useState(false);
@@ -382,10 +378,19 @@ export default function App() {
   useEffect(() => {
     savePendingReferralFromUrl();
     testFirestoreConnection();
-    consumeGoogleRedirectResult()
-      .catch(() => null)
-      .finally(() => {
-        setRedirectProcessing(false);
+    consumeGoogleRedirectResult(auth)
+      .then(async (cred) => {
+        if (cred?.user) {
+          try {
+            const profile = await ensureUserDocuments(cred.user);
+            setUserProfile(profile);
+          } catch (docErr) {
+            console.warn('ensureUserDocuments on redirect error:', docErr);
+          }
+        }
+      })
+      .catch((err) => {
+        console.warn('consumeGoogleRedirectResult error:', err);
       });
     loadCatalog().then(() => {
       catalogLoadedOnceRef.current = true;
@@ -962,6 +967,32 @@ export default function App() {
     { id: 'library', label: t('nav.library'), Icon: Bookmark },
   ];
 
+  const handleAuthSuccess = (
+    user?: import('firebase/auth').User,
+    profile?: UserPrivate
+  ) => {
+    if (profile) {
+      setUserProfile(profile);
+    } else if (user) {
+      const fallbackEmail = user.email || `${user.uid}@local.user`;
+      const fallbackName = user.displayName || fallbackEmail.split('@')[0] || 'Member';
+      setUserProfile({
+        uid: user.uid,
+        email: fallbackEmail,
+        username: fallbackName.toLowerCase().replace(/[^a-z0-9_]/g, '').slice(0, 24) || 'member',
+        displayName: fallbackName,
+        photoURL: user.photoURL || '',
+        bio: '',
+        role: 'user',
+        emailVerified: user.emailVerified,
+        notifReleases: true,
+        notifUpdates: true,
+        notifAnnouncements: true,
+      });
+    }
+    setShowAuthModal(false);
+  };
+
   if (isLegalPageKey(view)) {
     return (
       <ErrorBoundary>
@@ -975,9 +1006,7 @@ export default function App() {
         {showAuthModal && (
           <AuthModal
             onClose={() => setShowAuthModal(false)}
-            onSuccess={() => {
-              // onAuthStateChanged handles profile & library sync
-            }}
+            onSuccess={handleAuthSuccess}
           />
         )}
       </ErrorBoundary>
@@ -987,7 +1016,7 @@ export default function App() {
   return (
     <ErrorBoundary>
       <VortexSplashScreen
-        active={!authReady || loadingCatalog || redirectProcessing}
+        active={!authReady || loadingCatalog}
         logoSrc="/pwa-512x512.png"
         logoAlt="Vortex"
       />
@@ -1567,9 +1596,7 @@ export default function App() {
         {showAuthModal && (
           <AuthModal
             onClose={() => setShowAuthModal(false)}
-            onSuccess={() => {
-              // onAuthStateChanged handles profile & library sync
-            }}
+            onSuccess={handleAuthSuccess}
           />
         )}
 

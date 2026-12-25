@@ -89,47 +89,51 @@ export function formatFriendlyAuthError(
   const combined = `${code} ${raw}`;
 
   if (combined.includes('operation-not-allowed')) {
-    return 'Email/Password sign-in is not yet enabled in Firebase Console (Authentication → Sign-in method → enable Email/Password), or use Continue with Google.';
+    return 'Kuingia kwa barua pepe na nenosiri bado hakujawashwa kwenye Firebase Console (Authentication → Sign-in method → Email/Password). Tafadhali tumia "Continue with Google".';
   }
   if (combined.includes('unauthorized-domain')) {
     const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
-    return `Domain "${host}" is not yet authorized in Firebase Console (Authentication → Settings → Authorized domains). Add "${host}" there to enable Sign-In.`;
+    return `Domain "${host}" haijaidhinishwa kwenye Firebase Console (Authentication → Settings → Authorized domains). Tafadhali ongeza "${host}" ili kuwezesha sign-in.`;
   }
   if (combined.includes('popup-blocked')) {
-    return 'Google sign-in popup was blocked by your browser. Allow popups for this site or open the page in a normal browser tab and try again.';
+    return 'Dirisha la Google Sign-In limezuiwa na browser (popup blocked). Tafadhali ruhusu popups kwenye browser yako au fungua link kwenye browser ya kawaida.';
   }
   if (combined.includes('cancelled-popup-request')) {
-    return 'Sign-in popup request was superseded. Click Continue with Google once and wait for the Google window.';
+    return 'Ombi la sign-in limekatishwa. Tafadhali bonyeza Continue with Google mara moja na usubiri dirisha lifunguke.';
   }
   if (combined.includes('popup-closed-by-user')) {
-    return 'Google sign-in window was closed before completing.';
+    return 'Dirisha la Google Sign-In lilifungwa kabla ya kukamilisha kuingia.';
   }
   if (combined.includes('account-exists-with-different-credential')) {
-    return 'An account with this email already exists using another sign-in method (such as Google). Please use Continue with Google.';
+    return 'Akaunti yenye barua pepe hii tayari ipo kwa njia nyingine (kama Google). Tafadhali bonyeza Continue with Google.';
   }
   if (combined.includes('email-already-in-use')) {
-    return 'An account with this email already exists. Sign in or click "Forgot password?" below to reset it.';
+    return 'Barua pepe (email) hii tayari ina akaunti. Tafadhali bonyeza "Ingia" au bonyeza "Umesahau nenosiri?" ili kuweka nenosiri jipya.';
   }
   if (combined.includes('weak-password')) {
-    return 'Password must be at least 6 characters long.';
+    return 'Nenosiri (password) lazima liwe na angalau herufi au namba 6.';
   }
-  if (combined.includes('invalid-credential') || combined.includes('wrong-password') || combined.includes('user-not-found')) {
+  if (
+    combined.includes('invalid-credential') ||
+    combined.includes('wrong-password') ||
+    combined.includes('user-not-found')
+  ) {
     if (context === 'admin') {
-      return 'Invalid email/password, or this account uses Google Sign-In (no password set yet). Use Continue with Google or click "Forgot password?" below.';
+      return 'Barua pepe au nenosiri si sahihi, au akaunti hii hutumia Google Sign-In. Tumia Continue with Google au bonyeza "Forgot password?".';
     }
-    return 'Invalid email/password, or this email was registered via Google Sign-In. Try Continue with Google or click "Forgot password?" below.';
+    return 'Barua pepe au nenosiri si sahihi. Kama bado huna akaunti kwenye Vortex, bonyeza tab ya "Jisajili" hapo juu. Au tumia "Continue with Google".';
   }
   if (combined.includes('too-many-requests')) {
-    return 'Too many failed attempts. Please wait a few minutes and try again.';
+    return 'Majaribio yamekuwa mengi mno kwa muda mfupi. Tafadhali subiri dakika chache kisha ujaribu tena.';
   }
   if (combined.includes('invalid-email')) {
-    return 'Please enter a valid email address.';
+    return 'Tafadhali weka barua pepe (email) iliyo sahihi.';
   }
   if (combined.includes('network-request-failed')) {
-    return 'Network error while reaching Firebase Auth. Check your internet connection and try again.';
+    return 'Hitilafu ya mtandao kufikia seva za Firebase. Tafadhali kagua internet yako na ujaribu tena.';
   }
   if (combined.includes('user-disabled')) {
-    return 'This account has been disabled by an administrator.';
+    return 'Akaunti hii imesitishwa na msimamizi wa mfumo.';
   }
   return raw.replace(/^Firebase:\s*/i, '');
 }

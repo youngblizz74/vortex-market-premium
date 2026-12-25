@@ -1162,7 +1162,14 @@ export async function adminToggleUserStatus(uid: string, newStatus: 'active' | '
 
 export async function adminDeleteUser(uid: string): Promise<void> {
   try {
-    await deleteDoc(doc(db, 'users', uid));
+    const batch = writeBatch(db);
+    batch.delete(doc(db, 'users', uid));
+    batch.delete(doc(db, 'publicProfiles', uid));
+    batch.delete(doc(db, 'admins', uid));
+    batch.delete(doc(db, 'sellerSubscriptions', uid));
+    batch.delete(doc(db, 'vipMemberships', uid));
+    batch.delete(doc(db, 'users', uid, 'rewards', 'summary'));
+    await batch.commit();
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `users/${uid}`);
   }

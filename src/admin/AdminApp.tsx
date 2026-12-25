@@ -30,7 +30,7 @@ import {
   DollarSign,
 } from 'lucide-react';
 import {
-  auth,
+  adminAuth as auth,
   consumeGoogleRedirectResult,
   db,
   INITIAL_ADMIN_EMAIL,
@@ -294,7 +294,7 @@ export default function AdminApp() {
     setSigningIn(true);
     setAuthError('');
     try {
-      await signInWithGoogleSmart();
+      await signInWithGoogleSmart(auth);
     } catch (err) {
       setAuthError(formatFriendlyAuthError(err, 'admin'));
     } finally {

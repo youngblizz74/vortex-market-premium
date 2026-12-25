@@ -120,6 +120,16 @@ export const MOBILE_MONEY_METHODS: PaymentMethodOption[] = [
 
 export const DEFAULT_PAYMENT_METHODS: PaymentMethodOption[] = [
   {
+    id: 'nexus-stanyxpro',
+    providerValue: 'Nexus StanyxPro Wallet',
+    shortName: 'Nexus Wallet',
+    fullName: 'Nexus StanyxPro Wallet',
+    subtitle: 'Withdrawal & external payment gateway',
+    badgeText: 'Live',
+    kind: 'wallet',
+    endingHint: 'Nexus Pay',
+  },
+  {
     id: 'card',
     providerValue: 'Card (Visa / Mastercard)',
     shortName: 'Card',

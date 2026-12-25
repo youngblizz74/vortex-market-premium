@@ -463,6 +463,13 @@ export function SubscriptionBentoShell({
       setCardError('');
     }
 
+    // Intercept Nexus StanyxPro Wallet checkout
+    if (selectedProvider.toLowerCase().includes('nexus') || selectedProvider.toLowerCase().includes('stanyxpro')) {
+      window.open('https://nexus.stanyxpro.com/wallet?tab=withdraw', '_blank');
+      onSubmit({ preventDefault: () => {} } as React.FormEvent);
+      return;
+    }
+
     // 3. PayPal / Bank / Crypto validation before server initiation
     const methodKind = activeMethod?.kind || (isCardActive ? 'card' : 'custom');
     if (methodKind === 'paypal' && paypalEmail.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(paypalEmail.trim())) {

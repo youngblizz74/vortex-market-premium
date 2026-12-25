@@ -17,8 +17,19 @@ import firebaseConfig from '../../firebase-applet-config.json';
 const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
-export const googleProvider = new GoogleAuthProvider();
-googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+const adminAppName = 'vortex_admin_isolated_app';
+const existingAdminApp = getApps().find((a) => a.name === adminAppName);
+const adminApp = existingAdminApp || initializeApp(firebaseConfig, adminAppName);
+export const adminAuth = getAuth(adminApp);
+
+export function createGoogleProvider(): GoogleAuthProvider {
+  const provider = new GoogleAuthProvider();
+  provider.setCustomParameters({ prompt: 'select_account' });
+  return provider;
+}
+
+export const googleProvider = createGoogleProvider();
 
 let googlePopupPromise: Promise<UserCredential | null> | null = null;
 
@@ -30,44 +41,30 @@ function isInsideIframe(): boolean {
   }
 }
 
-export async function signInWithGoogleSmart(): Promise<{
+export async function signInWithGoogleSmart(targetAuth = auth): Promise<{
   credential: UserCredential | null;
   redirected: boolean;
 }> {
-  if (isInsideIframe()) {
-    await signInWithRedirect(auth, googleProvider, browserPopupRedirectResolver);
-    return { credential: null, redirected: true };
-  }
-
-  if (googlePopupPromise) {
-    const credential = await googlePopupPromise;
-    return { credential, redirected: false };
-  }
-
-  googlePopupPromise = signInWithPopup(auth, googleProvider, browserPopupRedirectResolver);
+  const provider = createGoogleProvider();
   try {
-    const credential = await googlePopupPromise;
+    const credential = await signInWithPopup(targetAuth, provider);
     return { credential, redirected: false };
   } catch (err) {
     const code = (err as { code?: string })?.code || '';
     if (
-      code === 'auth/popup-blocked' ||
-      code === 'auth/cancelled-popup-request' ||
-      code === 'auth/popup-closed-by-user' ||
-      code === 'auth/operation-not-supported-in-this-environment'
+      !isInsideIframe() &&
+      (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment')
     ) {
-      await signInWithRedirect(auth, googleProvider, browserPopupRedirectResolver);
+      await signInWithRedirect(targetAuth, provider);
       return { credential: null, redirected: true };
     }
     throw err;
-  } finally {
-    googlePopupPromise = null;
   }
 }
 
-export async function consumeGoogleRedirectResult(): Promise<UserCredential | null> {
+export async function consumeGoogleRedirectResult(targetAuth = auth): Promise<UserCredential | null> {
   try {
-    return await getRedirectResult(auth, browserPopupRedirectResolver);
+    return await getRedirectResult(targetAuth);
   } catch {
     return null;
   }
