@@ -24,12 +24,12 @@ jobs:
         uses: oven-sh/setup-bun@v2
       - name: Install dependencies
         run: bun install --frozen-lockfile
-      - name: Build market entry point
+      - name: Build market and admin entry points
         run: |
           bunx vite build --base=/vortex-market-premium/
-          rm -f dist/admin.html
-          rm -rf dist/vortex-ops-7d91c4e8b2f64a1f
-          sed -i 's|href="/|href="/vortex-market-premium/|g' dist/index.html
+          for html in dist/*.html; do
+            sed -i 's|href="/|href="/vortex-market-premium/|g' "$html"
+          done
       - name: Configure Pages
         uses: actions/configure-pages@v5
       - name: Upload Pages artifact
