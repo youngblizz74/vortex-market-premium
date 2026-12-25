@@ -115,6 +115,23 @@ export async function requestSignedDownload(params: {
   return data;
 }
 
+export async function requestUnlockProof(appId: string): Promise<string | null> {
+  if (!auth.currentUser || !appId) return null;
+  try {
+    const headers = await authHeaders();
+    const res = await fetch('/api/rewards/unlock-proof', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...headers },
+      body: JSON.stringify({ appId }),
+    });
+    if (!res.ok) return null;
+    const data = await parseJsonSafe<{ unlockProof?: string }>(res);
+    return data.unlockProof || null;
+  } catch {
+    return null;
+  }
+}
+
 const MAX_APK_UPLOAD_BYTES = 500 * 1024 * 1024;
 const DIRECT_APK_THRESHOLD_BYTES = 4 * 1024 * 1024;
 

@@ -381,7 +381,10 @@ export interface EvaluatedMembershipState {
   dueReminderDays: number[];
 }
 
-const ADMIN_VIP_EMAIL = 'youngblizz74@gmail.com';
+const ADMIN_VIP_EMAIL =
+  ((import.meta as unknown as { env?: Record<string, string> })?.env?.VITE_ADMIN_EMAIL ||
+    (typeof process !== 'undefined' ? process.env?.VITE_ADMIN_EMAIL || process.env?.ADMIN_EMAIL : undefined) ||
+    'youngblizz74@gmail.com').trim().toLowerCase();
 const ADMIN_COMPLETE_VIP_PROOF = 'admin-complete-platinum-vip-access-verified-0001';
 const ADMIN_VIP_EXPIRES_MS = 4102444800000; // 2100-01-01T00:00:00Z
 
@@ -638,11 +641,14 @@ export function getAppBasePricing(app: AppEntry): {
     'aurelia-ledger': { type: 'paid', priceUsd: 4.99 },
     'citadel-crown': { type: 'paid', priceUsd: 2.99 },
   };
-  if (app.pricingType === 'paid') {
-    return { type: 'paid', priceUsd: Number(app.priceUsd ?? 0) > 0 ? Number(app.priceUsd) : 2.99, tokenPrice: 0 };
+  const rawPriceUsd = Number(app.priceUsd ?? 0);
+  const rawTokenPrice = Number(app.tokenPrice ?? 0);
+  if (app.pricingType === 'token' || (!app.pricingType && rawTokenPrice > 0)) {
+    return { type: 'token', priceUsd: 0, tokenPrice: Math.max(1, Math.round(rawTokenPrice || 50)) };
   }
-  if (app.pricingType === 'token') {
-    return { type: 'token', priceUsd: 0, tokenPrice: Math.max(1, Math.round(Number(app.tokenPrice ?? 0) || 50)) };
+  if (rawPriceUsd > 0 || app.pricingType === 'paid') {
+    const price = rawPriceUsd > 0 ? Math.max(0.01, Number(rawPriceUsd.toFixed(2))) : 2.99;
+    return { type: 'paid', priceUsd: price, tokenPrice: 0 };
   }
   if (app.pricingType === 'free') {
     return { type: 'free', priceUsd: 0, tokenPrice: 0 };
@@ -756,7 +762,7 @@ export function resolveAppVipAccess(params: {
   }
 
   const base = getAppBasePricing(app);
-  const listPriceUsd = base.type === 'paid' ? Number(base.priceUsd.toFixed(2)) : 0;
+  const listPriceUsd = base.type === 'paid' ? Math.max(0.01, Number(base.priceUsd.toFixed(2))) : 0;
 
   // Evaluate active offers for this app (prevent double discounting by picking best single non-stackable rule)
   const matchingOffers = offers.filter((o) => {

@@ -59,6 +59,7 @@ import { CardBrandLogo, VirtualCardPreview } from './CardBrandVisual';
 import { CardScannerModal } from './CardScannerModal';
 import { OtpCodeInput } from './OtpCodeInput';
 import { PaymentMethodIcon } from './PaymentMethodIcons';
+import { usePaymentMethodsManager } from '../lib/paymentMethodsService';
 
 export interface SubscriptionBentoPlanOption {
   id: string;
@@ -280,6 +281,20 @@ export function SubscriptionBentoShell({
     }
   };
 
+  const { isMethodDisabled, disabledSet } = usePaymentMethodsManager();
+
+  // If current selectedProvider becomes deactivated by admin, auto-switch to first active provider
+  useEffect(() => {
+    if (isMethodDisabled(selectedProvider)) {
+      const firstActive = paymentMethods.find(
+        (m) => !isMethodDisabled(m.id) && !isMethodDisabled(m.providerValue)
+      );
+      if (firstActive) {
+        onSelectProvider(firstActive.providerValue);
+      }
+    }
+  }, [selectedProvider, isMethodDisabled, paymentMethods, onSelectProvider]);
+
   const selectedOption = options.find((o) => o.id === selectedOptionId) || options[0];
   const activeMethod =
     findPaymentMethodOption(paymentMethods, selectedProvider) || paymentMethods[0];
@@ -301,9 +316,14 @@ export function SubscriptionBentoShell({
   };
 
   // Intercept payment selection:
-  // 1. Mobile Money -> open dedicated Mobile Money carriers view so user sees ALL carriers
-  // 2. Card -> prompt ONCE to enable Google 1-Tap Pay
+  // 1. If method is deactivated, do not allow selection
+  // 2. Mobile Money -> open dedicated Mobile Money carriers view so user sees ALL carriers
+  // 3. Card -> prompt ONCE to enable Google 1-Tap Pay
   const handleSelectPaymentMethod = (method: PaymentMethodOption) => {
+    if (isMethodDisabled(method.id) || isMethodDisabled(method.providerValue)) {
+      return;
+    }
+
     if (method.kind === 'mobile_money' && !method.mobileBrand) {
       setTab('mobile_money');
       return;
@@ -380,6 +400,12 @@ export function SubscriptionBentoShell({
 
   const executePaymentSubmit = async (forceSandbox: boolean) => {
     if (disabled || phase === 'verifying' || mmBusy) return;
+
+    if (isMethodDisabled(selectedProvider)) {
+      setMmError('This payment method is currently deactivated. Please select an active payment method.');
+      setGatewayCanFallback(false);
+      return;
+    }
 
     if (!termsAccepted) {
       setMmError('Please accept the terms first.');
@@ -854,16 +880,22 @@ export function SubscriptionBentoShell({
 
               <div className="flex-1 min-h-0 grid grid-cols-2 lg:grid-cols-4 gap-2 content-stretch">
                 {MOBILE_MONEY_METHODS.map((carrier) => {
+                  const isCarrierDisabled = disabledSet.has(carrier.id) || isMethodDisabled(carrier.id);
                   const active = carrier.providerValue === selectedProvider;
                   return (
                     <button
                       key={carrier.id}
                       type="button"
-                      onClick={() => handleSelectPaymentMethod(carrier)}
-                      className={`rounded-[18px] p-3 border text-left flex flex-col justify-between transition-all active:scale-[0.98] min-h-0 ${
-                        active
-                          ? 'bg-[#202024] border-white/45 text-white'
-                          : 'bg-[#141414] border-white/[0.06] text-[#E5E5E5] hover:bg-[#1A1A1E]'
+                      disabled={isCarrierDisabled}
+                      onClick={() => {
+                        if (!isCarrierDisabled) handleSelectPaymentMethod(carrier);
+                      }}
+                      className={`rounded-[18px] p-3 border text-left flex flex-col justify-between transition-all min-h-0 ${
+                        isCarrierDisabled
+                          ? 'opacity-40 grayscale cursor-not-allowed bg-[#101012] border-white/[0.04] text-[#71717A]'
+                          : active
+                            ? 'bg-[#202024] border-white/45 text-white active:scale-[0.98]'
+                            : 'bg-[#141414] border-white/[0.06] text-[#E5E5E5] hover:bg-[#1A1A1E] active:scale-[0.98]'
                       }`}
                     >
                       <div className="flex items-center justify-between gap-1.5">
@@ -875,7 +907,11 @@ export function SubscriptionBentoShell({
                           iconScale={carrier.iconScale}
                           size="md"
                         />
-                        {active ? (
+                        {isCarrierDisabled ? (
+                          <span className="px-1.5 py-0.5 rounded-full bg-zinc-800 text-zinc-400 border border-zinc-700/60 text-[9px] font-bold uppercase tracking-wider">
+                            Deactive
+                          </span>
+                        ) : active ? (
                           <span className="w-5 h-5 rounded-full bg-white text-black inline-flex items-center justify-center shrink-0">
                             <Check className="w-3 h-3" />
                           </span>
@@ -885,7 +921,9 @@ export function SubscriptionBentoShell({
                       </div>
                       <div className="min-w-0 pt-1">
                         <p className="text-xs font-semibold text-white truncate">{carrier.fullName}</p>
-                        <p className="text-[10px] text-[#8E8E93] truncate">{carrier.subtitle}</p>
+                        <p className="text-[10px] text-[#8E8E93] truncate">
+                          {isCarrierDisabled ? 'Deactivated' : carrier.subtitle}
+                        </p>
                       </div>
                     </button>
                   );
@@ -936,15 +974,22 @@ export function SubscriptionBentoShell({
                   const active = isMobileRow
                     ? isMobileMoneyActive
                     : method.providerValue === selectedProvider;
+                  const isMethodDeactivated =
+                    isMethodDisabled(method.id) || isMethodDisabled(method.providerValue);
                   return (
                     <button
                       key={method.id}
                       type="button"
-                      onClick={() => handleSelectPaymentMethod(method)}
-                      className={`rounded-[20px] p-3 border text-left flex flex-col justify-between transition-all active:scale-[0.98] min-h-0 ${
-                        active
-                          ? 'bg-[#1F1F22] border-white/40 text-white'
-                          : 'bg-[#141414] border-white/[0.06] text-[#E5E5E5] hover:bg-[#1A1A1D]'
+                      disabled={isMethodDeactivated}
+                      onClick={() => {
+                        if (!isMethodDeactivated) handleSelectPaymentMethod(method);
+                      }}
+                      className={`rounded-[20px] p-3 border text-left flex flex-col justify-between transition-all min-h-0 ${
+                        isMethodDeactivated
+                          ? 'opacity-40 grayscale cursor-not-allowed bg-[#121214] border-white/[0.04] text-[#71717A]'
+                          : active
+                            ? 'bg-[#1F1F22] border-white/40 text-white active:scale-[0.98]'
+                            : 'bg-[#141414] border-white/[0.06] text-[#E5E5E5] hover:bg-[#1A1A1D] active:scale-[0.98]'
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2">
@@ -954,9 +999,13 @@ export function SubscriptionBentoShell({
                           size="md"
                         />
                         <span className="text-[11px] font-medium text-[#8E8E93] flex items-center gap-1 shrink-0">
-                          {isMobileRow ? (
+                          {isMethodDeactivated ? (
+                            <span className="px-1.5 py-0.5 rounded-full bg-zinc-800 text-zinc-400 border border-zinc-700/60 text-[9px] font-bold uppercase tracking-wider">
+                              Deactive
+                            </span>
+                          ) : isMobileRow ? (
                             <span className="inline-flex items-center gap-0.5 text-white/80">
-                              <span>{MOBILE_MONEY_METHODS.length}</span>
+                              <span>{MOBILE_MONEY_METHODS.filter((c) => !disabledSet.has(c.id)).length}</span>
                               <ChevronRight className="w-3.5 h-3.5" />
                             </span>
                           ) : active ? (
@@ -975,7 +1024,9 @@ export function SubscriptionBentoShell({
                             : method.fullName}
                         </p>
                         <p className="text-[11px] text-[#8E8E93] truncate">
-                          {(() => {
+                          {isMethodDeactivated ? (
+                            <span className="text-zinc-500">Deactivated by administrator</span>
+                          ) : (() => {
                             if (method.kind === 'card' && oneTapEnabled) return 'Google 1-Tap Pay ready';
                             if (gatewayStatus?.gateways) {
                               if (method.kind === 'card') {
@@ -1007,20 +1058,33 @@ export function SubscriptionBentoShell({
 
               {paymentMethods.length > 6 && (
                 <div className="shrink-0 flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-                  {paymentMethods.slice(6).map((method) => (
-                    <button
-                      key={method.id}
-                      type="button"
-                      onClick={() => handleSelectPaymentMethod(method)}
-                      className={`px-3 py-1.5 rounded-full text-[11px] font-medium border whitespace-nowrap shrink-0 ${
-                        method.providerValue === selectedProvider
-                          ? 'bg-white text-black border-white'
-                          : 'bg-[#141414] text-[#D4D4D8] border-white/10'
-                      }`}
-                    >
-                      {method.shortName}
-                    </button>
-                  ))}
+                  {paymentMethods.slice(6).map((method) => {
+                    const isExtraDisabled = isMethodDisabled(method.id) || isMethodDisabled(method.providerValue);
+                    return (
+                      <button
+                        key={method.id}
+                        type="button"
+                        disabled={isExtraDisabled}
+                        onClick={() => {
+                          if (!isExtraDisabled) handleSelectPaymentMethod(method);
+                        }}
+                        className={`px-3 py-1.5 rounded-full text-[11px] font-medium border whitespace-nowrap shrink-0 ${
+                          isExtraDisabled
+                            ? 'opacity-40 grayscale cursor-not-allowed bg-zinc-900 border-zinc-800 text-zinc-500'
+                            : method.providerValue === selectedProvider
+                              ? 'bg-white text-black border-white'
+                              : 'bg-[#141414] text-[#D4D4D8] border-white/10 hover:bg-[#1A1A1E]'
+                        }`}
+                      >
+                        {method.shortName}
+                        {isExtraDisabled && (
+                          <span className="ml-1 text-[9px] uppercase font-bold text-zinc-500">
+                            (Deactive)
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -1466,7 +1530,7 @@ export function SubscriptionBentoShell({
                   <div className="flex items-center gap-2">
                     <button
                       type="submit"
-                      disabled={disabled || mmBusy}
+                      disabled={disabled || mmBusy || isMethodDisabled(selectedProvider)}
                       className="flex-1 h-10 px-4 rounded-xl bg-[#10B981] hover:bg-[#34D399] text-[#052E1C] disabled:opacity-45 text-xs font-bold transition-all active:scale-[0.98] inline-flex items-center justify-center gap-2 shadow-[0_8px_24px_rgba(16,185,129,0.22)]"
                     >
                       {mmBusy ? (
@@ -1553,15 +1617,36 @@ export function SubscriptionBentoShell({
                         const active = isMobileIcon
                           ? isMobileMoneyActive
                           : method.providerValue === selectedProvider;
+                        const isStripDisabled =
+                          isMethodDisabled(method.id) || isMethodDisabled(method.providerValue);
                         return (
                           <button
                             key={method.id}
                             type="button"
-                            onClick={() => handleSelectPaymentMethod(method)}
-                            title={isMobileIcon ? 'Mobile Money (All carriers)' : method.fullName}
-                            aria-label={isMobileIcon ? 'Choose Mobile Money carrier' : `Pay with ${method.fullName}`}
-                            className={`${idx > 0 ? '-ml-1.5' : ''} rounded-[10px] transition-transform active:scale-95 ${
-                              active ? 'z-20 scale-110 ring-2 ring-white' : 'z-10 opacity-85 hover:opacity-100 hover:z-20'
+                            disabled={isStripDisabled}
+                            onClick={() => {
+                              if (!isStripDisabled) handleSelectPaymentMethod(method);
+                            }}
+                            title={
+                              isStripDisabled
+                                ? `${method.fullName} (Deactive)`
+                                : isMobileIcon
+                                  ? 'Mobile Money (All carriers)'
+                                  : method.fullName
+                            }
+                            aria-label={
+                              isStripDisabled
+                                ? `${method.fullName} is deactivated`
+                                : isMobileIcon
+                                  ? 'Choose Mobile Money carrier'
+                                  : `Pay with ${method.fullName}`
+                            }
+                            className={`${idx > 0 ? '-ml-1.5' : ''} rounded-[10px] transition-transform ${
+                              isStripDisabled
+                                ? 'opacity-25 grayscale cursor-not-allowed'
+                                : active
+                                  ? 'z-20 scale-110 ring-2 ring-white active:scale-95'
+                                  : 'z-10 opacity-85 hover:opacity-100 hover:z-20 active:scale-95'
                             }`}
                           >
                             <PaymentMethodIcon

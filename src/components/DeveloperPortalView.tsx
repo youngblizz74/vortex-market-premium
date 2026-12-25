@@ -398,7 +398,13 @@ export function DeveloperPortalView({
     setPackageName(app.packageName || '');
     setCategory(app.category || categories[0]?.name || 'Tools');
     setType(app.type || 'app');
-    setPricingType(app.pricingType || 'free');
+    const normalizedType: AppPricingType =
+      app.pricingType === 'token'
+        ? 'token'
+        : Number(app.priceUsd || 0) > 0 || app.pricingType === 'paid'
+          ? 'paid'
+          : 'free';
+    setPricingType(normalizedType);
     const baseUsd = app.priceUsd && app.priceUsd > 0 ? app.priceUsd : 2.99;
     setPriceUsd(
       currency === 'USD'

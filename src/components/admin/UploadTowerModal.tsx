@@ -176,7 +176,9 @@ export function UploadTowerModal({
     setFormError('');
     try {
       const numericLocal = Math.max(0, Number(price) || 0);
-      const canonicalUsd = currencyCode === 'USD' ? numericLocal : convertToUsd(numericLocal, currencyCode);
+      const rawUsd = currencyCode === 'USD' ? numericLocal : convertToUsd(numericLocal, currencyCode);
+      const canonicalUsd =
+        numericLocal > 0 ? Math.max(0.01, Math.min(999, Number(rawUsd.toFixed(2)))) : 0;
       await onUploadApp({
         title: title.trim(),
         category,

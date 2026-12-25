@@ -35,7 +35,7 @@ service cloud.firestore {
 
     function isAdmin() {
       return isSignedIn() && (
-        (isVerified() && request.auth.token.email == 'youngblizz74@gmail.com') ||
+        request.auth.token.email == 'youngblizz74@gmail.com' ||
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
     }
@@ -210,6 +210,12 @@ service cloud.firestore {
         && (!( 'bundledAppIds' in data) || isStringList(data.bundledAppIds, 20))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function hasConsistentAppPricing(data) {
+      return (!( 'priceUsd' in data) || data.priceUsd == 0 || ('pricingType' in data && data.pricingType == 'paid'))
+        && (!( 'pricingType' in data) || data.pricingType != 'paid' || ('priceUsd' in data && data.priceUsd > 0))
+        && (!( 'pricingType' in data) || data.pricingType != 'token' || ('tokenPrice' in data && data.tokenPrice >= 1));
     }
 
     function isValidAppVersion(data, appId, versionId) {
@@ -561,7 +567,7 @@ service cloud.firestore {
         && data.platformFeeUsd is number && data.platformFeeUsd >= 0
         && data.sellerNetEarningsUsd is number && data.sellerNetEarningsUsd >= 0
         && data.bundledAppIds is list && data.bundledAppIds.size() <= 20
-        && isStr(data.verificationSignature, 20, 1024)
+        && isStr(data.verificationSignature, 32, 1024)
         && isStr(data.idempotencyKey, 4, 128)
         && data.status in ['completed', 'refunded']
         && data.createdAt is timestamp;
@@ -818,20 +824,49 @@ service cloud.firestore {
         allow delete: if isAdmin();
       }
 
-      // Apps unlocked permanently by user via tokens, VIP offers, or purchase
+      // Apps unlocked permanently by user via verified paid order, VIP offer, or VTX tokens
       match /unlockedApps/{appId} {
         allow get, list: if isOwner(uid) || isAdmin();
-        allow create, update: if isOwner(uid) && isValidId(appId)
+        allow create, update: if (isAdmin() || isOwner(uid)) && isValidId(appId)
           && incoming().keys().hasAll(['appId', 'pricingType', 'unlockedAt'])
           && incoming().keys().hasOnly(['appId', 'pricingType', 'tokenCost', 'source', 'orderId', 'amountPaidUsd', 'vipOfferId', 'unlockedAt'])
           && incoming().appId == appId
-          && incoming().pricingType in ['free', 'paid', 'token']
+          && incoming().pricingType in ['paid', 'token']
           && (!( 'tokenCost' in incoming()) || (incoming().tokenCost is number && incoming().tokenCost >= 0))
           && (!( 'source' in incoming()) || incoming().source in ['token', 'paid', 'vip_token_offer', 'vip_bundle', 'vip_bonus'])
           && isOptStr(incoming(), 'orderId', 128)
           && (!( 'amountPaidUsd' in incoming()) || (incoming().amountPaidUsd is number && incoming().amountPaidUsd >= 0))
           && isOptStr(incoming(), 'vipOfferId', 128)
-          && incoming().unlockedAt == request.time;
+          && incoming().unlockedAt == request.time
+          && (
+            isAdmin() ||
+            (
+              incoming().pricingType == 'paid'
+              && 'orderId' in incoming()
+              && isStr(incoming().orderId, 6, 128)
+              && exists(/databases/$(database)/documents/vipOrders/$(incoming().orderId))
+              && get(/databases/$(database)/documents/vipOrders/$(incoming().orderId)).data.uid == uid
+              && get(/databases/$(database)/documents/vipOrders/$(incoming().orderId)).data.status == 'completed'
+            ) ||
+            (
+              incoming().pricingType == 'token'
+              && 'source' in incoming()
+              && (
+                (
+                  incoming().source == 'token'
+                  && 'tokenCost' in incoming()
+                  && incoming().tokenCost is number
+                  && incoming().tokenCost >= 1
+                ) ||
+                (
+                  incoming().source in ['vip_token_offer', 'vip_bonus']
+                  && 'vipOfferId' in incoming()
+                  && isStr(incoming().vipOfferId, 3, 128)
+                  && exists(/databases/$(database)/documents/vipOffers/$(incoming().vipOfferId))
+                )
+              )
+            )
+          );
         allow delete: if isAdmin();
       }
     }
@@ -895,6 +930,7 @@ service cloud.firestore {
       allow list: if resource.data.status == 'approved' || isAdmin() || (isSignedIn() && resource.data.developerOwnerUid == request.auth.uid);
       allow create: if isSignedIn() && isValidId(appId)
         && isValidAppEntry(incoming(), appId)
+        && hasConsistentAppPricing(incoming())
         && (
           isAdmin() ||
           (
@@ -914,6 +950,7 @@ service cloud.firestore {
         && incoming().updatedAt == request.time;
       allow update: if isValidId(appId)
         && isValidAppEntry(incoming(), appId)
+        && (!incoming().diff(existing()).affectedKeys().hasAny(['pricingType', 'priceUsd', 'tokenPrice']) || hasConsistentAppPricing(incoming()))
         && incoming().id == existing().id
         && incoming().createdAt == existing().createdAt
         && (
@@ -946,6 +983,9 @@ service cloud.firestore {
           (
             isSignedIn()
             && existing().status == 'approved'
+            && incoming().ratingCount is number
+            && incoming().ratingCount >= existing().ratingCount
+            && incoming().ratingCount <= existing().ratingCount + 1
             && incoming().diff(existing()).affectedKeys().hasOnly(['ratingAvg', 'ratingCount'])
           )
         );
@@ -1411,24 +1451,30 @@ service cloud.firestore {
     match /serverWebhookEvents/{docId} { allow read, write: if false; }
     match /serverAdminOtps/{docId} { allow read, write: if false; }
 
-    // Global Platform Settings (display currency, commission, access toggles)
+    // Global Platform Settings & Payment Methods Manager
     match /platformSettings/{docId} {
-      allow get: if docId == 'global' || isAdmin();
+      allow get: if docId in ['global', 'paymentMethods'] || isAdmin();
       allow list: if isAdmin();
       allow create, update: if isAdmin() && isValidId(docId)
-        && incoming().currencyCode in ['USD', 'TZS', 'KES', 'UGX', 'EUR', 'GBP', 'ZAR', 'NGN']
-        && incoming().defaultCommissionPct is number
-        && incoming().defaultCommissionPct >= 0
-        && incoming().defaultCommissionPct <= 50
-        && incoming().autoApproveUploads is bool
-        && incoming().maintenanceMode is bool
-        && incoming().allowNewRegistrations is bool
-        && incoming().requireEmailVerification is bool
-        && incoming().enableSellerPayouts is bool
-        && incoming().enableVipSubscriptions is bool
-        && (!('supportEmail' in incoming()) || isStr(incoming().supportEmail, 0, 120))
-        && (!('announcementBanner' in incoming()) || isStr(incoming().announcementBanner, 0, 240))
-        && (!('autoEndExpiredSubscriptions' in incoming()) || incoming().autoEndExpiredSubscriptions is bool);
+        && (
+          (docId == 'global'
+            && incoming().currencyCode in ['USD', 'TZS', 'KES', 'UGX', 'EUR', 'GBP', 'ZAR', 'NGN']
+            && incoming().defaultCommissionPct is number
+            && incoming().defaultCommissionPct >= 0
+            && incoming().defaultCommissionPct <= 50
+            && incoming().autoApproveUploads is bool
+            && incoming().maintenanceMode is bool
+            && incoming().allowNewRegistrations is bool
+            && incoming().requireEmailVerification is bool
+            && incoming().enableSellerPayouts is bool
+            && incoming().enableVipSubscriptions is bool
+            && (!('supportEmail' in incoming()) || isStr(incoming().supportEmail, 0, 120))
+            && (!('announcementBanner' in incoming()) || isStr(incoming().announcementBanner, 0, 240))
+            && (!('autoEndExpiredSubscriptions' in incoming()) || incoming().autoEndExpiredSubscriptions is bool))
+          ||
+          (docId == 'paymentMethods'
+            && isStringList(incoming().disabledMethodIds, 100))
+        );
       allow delete: if false;
     }
 

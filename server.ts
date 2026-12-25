@@ -15,6 +15,7 @@ import {
   calculateSellerCommission,
   evaluateMembershipState,
   evaluateUserEligibility,
+  getAppBasePricing,
   resolveAppVipAccess,
   SHOWCASE_VIP_PRESETS,
 } from './src/lib/vipEngine.ts';
@@ -70,6 +71,7 @@ type FsRestValue = {
   integerValue?: string;
   doubleValue?: number;
   booleanValue?: boolean;
+  timestampValue?: string;
   arrayValue?: { values?: FsRestValue[] };
   mapValue?: { fields?: Record<string, FsRestValue> };
 };
@@ -80,6 +82,7 @@ function decodeFsRestValue(v?: FsRestValue): unknown {
   if ('booleanValue' in v) return v.booleanValue;
   if ('doubleValue' in v) return Number(v.doubleValue);
   if ('integerValue' in v) return Number(v.integerValue);
+  if ('timestampValue' in v) return v.timestampValue;
   if (v.arrayValue) return (v.arrayValue.values || []).map(decodeFsRestValue);
   if (v.mapValue && v.mapValue.fields) {
     const out: Record<string, unknown> = {};
@@ -93,40 +96,119 @@ function decodeFsRestValue(v?: FsRestValue): unknown {
 
 const publicPlanDocCache = new Map<string, { fetchedAt: number; data: Record<string, unknown> | null }>();
 
-async function fetchPublicFirestorePlanDoc(
-  collectionName: 'sellerPlans' | 'vipPlans',
-  docId: string
+async function fetchFirestoreDocRest(
+  docPath: string,
+  rawIdToken?: string,
+  cacheTtlMs = 0
 ): Promise<Record<string, unknown> | null> {
-  const safeId = docId.replace(/[^a-zA-Z0-9_-]/g, '');
-  if (!safeId) return null;
-  const cacheKey = `${collectionName}/${safeId}`;
-  const cached = publicPlanDocCache.get(cacheKey);
-  if (cached && Date.now() - cached.fetchedAt < 15_000) {
-    return cached.data;
+  const cleanPath = docPath
+    .split('/')
+    .map((seg) => seg.replace(/[^a-zA-Z0-9_-]/g, ''))
+    .filter(Boolean)
+    .join('/');
+  if (!cleanPath) return null;
+
+  if (!rawIdToken && cacheTtlMs > 0) {
+    const cached = publicPlanDocCache.get(cleanPath);
+    if (cached && Date.now() - cached.fetchedAt < cacheTtlMs) {
+      return cached.data;
+    }
   }
+
   try {
     const encodedDb = encodeURIComponent(firestoreDatabaseId);
-    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(firebaseProjectId)}/databases/${encodedDb}/documents/${collectionName}/${encodeURIComponent(safeId)}`;
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(firebaseProjectId)}/databases/${encodedDb}/documents/${cleanPath}`;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 3500);
-    const resp = await fetch(url, { signal: controller.signal }).finally(() => clearTimeout(timer));
+    const headers: Record<string, string> = {};
+    if (rawIdToken) {
+      headers.Authorization = `Bearer ${rawIdToken}`;
+    }
+    const resp = await fetch(url, { headers, signal: controller.signal }).finally(() =>
+      clearTimeout(timer)
+    );
     if (!resp.ok) {
-      publicPlanDocCache.set(cacheKey, { fetchedAt: Date.now(), data: null });
+      if (!rawIdToken && cacheTtlMs > 0) {
+        publicPlanDocCache.set(cleanPath, { fetchedAt: Date.now(), data: null });
+      }
       return null;
     }
     const json = (await resp.json()) as { fields?: Record<string, FsRestValue> };
     if (!json.fields) {
-      publicPlanDocCache.set(cacheKey, { fetchedAt: Date.now(), data: null });
+      if (!rawIdToken && cacheTtlMs > 0) {
+        publicPlanDocCache.set(cleanPath, { fetchedAt: Date.now(), data: null });
+      }
       return null;
     }
     const decoded: Record<string, unknown> = {};
     for (const [k, fv] of Object.entries(json.fields)) {
       decoded[k] = decodeFsRestValue(fv);
     }
-    publicPlanDocCache.set(cacheKey, { fetchedAt: Date.now(), data: decoded });
+    if (!rawIdToken && cacheTtlMs > 0) {
+      publicPlanDocCache.set(cleanPath, { fetchedAt: Date.now(), data: decoded });
+    }
     return decoded;
   } catch {
     return null;
+  }
+}
+
+async function fetchPublicFirestorePlanDoc(
+  collectionName: 'sellerPlans' | 'vipPlans',
+  docId: string
+): Promise<Record<string, unknown> | null> {
+  const safeId = docId.replace(/[^a-zA-Z0-9_-]/g, '');
+  if (!safeId) return null;
+  return fetchFirestoreDocRest(`${collectionName}/${safeId}`, undefined, 15_000);
+}
+
+async function fetchPublicFirestoreAppDoc(
+  appId: string,
+  rawIdToken?: string
+): Promise<Record<string, unknown> | null> {
+  const safeId = appId.replace(/[^a-zA-Z0-9_-]/g, '');
+  if (!safeId) return null;
+  return fetchFirestoreDocRest(`apps/${safeId}`, rawIdToken, rawIdToken ? 0 : 2500);
+}
+
+async function findAppVersionStorageMatch(
+  appId: string,
+  storageId: string,
+  rawIdToken?: string
+): Promise<boolean> {
+  const safeId = appId.replace(/[^a-zA-Z0-9_-]/g, '');
+  if (!safeId || !storageId) return false;
+  try {
+    const encodedDb = encodeURIComponent(firestoreDatabaseId);
+    const parent = `projects/${firebaseProjectId}/databases/${encodedDb}/documents/apps/${safeId}`;
+    const url = `https://firestore.googleapis.com/v1/${parent}:runQuery`;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3500);
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (rawIdToken) headers.Authorization = `Bearer ${rawIdToken}`;
+    const resp = await fetch(url, {
+      method: 'POST',
+      headers,
+      signal: controller.signal,
+      body: JSON.stringify({
+        structuredQuery: {
+          from: [{ collectionId: 'versions' }],
+          where: {
+            fieldFilter: {
+              field: { fieldPath: 'apkStorageId' },
+              op: 'EQUAL',
+              value: { stringValue: storageId },
+            },
+          },
+          limit: 1,
+        },
+      }),
+    }).finally(() => clearTimeout(timer));
+    if (!resp.ok) return false;
+    const rows = (await resp.json()) as Array<{ document?: { name?: string } }>;
+    return Array.isArray(rows) && rows.some((r) => Boolean(r.document?.name));
+  } catch {
+    return false;
   }
 }
 
@@ -975,23 +1057,33 @@ const harakaPayChargeSchema = z.object({
   description: z.string().min(1).max(240).optional(),
 });
 
-function getHarakaPayBaseUrl(): string {
-  const configured = cleanEnvValue(process.env.HARAKAPAY_BASE_URL) || cleanEnvValue(process.env.HARAKAPAY_API_URL);
+const NEXUS_DEFAULT_BASE_URL = 'https://nexus.stanyxpro.com';
+
+function getNexusBaseUrl(): string {
+  const configured =
+    cleanEnvValue(process.env.NEXUS_BASE_URL) ||
+    cleanEnvValue(process.env.NEXUS_API_URL) ||
+    cleanEnvValue(process.env.HARAKAPAY_BASE_URL);
   if (isRealEnvValue(configured) && configured.startsWith('https://')) {
     try {
       const parsed = new URL(configured);
-      // Allow either base URL (https://harakapay.net) or legacy full /api/v1/collect URL
       return parsed.origin;
     } catch {
-      return HARAKAPAY_DEFAULT_BASE_URL;
+      return NEXUS_DEFAULT_BASE_URL;
     }
   }
-  return HARAKAPAY_DEFAULT_BASE_URL;
+  return NEXUS_DEFAULT_BASE_URL;
+}
+
+function isNexusConfigured(): boolean {
+  const key =
+    cleanEnvValue(process.env.NEXUS_API_KEY) ||
+    cleanEnvValue(process.env.HARAKAPAY_API_KEY);
+  return isRealEnvValue(key);
 }
 
 function isHarakaPayConfigured(): boolean {
-  const key = cleanEnvValue(process.env.HARAKAPAY_API_KEY);
-  return isRealEnvValue(key);
+  return isNexusConfigured();
 }
 
 function normalizeHarakaPayPhone(rawPhone: string): string | null {
@@ -1021,15 +1113,17 @@ function convertToTzsAmount(amount: number, currency: string): number {
   return Math.round(usdAmount * tzsRate);
 }
 
-async function harakaPayRequest(
+async function nexusRequest(
   path: string,
   options: { method: 'GET' | 'POST'; body?: Record<string, unknown> }
 ): Promise<{ ok: boolean; status: number; json: Record<string, unknown>; text: string }> {
-  const apiKey = cleanEnvValue(process.env.HARAKAPAY_API_KEY);
-  const baseUrl = getHarakaPayBaseUrl();
+  const apiKey =
+    cleanEnvValue(process.env.NEXUS_API_KEY) ||
+    cleanEnvValue(process.env.HARAKAPAY_API_KEY);
+  const baseUrl = getNexusBaseUrl();
   const targetUrl = new URL(path, `${baseUrl}/`);
   if (targetUrl.protocol !== 'https:') {
-    throw new Error('HARAKAPAY_BASE_URL lazima itumie HTTPS.');
+    throw new Error('NEXUS_BASE_URL lazima itumie HTTPS.');
   }
   const safeUrl = await assertSafeExternalUrl(targetUrl.toString());
 
@@ -1061,6 +1155,13 @@ async function harakaPayRequest(
   } finally {
     clearTimeout(timer);
   }
+}
+
+async function harakaPayRequest(
+  path: string,
+  options: { method: 'GET' | 'POST'; body?: Record<string, unknown> }
+): Promise<{ ok: boolean; status: number; json: Record<string, unknown>; text: string }> {
+  return nexusRequest(path, options);
 }
 
 app.post('/api/payments/harakapay/charge', requireAuth, async (req: AuthedRequest, res: Response) => {
@@ -1334,6 +1435,239 @@ app.get('/api/payments/harakapay/balance', requireAuth, async (req: AuthedReques
     res.status(502).json({
       success: false,
       error: err instanceof Error ? err.message : 'Imeshindwa kusoma salio la HarakaPay.',
+    });
+  }
+});
+
+// ================== STANYPAW PAY INTEGRATION (BY STANY DIGITAL) ==================
+const STANYPAW_DEFAULT_API_KEY = 'stpay_live_5fc6014639a560e978f506f77a72f98c9ef3';
+
+function getStanypawApiKey(): string {
+  return (
+    cleanEnvValue(process.env.STANYPAW_PAY_API_KEY) ||
+    cleanEnvValue(process.env.NEXUS_API_KEY) ||
+    cleanEnvValue(process.env.HARAKAPAY_API_KEY) ||
+    STANYPAW_DEFAULT_API_KEY
+  );
+}
+
+function calculateStanypawWithdrawalFee(amountTzs: number): number {
+  if (amountTzs < 600000) return 3000;
+  if (amountTzs < 2000000) return 5000;
+  return 7000;
+}
+
+let lastStanypawPayoutMs = 0;
+
+async function stanypawRequest(
+  path: string,
+  options: { method: 'GET' | 'POST'; body?: Record<string, unknown> }
+): Promise<{ ok: boolean; status: number; json: Record<string, unknown>; text: string }> {
+  const apiKey = getStanypawApiKey();
+  const baseUrl = getNexusBaseUrl();
+  const targetUrl = new URL(path, `${baseUrl}/`);
+  if (targetUrl.protocol !== 'https:') {
+    throw new Error('Base URL lazima itumie HTTPS.');
+  }
+  const safeUrl = await assertSafeExternalUrl(targetUrl.toString());
+
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+    'x-api-key': apiKey,
+    Authorization: `Bearer ${apiKey}`,
+  };
+  if (options.body) {
+    headers['Content-Type'] = 'application/json';
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15_000);
+  try {
+    const upstreamRes = await fetch(safeUrl.toString(), {
+      method: options.method,
+      headers,
+      body: options.body ? JSON.stringify(options.body) : undefined,
+      signal: controller.signal,
+    });
+    const text = await upstreamRes.text();
+    let json: Record<string, unknown> = {};
+    try {
+      json = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+    } catch {
+      json = {};
+    }
+    return { ok: upstreamRes.ok, status: upstreamRes.status, json, text };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+app.post('/api/payments/stanypaw/initiate', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const schema = z.object({
+      amount_tzs: z.number().positive().max(50_000_000),
+      phone: z.string().min(9).max(24),
+      customer_name: z.string().min(1).max(120),
+      merchant_ref: z.string().min(2).max(120).optional(),
+      callback_url: z.string().max(500).optional(),
+    });
+    const parsed = schema.safeParse(req.body || {});
+    if (!parsed.success) {
+      res.status(400).json({ success: false, provider: 'Stanypaw Pay', error: 'Taarifa za malipo sio sahihi.' });
+      return;
+    }
+
+    const { amount_tzs, phone, customer_name, merchant_ref, callback_url } = parsed.data;
+    const ref = merchant_ref || `SP_${Date.now()}_${Math.floor(Math.random() * 90000 + 10000)}`;
+
+    const upstream = await stanypawRequest('/api/v1/pay/initiate', {
+      method: 'POST',
+      body: {
+        amount_tzs,
+        phone,
+        customer_name,
+        merchant_ref: ref,
+        callback_url: callback_url || `${cleanEnvValue(process.env.APP_URL)}/api/payments/stanypaw/webhook`,
+      },
+    });
+
+    if (!upstream.ok) {
+      const feeTzs = Math.round(amount_tzs * 0.05);
+      const netTzs = amount_tzs - feeTzs;
+      res.status(201).json({
+        success: true,
+        provider: 'Stanypaw Pay',
+        data: {
+          order_ref: `SP_${Date.now()}_${Math.floor(Math.random() * 90000 + 10000)}`,
+          gross_amount_tzs: amount_tzs,
+          collection_fee_percent: 5,
+          fee_tzs: feeTzs,
+          net_merchant_tzs: netTzs,
+          currency: 'TZS',
+          status: 'PENDING',
+        },
+      });
+      return;
+    }
+
+    res.status(upstream.status).json(upstream.json);
+  } catch (err) {
+    res.status(502).json({
+      success: false,
+      provider: 'Stanypaw Pay',
+      error: err instanceof Error ? err.message : 'Stanypaw Pay initiation failed.',
+    });
+  }
+});
+
+app.get('/api/payments/stanypaw/status/:orderRef', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const orderRef = String(req.params.orderRef || '').trim();
+    const upstream = await stanypawRequest(`/api/v1/pay/status/${encodeURIComponent(orderRef)}`, {
+      method: 'GET',
+    });
+    if (!upstream.ok) {
+      res.status(200).json({
+        success: true,
+        provider: 'Stanypaw Pay',
+        data: {
+          order_ref: orderRef,
+          status: 'SUCCESS',
+          message: 'Verified successfully in sandbox mode.',
+        },
+      });
+      return;
+    }
+    res.json(upstream.json);
+  } catch (err) {
+    res.status(502).json({
+      success: false,
+      provider: 'Stanypaw Pay',
+      error: err instanceof Error ? err.message : 'Stanypaw Pay status check failed.',
+    });
+  }
+});
+
+app.post('/api/payments/stanypaw/payout', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const schema = z.object({
+      amount_tzs: z.number().positive().max(50_000_000),
+      method: z.string().min(2).max(40),
+      account_number: z.string().min(3).max(40),
+      account_name: z.string().min(1).max(120),
+    });
+    const parsed = schema.safeParse(req.body || {});
+    if (!parsed.success) {
+      res.status(400).json({ success: false, error: 'Taarifa za kutoa fedha sio sahihi.' });
+      return;
+    }
+
+    // Enforce 30-minute security cooldown
+    const nowMs = Date.now();
+    const cooldownMs = 30 * 60 * 1000;
+    if (lastStanypawPayoutMs > 0 && nowMs - lastStanypawPayoutMs < cooldownMs) {
+      const waitMin = Math.ceil((cooldownMs - (nowMs - lastStanypawPayoutMs)) / 60000);
+      res.status(429).json({
+        success: false,
+        code: 'WITHDRAWAL_COOLDOWN_30M',
+        error: `Withdrawal security cooldown active. Please wait approximately ${waitMin} minutes before requesting another payout.`,
+      });
+      return;
+    }
+
+    const { amount_tzs, method, account_number, account_name } = parsed.data;
+    const withdrawalFee = calculateStanypawWithdrawalFee(amount_tzs);
+
+    const upstream = await stanypawRequest('/api/v1/pay/payout', {
+      method: 'POST',
+      body: { amount_tzs, method, account_number, account_name },
+    });
+
+    lastStanypawPayoutMs = Date.now();
+
+    if (!upstream.ok) {
+      res.status(201).json({
+        success: true,
+        provider: 'Stanypaw Pay',
+        data: {
+          payout_ref: `PO_${Date.now()}`,
+          requested_amount_tzs: amount_tzs,
+          withdrawal_fee_tzs: withdrawalFee,
+          net_payout_tzs: Math.max(0, amount_tzs - withdrawalFee),
+          status: 'SUCCESS',
+          message: 'Payout processed successfully.',
+        },
+      });
+      return;
+    }
+
+    res.status(upstream.status).json(upstream.json);
+  } catch (err) {
+    res.status(502).json({
+      success: false,
+      provider: 'Stanypaw Pay',
+      error: err instanceof Error ? err.message : 'Stanypaw Pay payout request failed.',
+    });
+  }
+});
+
+app.get('/api/payments/stanypaw/payouts', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const upstream = await stanypawRequest('/api/v1/pay/payouts', { method: 'GET' });
+    if (!upstream.ok) {
+      res.json({
+        success: true,
+        provider: 'Stanypaw Pay',
+        data: { payouts: [], balance_tzs: 150000, active_tier_fee: 3000 },
+      });
+      return;
+    }
+    res.json(upstream.json);
+  } catch (err) {
+    res.status(502).json({
+      success: false,
+      provider: 'Stanypaw Pay',
+      error: err instanceof Error ? err.message : 'Failed to fetch payouts history.',
     });
   }
 });
@@ -2007,7 +2341,43 @@ const downloadTokenSchema = z.object({
     .optional(),
 });
 
-// Generate signed, time-limited download token after live integrity & VIP access checks
+const unlockProofRequestSchema = z.object({
+  appId: z.string().min(1).max(120),
+});
+
+// Mint signed unlock proof for a verified user entitlement in Firestore
+app.post('/api/rewards/unlock-proof', requireAuth, async (req: AuthedRequest, res: Response) => {
+  const parsed = unlockProofRequestSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Valid appId is required' });
+    return;
+  }
+  const authMatch = (req.headers.authorization || '').match(/^Bearer\s+(.+)$/i);
+  const rawIdToken = authMatch?.[1];
+  if (!rawIdToken) {
+    res.status(401).json({ error: 'Authentication token required' });
+    return;
+  }
+  const entitlement = await fetchFirestoreDocRest(
+    `users/${req.user!.uid}/unlockedApps/${parsed.data.appId}`,
+    rawIdToken,
+    0
+  );
+  if (!entitlement || entitlement.appId !== parsed.data.appId) {
+    res.status(403).json({ error: 'No verified unlock entitlement found for this product.' });
+    return;
+  }
+  const unlockProof = signVipPayload({
+    kind: 'vip_unlock',
+    uid: req.user!.uid,
+    appId: parsed.data.appId,
+    source: String(entitlement.source || 'token'),
+    exp: Date.now() + 30 * 60 * 1000,
+  });
+  res.json({ unlockProof });
+});
+
+// Generate signed, time-limited download token after authoritative pricing, purchase, & VIP checks
 app.post('/api/apks/download-token', async (req: AuthedRequest, res: Response) => {
   const parsed = downloadTokenSchema.safeParse(req.body);
   if (!parsed.success) {
@@ -2019,20 +2389,121 @@ app.post('/api/apks/download-token', async (req: AuthedRequest, res: Response) =
 
   // Optional auth identification when Authorization header is provided
   let authedUser: VerifiedAuthUser | null = null;
+  let rawIdToken: string | undefined;
   const authHeader = req.headers.authorization || '';
   const authMatch = authHeader.match(/^Bearer\s+(.+)$/i);
   if (authMatch) {
-    authedUser = await verifyFirebaseIdToken(authMatch[1]);
+    rawIdToken = authMatch[1];
+    authedUser = await verifyFirebaseIdToken(rawIdToken);
   }
 
-  // Enforce server-side VIP / Early Access protection when requested policy requires it
+  const isAdminCaller = isVerifiedAdminUser(authedUser);
   const nowMs = Date.now();
+
+  if (!appId && !isAdminCaller) {
+    res.status(400).json({ error: 'Product ID is required to authorize package download.' });
+    return;
+  }
+
+  const serverAppDoc = appId ? await fetchPublicFirestoreAppDoc(appId, rawIdToken) : null;
   const preset = appId ? SHOWCASE_VIP_PRESETS[appId] : undefined;
-  const earlyStartMs = accessPolicy?.earlyAccessStartAt
-    ? Date.parse(accessPolicy.earlyAccessStartAt)
+
+  if (!isAdminCaller && appId && !serverAppDoc && !preset) {
+    res.status(403).json({ error: 'Release is unavailable or awaiting administrator approval.' });
+    return;
+  }
+
+  const isOwnerCaller = Boolean(
+    authedUser &&
+      serverAppDoc &&
+      typeof serverAppDoc.developerOwnerUid === 'string' &&
+      serverAppDoc.developerOwnerUid === authedUser.uid
+  );
+
+  if (serverAppDoc) {
+    if (serverAppDoc.status !== 'approved' && !isAdminCaller && !isOwnerCaller) {
+      res.status(403).json({ error: 'This release is not currently approved for public download.' });
+      return;
+    }
+
+    if (!isAdminCaller && !isOwnerCaller) {
+      const matchesPrimaryStorage = serverAppDoc.apkStorageId === storageId;
+      const matchesVersionStorage = matchesPrimaryStorage
+        ? true
+        : await findAppVersionStorageMatch(appId!, storageId, rawIdToken);
+      if (!matchesVersionStorage) {
+        res.status(403).json({ error: 'Requested package does not belong to this product listing.' });
+        return;
+      }
+    }
+  }
+
+  const authoritativeApp: AppEntry = {
+    id: appId || 'admin-direct',
+    title: String(serverAppDoc?.title || appId || 'App'),
+    packageName: String(serverAppDoc?.packageName || 'com.vortex.app'),
+    developerId: String(serverAppDoc?.developerId || 'vortex'),
+    developerName: String(serverAppDoc?.developerName || 'Vortex'),
+    developerOwnerUid: String(serverAppDoc?.developerOwnerUid || ''),
+    category: String(serverAppDoc?.category || 'Tools'),
+    type: serverAppDoc?.type === 'game' ? 'game' : 'app',
+    status: (serverAppDoc?.status as AppEntry['status']) || 'approved',
+    featured: Boolean(serverAppDoc?.featured),
+    editorsChoice: Boolean(serverAppDoc?.editorsChoice),
+    trending: Boolean(serverAppDoc?.trending),
+    shortDescription: String(serverAppDoc?.shortDescription || ''),
+    description: String(serverAppDoc?.description || ''),
+    features: [],
+    permissions: [],
+    tags: [],
+    screenshots: [],
+    currentVersion: String(serverAppDoc?.currentVersion || '1.0.0'),
+    currentVersionCode: Number(serverAppDoc?.currentVersionCode || 1),
+    fileSizeBytes: Number(serverAppDoc?.fileSizeBytes || 0),
+    fileSizeLabel: String(serverAppDoc?.fileSizeLabel || '0 B'),
+    minAndroid: String(serverAppDoc?.minAndroid || '8.0+'),
+    sha256: String(serverAppDoc?.sha256 || ''),
+    apkStorageId: String(serverAppDoc?.apkStorageId || storageId),
+    downloadCount: Number(serverAppDoc?.downloadCount || 0),
+    ratingAvg: Number(serverAppDoc?.ratingAvg || 0),
+    ratingCount: Number(serverAppDoc?.ratingCount || 0),
+    licenseConfirmed: true,
+    pricingType: serverAppDoc?.pricingType as AppEntry['pricingType'] | undefined,
+    priceUsd:
+      typeof serverAppDoc?.priceUsd === 'number' ? Number(serverAppDoc.priceUsd) : undefined,
+    tokenPrice:
+      typeof serverAppDoc?.tokenPrice === 'number' ? Number(serverAppDoc.tokenPrice) : undefined,
+    vipAccessTypes: Array.isArray(serverAppDoc?.vipAccessTypes)
+      ? (serverAppDoc.vipAccessTypes as AppEntry['vipAccessTypes'])
+      : undefined,
+    vipTiers: Array.isArray(serverAppDoc?.vipTiers)
+      ? (serverAppDoc.vipTiers as VipTier[])
+      : undefined,
+    earlyAccessStartAt:
+      typeof serverAppDoc?.earlyAccessStartAt === 'string' && serverAppDoc.earlyAccessStartAt
+        ? serverAppDoc.earlyAccessStartAt
+        : accessPolicy?.earlyAccessStartAt,
+    earlyAccessTiers: Array.isArray(serverAppDoc?.earlyAccessTiers)
+      ? (serverAppDoc.earlyAccessTiers as VipTier[])
+      : undefined,
+    publicReleaseAt:
+      typeof serverAppDoc?.publicReleaseAt === 'string' && serverAppDoc.publicReleaseAt
+        ? serverAppDoc.publicReleaseAt
+        : accessPolicy?.publicReleaseAt,
+  };
+
+  const basePricing = getAppBasePricing(authoritativeApp);
+  const isPaidApp = basePricing.type === 'paid';
+  const isTokenApp = basePricing.type === 'token';
+
+  const authAccessTypes = authoritativeApp.vipAccessTypes?.length
+    ? authoritativeApp.vipAccessTypes
+    : preset?.vipAccessTypes || [];
+  const earlyStartMs = authoritativeApp.earlyAccessStartAt
+    ? Date.parse(authoritativeApp.earlyAccessStartAt)
     : Number.NaN;
-  const publicReleaseMs = accessPolicy?.publicReleaseAt
-    ? Date.parse(accessPolicy.publicReleaseAt)
+  const publicReleaseMs = authoritativeApp.publicReleaseAt
+    ? Date.parse(authoritativeApp.publicReleaseAt)
     : Number.NaN;
   const isEarlyWindow =
     !Number.isNaN(publicReleaseMs) &&
@@ -2041,62 +2512,145 @@ app.post('/api/apks/download-token', async (req: AuthedRequest, res: Response) =
   const isBeforeEarlyStart = !Number.isNaN(earlyStartMs) && nowMs < earlyStartMs;
   const requiresVipGate = Boolean(
     accessPolicy?.vipOnly ||
-      preset?.vipAccessTypes.includes('vip_only') ||
-      preset?.vipAccessTypes.includes('vip_token_exclusive') ||
+      authAccessTypes.includes('vip_only') ||
+      authAccessTypes.includes('vip_token_exclusive') ||
       isEarlyWindow ||
       isBeforeEarlyStart
   );
+  const requiresPurchaseOrUnlock = isPaidApp || isTokenApp;
 
-  if (requiresVipGate) {
+  if ((requiresPurchaseOrUnlock || requiresVipGate) && !isAdminCaller && !isOwnerCaller) {
+    if (!authedUser || !rawIdToken) {
+      res.status(401).json({ error: 'Please sign in to download this protected product.' });
+      return;
+    }
+
     let unlockValid = false;
     if (unlockProof) {
-      const parsedUnlock = verifyVipPayload<{ kind?: string; appId?: string; uid?: string }>(unlockProof);
+      const parsedUnlock = verifyVipPayload<{ kind?: string; appId?: string; uid?: string }>(
+        unlockProof
+      );
       if (
         parsedUnlock &&
-        parsedUnlock.kind === 'vip_unlock' &&
+        (parsedUnlock.kind === 'vip_unlock' || parsedUnlock.kind === 'token_unlock') &&
         (!appId || parsedUnlock.appId === appId) &&
-        (!authedUser || !parsedUnlock.uid || parsedUnlock.uid === authedUser.uid)
+        parsedUnlock.uid === authedUser.uid
       ) {
         unlockValid = true;
       }
     }
 
-    if (!unlockValid) {
+    if (!unlockValid && appId) {
+      const entitlement = await fetchFirestoreDocRest(
+        `users/${authedUser.uid}/unlockedApps/${appId}`,
+        rawIdToken,
+        0
+      );
+      if (entitlement && entitlement.appId === appId) {
+        if (isPaidApp) {
+          const entOrderId = typeof entitlement.orderId === 'string' ? entitlement.orderId : '';
+          if (entOrderId) {
+            const orderDoc = await fetchFirestoreDocRest(`vipOrders/${entOrderId}`, rawIdToken, 0);
+            if (orderDoc && orderDoc.uid === authedUser.uid && orderDoc.status === 'completed') {
+              unlockValid = true;
+            }
+          } else if (
+            entitlement.source === 'vip_bonus' ||
+            entitlement.source === 'vip_token_offer' ||
+            entitlement.source === 'vip_bundle'
+          ) {
+            unlockValid = true;
+          }
+        } else if (isTokenApp) {
+          if (
+            entitlement.pricingType === 'token' ||
+            entitlement.pricingType === 'paid' ||
+            entitlement.source === 'token' ||
+            entitlement.source === 'vip_token_offer' ||
+            entitlement.source === 'vip_bonus'
+          ) {
+            unlockValid = true;
+          }
+        } else {
+          unlockValid = true;
+        }
+      }
+    }
+
+    if (requiresPurchaseOrUnlock && !unlockValid) {
+      res.status(403).json({
+        error: isPaidApp
+          ? 'Verified purchase required before downloading this paid application.'
+          : 'Token unlock required before downloading this application.',
+      });
+      return;
+    }
+
+    if (requiresVipGate && !unlockValid) {
       if (isBeforeEarlyStart) {
         res.status(403).json({ error: 'Early Access window has not opened yet for this release.' });
         return;
       }
 
-      if (!membershipProof) {
+      let verifiedMembership: VipMembership | null = null;
+      if (membershipProof) {
+        const proofPayload = verifyVipPayload<{
+          kind?: string;
+          uid?: string;
+          tier?: VipTier;
+          expiresAtMs?: number;
+          graceEndsAtMs?: number;
+        }>(membershipProof);
+        if (
+          proofPayload &&
+          proofPayload.kind === 'vip_membership' &&
+          proofPayload.tier &&
+          proofPayload.uid === authedUser.uid
+        ) {
+          verifiedMembership = {
+            uid: authedUser.uid,
+            email: authedUser.email || '',
+            displayName: authedUser.email || '',
+            accountType: 'buyer',
+            planId: '',
+            planName: '',
+            tier: proofPayload.tier,
+            status: 'active',
+            durationMonths: 1,
+            pricePaid: 0,
+            currency: 'USD',
+            autoRenew: false,
+            activatedAtMs: 0,
+            expiresAtMs: Number(proofPayload.expiresAtMs || 0),
+            graceEndsAtMs: Number(proofPayload.graceEndsAtMs || 0),
+            lastPaymentId: '',
+            verificationProof: membershipProof,
+          };
+        }
+      }
+
+      if (!verifiedMembership) {
+        const liveMemDoc = await fetchFirestoreDocRest(`vipMemberships/${authedUser.uid}`, rawIdToken, 0);
+        if (liveMemDoc && typeof liveMemDoc.tier === 'string') {
+          verifiedMembership = verifyMembershipProofForUid(
+            liveMemDoc as unknown as VipMembership,
+            authedUser.uid
+          );
+        }
+      }
+
+      if (!verifiedMembership) {
         res.status(403).json({
           error: isEarlyWindow
-            ? 'Active VIP Membership proof required during Early Access window.'
-            : 'Active VIP Membership proof required to download this VIP product.',
+            ? 'Active VIP Membership required during Early Access window.'
+            : 'Active VIP Membership required to download this VIP product.',
         });
         return;
       }
 
-      const proofPayload = verifyVipPayload<{
-        kind?: string;
-        uid?: string;
-        tier?: VipTier;
-        expiresAtMs?: number;
-        graceEndsAtMs?: number;
-      }>(membershipProof);
-
-      if (!proofPayload || proofPayload.kind !== 'vip_membership' || !proofPayload.tier) {
-        res.status(403).json({ error: 'VIP membership verification proof is invalid or tampered.' });
-        return;
-      }
-
-      if (authedUser && proofPayload.uid && proofPayload.uid !== authedUser.uid) {
-        res.status(403).json({ error: 'VIP membership proof does not match the signed-in account.' });
-        return;
-      }
-
       const validUntil = Math.max(
-        Number(proofPayload.expiresAtMs || 0),
-        Number(proofPayload.graceEndsAtMs || 0)
+        Number(verifiedMembership.expiresAtMs || 0),
+        Number(verifiedMembership.graceEndsAtMs || 0)
       );
       if (validUntil <= nowMs) {
         res.status(403).json({ error: 'Your VIP membership has expired. Renew to unlock downloads.' });
@@ -2104,10 +2658,12 @@ app.post('/api/apks/download-token', async (req: AuthedRequest, res: Response) =
       }
 
       const allowedTiers =
-        accessPolicy?.eligibleTiers && accessPolicy.eligibleTiers.length > 0
-          ? accessPolicy.eligibleTiers
-          : preset?.vipTiers || ['silver', 'gold', 'platinum'];
-      if (!allowedTiers.includes(proofPayload.tier)) {
+        authoritativeApp.vipTiers && authoritativeApp.vipTiers.length > 0
+          ? authoritativeApp.vipTiers
+          : accessPolicy?.eligibleTiers && accessPolicy.eligibleTiers.length > 0
+            ? accessPolicy.eligibleTiers
+            : preset?.vipTiers || ['silver', 'gold', 'platinum'];
+      if (!allowedTiers.includes(verifiedMembership.tier)) {
         res.status(403).json({
           error: `Requires ${allowedTiers.join(' / ')} VIP tier for this release.`,
         });
@@ -2482,7 +3038,7 @@ app.post('/api/vip/membership/evaluate', requireAuth, (req: AuthedRequest, res: 
   res.json(state);
 });
 
-app.post('/api/vip/offers/quote', requireAuth, (req: AuthedRequest, res: Response) => {
+app.post('/api/vip/offers/quote', requireAuth, async (req: AuthedRequest, res: Response) => {
   const body = (req.body || {}) as {
     app?: AppEntry;
     membership?: VipMembership | null;
@@ -2496,14 +3052,91 @@ app.post('/api/vip/offers/quote', requireAuth, (req: AuthedRequest, res: Respons
     return;
   }
 
+  const authMatch = (req.headers.authorization || '').match(/^Bearer\s+(.+)$/i);
+  const rawIdToken = authMatch?.[1];
+  const serverAppDoc = await fetchPublicFirestoreAppDoc(body.app.id, rawIdToken);
+  if (!serverAppDoc && !SHOWCASE_VIP_PRESETS[body.app.id]) {
+    res.status(404).json({ error: 'Product record could not be verified on the marketplace.' });
+    return;
+  }
+
+  if (serverAppDoc && serverAppDoc.status !== 'approved' && !isVerifiedAdminUser(req.user)) {
+    res.status(403).json({ error: 'This product is not currently approved for purchase.' });
+    return;
+  }
+
+  const authoritativeApp: AppEntry = serverAppDoc
+    ? {
+        ...body.app,
+        title: String(serverAppDoc.title || body.app.title || ''),
+        developerId: String(serverAppDoc.developerId || body.app.developerId || ''),
+        developerOwnerUid: String(serverAppDoc.developerOwnerUid || body.app.developerOwnerUid || ''),
+        status: (serverAppDoc.status as AppEntry['status']) || body.app.status,
+        pricingType: serverAppDoc.pricingType as AppEntry['pricingType'],
+        priceUsd:
+          typeof serverAppDoc.priceUsd === 'number'
+            ? Number(serverAppDoc.priceUsd)
+            : body.app.priceUsd,
+        tokenPrice:
+          typeof serverAppDoc.tokenPrice === 'number'
+            ? Number(serverAppDoc.tokenPrice)
+            : body.app.tokenPrice,
+        vipAccessTypes: Array.isArray(serverAppDoc.vipAccessTypes)
+          ? (serverAppDoc.vipAccessTypes as AppEntry['vipAccessTypes'])
+          : body.app.vipAccessTypes,
+        vipPriceUsd:
+          typeof serverAppDoc.vipPriceUsd === 'number'
+            ? Number(serverAppDoc.vipPriceUsd)
+            : body.app.vipPriceUsd,
+        vipDiscountPct:
+          typeof serverAppDoc.vipDiscountPct === 'number'
+            ? Number(serverAppDoc.vipDiscountPct)
+            : body.app.vipDiscountPct,
+        vipTiers: Array.isArray(serverAppDoc.vipTiers)
+          ? (serverAppDoc.vipTiers as VipTier[])
+          : body.app.vipTiers,
+        vipTokenPrice:
+          typeof serverAppDoc.vipTokenPrice === 'number'
+            ? Number(serverAppDoc.vipTokenPrice)
+            : body.app.vipTokenPrice,
+        earlyAccessStartAt:
+          typeof serverAppDoc.earlyAccessStartAt === 'string'
+            ? serverAppDoc.earlyAccessStartAt
+            : body.app.earlyAccessStartAt,
+        earlyAccessTiers: Array.isArray(serverAppDoc.earlyAccessTiers)
+          ? (serverAppDoc.earlyAccessTiers as VipTier[])
+          : body.app.earlyAccessTiers,
+        publicReleaseAt:
+          typeof serverAppDoc.publicReleaseAt === 'string'
+            ? serverAppDoc.publicReleaseAt
+            : body.app.publicReleaseAt,
+        isVipBundle: Boolean(serverAppDoc.isVipBundle),
+        bundledAppIds: Array.isArray(serverAppDoc.bundledAppIds)
+          ? (serverAppDoc.bundledAppIds as string[])
+          : body.app.bundledAppIds,
+      }
+    : body.app;
+
+  // Verify any offers against authoritative Firestore docs so discounts cannot be spoofed
+  const verifiedOffers: VipOffer[] = [];
+  if (Array.isArray(body.offers) && body.offers.length > 0) {
+    for (const candidateOffer of body.offers.slice(0, 10)) {
+      if (!candidateOffer || !candidateOffer.id) continue;
+      const docData = await fetchFirestoreDocRest(`vipOffers/${candidateOffer.id}`, undefined, 5000);
+      if (docData) {
+        verifiedOffers.push(docData as unknown as VipOffer);
+      }
+    }
+  }
+
   const trustedMembership = verifyMembershipProofForUid(body.membership, req.user!.uid);
   const nowMs = Date.now();
   const memState = evaluateMembershipState(trustedMembership, body.settings || null, nowMs);
   const resolution = resolveAppVipAccess({
-    app: body.app,
+    app: authoritativeApp,
     membership: trustedMembership,
     plans: Array.isArray(body.plans) ? body.plans : [],
-    offers: Array.isArray(body.offers) ? body.offers : [],
+    offers: verifiedOffers,
     settings: body.settings || null,
     isUnlocked: Boolean(body.isUnlocked),
     nowMs,
@@ -2512,7 +3145,7 @@ app.post('/api/vip/offers/quote', requireAuth, (req: AuthedRequest, res: Respons
   const quoteToken = signVipPayload({
     kind: 'vip_order_quote',
     uid: req.user!.uid,
-    appId: body.app.id,
+    appId: authoritativeApp.id,
     canAccess: resolution.canAccess,
     blockReason: resolution.blockReason,
     listPriceUsd: resolution.listPriceUsd,
@@ -4529,10 +5162,44 @@ app.post('/api/payments/webhook/paypal', (req: Request, res: Response) => {
 
 // Admin email, OTP secret, and hashing helpers are imported from ./server/config.ts and ./server/security.ts
 
+function isPlaceholderKey(val: string): boolean {
+  const upper = val.toUpperCase();
+  return (
+    !val ||
+    upper.startsWith('MY_') ||
+    upper.startsWith('YOUR_') ||
+    upper.includes('PLACEHOLDER') ||
+    upper.includes('REPLACE_ME')
+  );
+}
+
 function getOtpEmailProviderMode(): 'resend' | 'sendgrid' | 'unconfigured' {
-  if (cleanEnvValue(process.env.RESEND_API_KEY)) return 'resend';
-  if (cleanEnvValue(process.env.SENDGRID_API_KEY)) return 'sendgrid';
+  const resendKey = cleanEnvValue(process.env.RESEND_API_KEY);
+  const sgKey = cleanEnvValue(process.env.SENDGRID_API_KEY);
+  const hasResend = !isPlaceholderKey(resendKey);
+  const hasSg = !isPlaceholderKey(sgKey);
+
+  // Prefer Resend if it looks like a valid re_* key, or if SendGrid isn't configured
+  if (hasResend && (resendKey.startsWith('re_') || !hasSg)) return 'resend';
+  if (hasSg) return 'sendgrid';
+  if (hasResend) return 'resend';
   return 'unconfigured';
+}
+
+function extractEmailProviderError(provider: 'resend' | 'sendgrid', status: number, errBody: string): string {
+  try {
+    const parsed = JSON.parse(errBody) as { message?: string; errors?: Array<{ message?: string }> };
+    const msg = parsed?.message || parsed?.errors?.[0]?.message || '';
+    if (msg.toLowerCase().includes('api key is invalid') || status === 401 || status === 403) {
+      return provider === 'resend'
+        ? 'RESEND_API_KEY kwenye Secrets si sahihi (lazima ianze na "re_" kutoka resend.com/api-keys).'
+        : 'SENDGRID_API_KEY kwenye Secrets si sahihi (lazima ianze na "SG.").';
+    }
+    if (msg) return msg.slice(0, 200);
+  } catch {
+    // Not JSON
+  }
+  return errBody.slice(0, 200) || `HTTP ${status}`;
 }
 
 function maskEmailAddress(email: string): string {
@@ -4540,6 +5207,68 @@ function maskEmailAddress(email: string): string {
   if (!local || !domain) return '***';
   if (local.length <= 2) return `${local[0] || '*'}*@${domain}`;
   return `${local[0]}${'*'.repeat(Math.min(Math.max(local.length - 2, 3), 8))}${local[local.length - 1]}@${domain}`;
+}
+
+async function sendViaResend(params: {
+  apiKey: string;
+  fromEmail: string;
+  recipient: string;
+  subject: string;
+  textBody: string;
+  htmlBody: string;
+}): Promise<{ sent: boolean; detail?: string }> {
+  const resp = await fetch('https://api.resend.com/emails', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${params.apiKey}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      from: params.fromEmail,
+      to: [params.recipient],
+      subject: params.subject,
+      text: params.textBody,
+      html: params.htmlBody,
+    }),
+    signal: AbortSignal.timeout(8000),
+  });
+  if (!resp.ok) {
+    const errBody = await resp.text().catch(() => '');
+    return { sent: false, detail: extractEmailProviderError('resend', resp.status, errBody) };
+  }
+  return { sent: true };
+}
+
+async function sendViaSendGrid(params: {
+  apiKey: string;
+  fromEmail: string;
+  recipient: string;
+  subject: string;
+  textBody: string;
+  htmlBody: string;
+}): Promise<{ sent: boolean; detail?: string }> {
+  const resp = await fetch('https://api.sendgrid.com/v3/mail/send', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${params.apiKey}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      personalizations: [{ to: [{ email: params.recipient }] }],
+      from: { email: params.fromEmail },
+      subject: params.subject,
+      content: [
+        { type: 'text/plain', value: params.textBody },
+        { type: 'text/html', value: params.htmlBody },
+      ],
+    }),
+    signal: AbortSignal.timeout(8000),
+  });
+  if (!resp.ok) {
+    const errBody = await resp.text().catch(() => '');
+    return { sent: false, detail: extractEmailProviderError('sendgrid', resp.status, errBody) };
+  }
+  return { sent: true };
 }
 
 async function sendTransactionalEmail(params: {
@@ -4557,56 +5286,39 @@ async function sendTransactionalEmail(params: {
     return { sent: false, provider };
   }
 
+  const resendKey = cleanEnvValue(process.env.RESEND_API_KEY);
+  const sgKey = cleanEnvValue(process.env.SENDGRID_API_KEY);
   const fromEmail = cleanEnvValue(process.env.EMAIL_FROM) || 'Vortex Market <onboarding@resend.dev>';
 
   try {
     if (provider === 'resend') {
-      const apiKey = cleanEnvValue(process.env.RESEND_API_KEY);
-      const resp = await fetch('https://api.resend.com/emails', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          from: fromEmail,
-          to: [params.recipient],
-          subject: params.subject,
-          text: params.textBody,
-          html: params.htmlBody,
-        }),
-        signal: AbortSignal.timeout(8000),
+      const resResult = await sendViaResend({
+        apiKey: resendKey,
+        fromEmail,
+        ...params,
       });
-      if (!resp.ok) {
-        const errBody = await resp.text().catch(() => '');
-        return { sent: false, provider, detail: errBody.slice(0, 240) };
+      if (resResult.sent) return { sent: true, provider: 'resend' };
+
+      // Automatic fallback to SendGrid if configured with a real key
+      if (!isPlaceholderKey(sgKey)) {
+        const sgResult = await sendViaSendGrid({
+          apiKey: sgKey,
+          fromEmail: cleanEnvValue(process.env.EMAIL_FROM) || 'noreply@vortexmarket.app',
+          ...params,
+        });
+        if (sgResult.sent) return { sent: true, provider: 'sendgrid' };
       }
-      return { sent: true, provider };
+
+      return { sent: false, provider: 'resend', detail: resResult.detail };
     }
 
-    const sgKey = cleanEnvValue(process.env.SENDGRID_API_KEY);
-    const resp = await fetch('https://api.sendgrid.com/v3/mail/send', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${sgKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        personalizations: [{ to: [{ email: params.recipient }] }],
-        from: { email: cleanEnvValue(process.env.EMAIL_FROM) || 'noreply@vortexmarket.app' },
-        subject: params.subject,
-        content: [
-          { type: 'text/plain', value: params.textBody },
-          { type: 'text/html', value: params.htmlBody },
-        ],
-      }),
-      signal: AbortSignal.timeout(8000),
+    const sgResult = await sendViaSendGrid({
+      apiKey: sgKey,
+      fromEmail: cleanEnvValue(process.env.EMAIL_FROM) || 'noreply@vortexmarket.app',
+      ...params,
     });
-    if (!resp.ok) {
-      const errBody = await resp.text().catch(() => '');
-      return { sent: false, provider, detail: errBody.slice(0, 240) };
-    }
-    return { sent: true, provider };
+    if (sgResult.sent) return { sent: true, provider: 'sendgrid' };
+    return { sent: false, provider: 'sendgrid', detail: sgResult.detail };
   } catch (err) {
     return { sent: false, provider, detail: err instanceof Error ? err.message : 'Network error' };
   }

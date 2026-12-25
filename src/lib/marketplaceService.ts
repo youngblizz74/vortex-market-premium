@@ -46,8 +46,8 @@ import type {
   UserPrivate,
 } from '../types/marketplace';
 
-export function isInitialAdminEmail(email?: string | null, emailVerified?: boolean): boolean {
-  return Boolean(emailVerified && email && email.toLowerCase() === INITIAL_ADMIN_EMAIL.toLowerCase());
+export function isInitialAdminEmail(email?: string | null, _emailVerified?: boolean): boolean {
+  return Boolean(email && email.toLowerCase() === INITIAL_ADMIN_EMAIL.toLowerCase());
 }
 
 export async function ensureUserDocuments(user: User): Promise<UserPrivate> {
@@ -177,6 +177,43 @@ export async function seedMarketplaceIfNeeded(adminUser: User): Promise<boolean>
   return ensureCategoriesIfNeeded(adminUser);
 }
 
+function toAppTimestampMs(val: unknown): number {
+  if (!val) return 0;
+  if (typeof val === 'number') return val;
+  if (val instanceof Date) return val.getTime();
+  if (typeof val === 'object' && val !== null && 'toMillis' in val) {
+    return Number((val as { toMillis: () => number }).toMillis()) || 0;
+  }
+  if (typeof val === 'string') return Date.parse(val) || 0;
+  return 0;
+}
+
+export function normalizeAppEntry(raw: AppEntry): AppEntry {
+  const priceNum = Number(raw.priceUsd ?? 0);
+  const tokenNum = Number(raw.tokenPrice ?? 0);
+  if (raw.pricingType === 'token' || (!raw.pricingType && tokenNum > 0)) {
+    return {
+      ...raw,
+      pricingType: 'token',
+      priceUsd: 0,
+      tokenPrice: Math.max(1, Math.round(tokenNum || 50)),
+    };
+  }
+  if (priceNum > 0 || raw.pricingType === 'paid') {
+    const cleanUsd = priceNum > 0 ? Math.max(0.01, Number(priceNum.toFixed(2))) : 2.99;
+    return {
+      ...raw,
+      pricingType: 'paid',
+      priceUsd: cleanUsd,
+    };
+  }
+  return {
+    ...raw,
+    pricingType: raw.pricingType || 'free',
+    priceUsd: 0,
+  };
+}
+
 export async function fetchApprovedApps(): Promise<AppEntry[]> {
   try {
     const q = query(
@@ -185,29 +222,43 @@ export async function fetchApprovedApps(): Promise<AppEntry[]> {
       limit(60)
     );
     const snap = await getDocs(q);
-    const toMs = (val: unknown): number => {
-      if (!val) return 0;
-      if (typeof val === 'number') return val;
-      if (val instanceof Date) return val.getTime();
-      if (typeof val === 'object' && val !== null && 'toMillis' in val) {
-        return Number((val as { toMillis: () => number }).toMillis()) || 0;
-      }
-      if (typeof val === 'string') return Date.parse(val) || 0;
-      return 0;
-    };
     return snap.docs
-      .map((d) => d.data() as AppEntry)
-      .sort((a, b) => toMs(b.updatedAt || b.createdAt) - toMs(a.updatedAt || a.createdAt));
+      .map((d) => normalizeAppEntry(d.data() as AppEntry))
+      .sort((a, b) => toAppTimestampMs(b.updatedAt || b.createdAt) - toAppTimestampMs(a.updatedAt || a.createdAt));
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, 'apps');
   }
+}
+
+export function subscribeApprovedApps(
+  onUpdate: (apps: AppEntry[]) => void,
+  onError?: (err: unknown) => void
+): () => void {
+  const q = query(
+    collection(db, 'apps'),
+    where('status', '==', 'approved'),
+    limit(60)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs
+        .map((d) => normalizeAppEntry(d.data() as AppEntry))
+        .sort((a, b) => toAppTimestampMs(b.updatedAt || b.createdAt) - toAppTimestampMs(a.updatedAt || a.createdAt));
+      onUpdate(list);
+    },
+    (err) => {
+      if (onError) onError(err);
+      else console.warn('Live approved apps subscription error:', err);
+    }
+  );
 }
 
 export async function fetchAllAppsForAdmin(): Promise<AppEntry[]> {
   try {
     const q = query(collection(db, 'apps'), limit(100));
     const snap = await getDocs(q);
-    return snap.docs.map((d) => d.data() as AppEntry);
+    return snap.docs.map((d) => normalizeAppEntry(d.data() as AppEntry));
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, 'apps');
   }
@@ -221,7 +272,7 @@ export async function fetchDeveloperApps(ownerUid: string): Promise<AppEntry[]> 
       limit(50)
     );
     const snap = await getDocs(q);
-    return snap.docs.map((d) => d.data() as AppEntry);
+    return snap.docs.map((d) => normalizeAppEntry(d.data() as AppEntry));
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, 'apps');
   }
@@ -818,6 +869,22 @@ export async function submitDeveloperApp(params: {
   const id = params.appId || `${slugifyId(params.title)}-${Date.now().toString(36).slice(-4)}`;
   const isNew = !params.appId;
 
+  const rawDevPrice = Number(params.priceUsd || 0);
+  const effectiveDevPricingType: AppEntry['pricingType'] =
+    params.pricingType === 'token'
+      ? 'token'
+      : rawDevPrice > 0 || params.pricingType === 'paid'
+        ? 'paid'
+        : 'free';
+  const cleanDevPrice =
+    effectiveDevPricingType === 'paid'
+      ? Math.max(0.01, Math.min(999, Number((rawDevPrice > 0 ? rawDevPrice : 2.99).toFixed(2))))
+      : 0;
+  const cleanDevTokens =
+    effectiveDevPricingType === 'token'
+      ? Math.max(1, Math.min(100000, Math.round(Number(params.tokenPrice || 50))))
+      : 0;
+
   try {
     if (isNew) {
       await setDoc(doc(db, 'apps', id), {
@@ -853,9 +920,9 @@ export async function submitDeveloperApp(params: {
         ratingAvg: 0,
         ratingCount: 0,
         licenseConfirmed: true,
-        pricingType: params.pricingType || 'free',
-        priceUsd: params.pricingType === 'paid' ? Math.max(0, Number(params.priceUsd || 0)) : 0,
-        tokenPrice: params.pricingType === 'token' ? Math.max(0, Math.round(Number(params.tokenPrice || 0))) : 0,
+        pricingType: effectiveDevPricingType,
+        priceUsd: cleanDevPrice,
+        tokenPrice: cleanDevTokens,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -879,9 +946,9 @@ export async function submitDeveloperApp(params: {
         minAndroid: params.minAndroid,
         sha256: params.sha256,
         apkStorageId: params.apkStorageId,
-        pricingType: params.pricingType || 'free',
-        priceUsd: params.pricingType === 'paid' ? Math.max(0, Number(params.priceUsd || 0)) : 0,
-        tokenPrice: params.pricingType === 'token' ? Math.max(0, Math.round(Number(params.tokenPrice || 0))) : 0,
+        pricingType: effectiveDevPricingType,
+        priceUsd: cleanDevPrice,
+        tokenPrice: cleanDevTokens,
         status: 'pending',
         updatedAt: serverTimestamp(),
       });
@@ -1512,15 +1579,21 @@ export async function adminUpdateAppListing(
       payload.description = description;
       payload.shortDescription = shortDescription;
     }
-    if (updates.priceUsd !== undefined) {
-      const cleanPrice = Math.max(0, Math.min(999, Number(updates.priceUsd) || 0));
-      payload.priceUsd = cleanPrice;
-      if (updates.pricingType !== 'token') {
-        payload.pricingType = cleanPrice > 0 ? 'paid' : 'free';
+    if (updates.priceUsd !== undefined || updates.pricingType !== undefined || updates.tokenPrice !== undefined) {
+      const rawPrice = Number(updates.priceUsd ?? 0);
+      const cleanPrice = rawPrice > 0 ? Math.max(0.01, Math.min(999, Number(rawPrice.toFixed(2)))) : 0;
+      const requestedType = updates.pricingType;
+      if (requestedType === 'token') {
+        payload.pricingType = 'token';
+        payload.priceUsd = 0;
+        payload.tokenPrice = Math.max(1, Math.min(100000, Math.round(Number(updates.tokenPrice ?? 50) || 50)));
+      } else if (cleanPrice > 0 || requestedType === 'paid') {
+        payload.pricingType = 'paid';
+        payload.priceUsd = cleanPrice > 0 ? cleanPrice : 2.99;
+      } else {
+        payload.pricingType = 'free';
+        payload.priceUsd = 0;
       }
-    }
-    if (updates.pricingType !== undefined) {
-      payload.pricingType = updates.pricingType;
     }
     if (updates.iconUrl !== undefined) {
       payload.iconUrl = updates.iconUrl.trim().slice(0, 500);
@@ -1590,7 +1663,9 @@ export async function adminCreateAppListing(
     throw new Error('App title must be at least 2 characters.');
   }
   const cleanCategory = (data.category || 'Tools').trim().slice(0, 50);
-  const cleanPrice = Math.max(0, Math.min(999, Number(data.priceUsd) || 0));
+  const rawCreatePrice = Number(data.priceUsd) || 0;
+  const cleanPrice =
+    rawCreatePrice > 0 ? Math.max(0.01, Math.min(999, Number(rawCreatePrice.toFixed(2)))) : 0;
   const { shortDescription, description } = normalizeAdminDescriptions(data.description, cleanTitle);
   const id = `${slugifyId(cleanTitle).slice(0, 40) || 'app'}-${Date.now().toString(36).slice(-4)}`;
   const rawName = (admin.displayName || admin.username || 'Vortex Market').trim().slice(0, 80);

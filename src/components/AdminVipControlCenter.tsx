@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import type {
   AppEntry,
+  AppPricingType,
   UserPrivate,
   VipCampaign,
   VipEligibilitySettings,
@@ -266,8 +267,14 @@ export function AdminVipControlCenter({
 
   const loadAppIntoProductEditor = (app: AppEntry) => {
     setSelectedProductId(app.id);
-    setProdPricingType(app.pricingType || 'free');
     const basePrice = Number(app.priceUsd || 0);
+    const effectiveType: AppPricingType =
+      app.pricingType === 'token'
+        ? 'token'
+        : basePrice > 0 || app.pricingType === 'paid'
+          ? 'paid'
+          : 'free';
+    setProdPricingType(effectiveType);
     setProdPriceUsd(
       basePrice > 0 ? roundLocalPrice(convertFromUsd(basePrice, currencyCode), currencyCode) : 0
     );

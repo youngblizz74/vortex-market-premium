@@ -130,6 +130,16 @@ export const DEFAULT_PAYMENT_METHODS: PaymentMethodOption[] = [
     endingHint: 'Nexus Pay',
   },
   {
+    id: 'stanypaw-pay',
+    providerValue: 'Stanypaw Pay',
+    shortName: 'Stanypaw Pay',
+    fullName: 'Stanypaw Pay (STANY DIGITAL)',
+    subtitle: 'Direct USSD mobile push · 5% fee',
+    badgeText: 'Live USSD',
+    kind: 'wallet',
+    endingHint: 'Stanypaw Pay',
+  },
+  {
     id: 'card',
     providerValue: 'Card (Visa / Mastercard)',
     shortName: 'Card',

@@ -743,7 +743,13 @@ export async function purchaseVipProduct(params: {
   settings: VipEligibilitySettings;
   sellerMembershipActive: boolean;
   isUnlocked: boolean;
-}): Promise<{ ok: boolean; message: string; order?: VipOrder; unlocked?: UnlockedAppRecord[] }> {
+}): Promise<{
+  ok: boolean;
+  message: string;
+  order?: VipOrder;
+  unlocked?: UnlockedAppRecord[];
+  unlockProof?: string;
+}> {
   const {
     user,
     app,
@@ -839,6 +845,7 @@ export async function purchaseVipProduct(params: {
       message: `Unlocked ${app.title} permanently!`,
       order: { ...orderRecord, createdAt: new Date() },
       unlocked: unlockedList,
+      unlockProof: completed.unlockProof,
     };
   } catch (err) {
     return {
@@ -1186,10 +1193,27 @@ export async function adminUpdateAppVipConfig(
   }
 ): Promise<void> {
   try {
+    const rawPrice = Number(config.priceUsd ?? app.priceUsd ?? 0);
+    const requestedType = config.pricingType ?? app.pricingType ?? 'free';
+    const normalizedType =
+      requestedType === 'token'
+        ? 'token'
+        : rawPrice > 0 || requestedType === 'paid'
+          ? 'paid'
+          : 'free';
+    const normalizedPriceUsd =
+      normalizedType === 'paid'
+        ? Math.max(0.01, Math.min(999, Number((rawPrice > 0 ? rawPrice : 2.99).toFixed(2))))
+        : 0;
+    const normalizedTokenPrice =
+      normalizedType === 'token'
+        ? Math.max(1, Math.min(100000, Math.round(Number(config.tokenPrice ?? app.tokenPrice ?? 50) || 50)))
+        : 0;
+
     await updateDoc(doc(db, 'apps', app.id), {
-      pricingType: config.pricingType ?? app.pricingType ?? 'free',
-      priceUsd: config.priceUsd ?? app.priceUsd ?? 0,
-      tokenPrice: config.tokenPrice ?? app.tokenPrice ?? 0,
+      pricingType: normalizedType,
+      priceUsd: normalizedPriceUsd,
+      tokenPrice: normalizedTokenPrice,
       vipAccessTypes: config.vipAccessTypes,
       vipPriceUsd: config.vipPriceUsd ?? 0,
       vipDiscountPct: config.vipDiscountPct ?? 0,

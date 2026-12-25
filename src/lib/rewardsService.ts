@@ -4,12 +4,14 @@ import {
   getDoc,
   getDocs,
   increment,
+  runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from './firebase';
 import { ACHIEVEMENTS, clearPendingReferral, getReferralCode } from './rewards';
+import { requestUnlockProof } from './api';
 import type { AppPricingType, UnlockedAppRecord, UserRewardsSummary } from '../types/marketplace';
 
 export async function ensureUserRewards(uid: string): Promise<UserRewardsSummary> {
@@ -176,49 +178,87 @@ export async function unlockAppWithTokens(params: {
   appId: string;
   tokenCost: number;
   current: UserRewardsSummary;
-}): Promise<{ ok: boolean; message: string; updated?: UserRewardsSummary }> {
+}): Promise<{ ok: boolean; message: string; updated?: UserRewardsSummary; unlockProof?: string }> {
   const cost = Math.max(1, Math.round(params.tokenCost));
-  if (params.current.tokenBalance < cost) {
-    return {
-      ok: false,
-      message: `You need ${cost - params.current.tokenBalance} more tokens to unlock this product.`,
-    };
-  }
 
   try {
+    const rewardsRef = doc(db, 'users', params.uid, 'rewards', 'summary');
     const unlockRef = doc(db, 'users', params.uid, 'unlockedApps', params.appId);
-    const existing = await getDoc(unlockRef);
-    if (existing.exists()) {
-      return { ok: true, message: 'Already unlocked!', updated: params.current };
+
+    const txResult = await runTransaction(db, async (tx) => {
+      const [rewardsSnap, unlockSnap] = await Promise.all([tx.get(rewardsRef), tx.get(unlockRef)]);
+      if (unlockSnap.exists()) {
+        const existingRewards = rewardsSnap.exists()
+          ? (rewardsSnap.data() as UserRewardsSummary)
+          : params.current;
+        return { alreadyUnlocked: true, nextRewards: existingRewards };
+      }
+      if (!rewardsSnap.exists()) {
+        throw new Error('Rewards wallet not initialized.');
+      }
+      const liveRewards = rewardsSnap.data() as UserRewardsSummary;
+      const liveBalance = Number(liveRewards.tokenBalance || 0);
+      if (liveBalance < cost) {
+        throw new Error(`INSUFFICIENT:${cost - liveBalance}`);
+      }
+
+      const nextBalance = liveBalance - cost;
+      const nextSpent = Number(liveRewards.totalSpent || 0) + cost;
+
+      tx.update(rewardsRef, {
+        tokenBalance: nextBalance,
+        totalSpent: nextSpent,
+        updatedAt: serverTimestamp(),
+      });
+
+      const record: UnlockedAppRecord = {
+        appId: params.appId,
+        pricingType: 'token' as AppPricingType,
+        tokenCost: cost,
+        source: 'token',
+      };
+
+      tx.set(unlockRef, {
+        ...record,
+        unlockedAt: serverTimestamp(),
+      });
+
+      return {
+        alreadyUnlocked: false,
+        nextRewards: {
+          ...liveRewards,
+          tokenBalance: nextBalance,
+          totalSpent: nextSpent,
+        },
+      };
+    });
+
+    const unlockProof = await requestUnlockProof(params.appId).catch(() => undefined);
+
+    if (txResult.alreadyUnlocked) {
+      return {
+        ok: true,
+        message: 'Already unlocked!',
+        updated: txResult.nextRewards,
+        unlockProof: unlockProof || undefined,
+      };
     }
-
-    await updateDoc(doc(db, 'users', params.uid, 'rewards', 'summary'), {
-      tokenBalance: params.current.tokenBalance - cost,
-      totalSpent: params.current.totalSpent + cost,
-      updatedAt: serverTimestamp(),
-    });
-
-    const record: UnlockedAppRecord = {
-      appId: params.appId,
-      pricingType: 'token' as AppPricingType,
-      tokenCost: cost,
-    };
-
-    await setDoc(unlockRef, {
-      ...record,
-      unlockedAt: serverTimestamp(),
-    });
 
     return {
       ok: true,
       message: `Unlocked using ${cost} Tokens!`,
-      updated: {
-        ...params.current,
-        tokenBalance: params.current.tokenBalance - cost,
-        totalSpent: params.current.totalSpent + cost,
-      },
+      updated: txResult.nextRewards,
+      unlockProof: unlockProof || undefined,
     };
   } catch (err) {
+    const raw = err instanceof Error ? err.message : '';
+    if (raw.startsWith('INSUFFICIENT:')) {
+      const deficit = raw.split(':')[1] || String(cost);
+      return {
+        ok: false,
+        message: `You need ${deficit} more tokens to unlock this product.`,
+      };
+    }
     console.error('Unlock app failed:', err);
     return { ok: false, message: 'Could not complete token unlock. Please retry.' };
   }

@@ -72,6 +72,7 @@ interface AppDetailViewProps {
   actionMode?: 'download' | 'update';
   tokenBalance?: number;
   isUnlocked?: boolean;
+  unlockProof?: string;
   vipMembership?: VipMembership | null;
   vipPlans?: VipPlan[];
   vipOffers?: VipOffer[];
@@ -140,6 +141,7 @@ export function AppDetailView({
   actionMode = 'download',
   tokenBalance = 0,
   isUnlocked = false,
+  unlockProof,
   vipMembership = null,
   vipPlans = [],
   vipOffers = [],
@@ -527,6 +529,7 @@ export function AppDetailView({
         expectedSha256: availability.sha256.length === 64 ? availability.sha256 : undefined,
         appId: app.id,
         membershipProof: vipMembership?.verificationProof,
+        unlockProof,
         accessPolicy: {
           vipOnly: vipRes.isVipOnly || vipRes.isVipTokenExclusive,
           eligibleTiers: vipRes.eligibleTiers,
@@ -623,6 +626,7 @@ export function AppDetailView({
     requiresVipGate,
     tokenBalance,
     unlockBusy,
+    unlockProof,
     user,
     vipMembership?.verificationProof,
     vipRes,

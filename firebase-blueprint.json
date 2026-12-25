@@ -11,6 +11,20 @@
       },
       "required": ["uid", "email", "createdAt"]
     },
+    "PaymentMethodsConfigRecord": {
+      "title": "PaymentMethodsConfigRecord",
+      "description": "Platform payment methods active/deactivated status configuration.",
+      "type": "object",
+      "properties": {
+        "disabledMethodIds": {
+          "type": "array",
+          "items": { "type": "string", "maxLength": 64 }
+        },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedBy": { "type": "string", "maxLength": 100 }
+      },
+      "required": ["disabledMethodIds"]
+    },
     "PublicProfile": {
       "title": "PublicProfile",
       "description": "Publicly visible non-PII profile information.",
@@ -762,6 +776,7 @@
     "/sellerSubscriptions/{uid}": { "schema": { "$ref": "#/entities/SellerSubscription" }, "description": "Seller Subscriptions gating Developer Portal access." },
     "/homeAds/{adId}": { "schema": { "$ref": "#/entities/HomeAd" }, "description": "Admin-managed ads and announcements shown at the bottom of the Home page." },
     "/refundRequests/{refundId}": { "schema": { "$ref": "#/entities/RefundRequest" }, "description": "24-hour buyer escrow refund requests and admin resolutions." },
-    "/sellerPayouts/{payoutId}": { "schema": { "$ref": "#/entities/SellerPayout" }, "description": "Seller payout requests and automated/admin disbursement records." }
+    "/sellerPayouts/{payoutId}": { "schema": { "$ref": "#/entities/SellerPayout" }, "description": "Seller payout requests and automated/admin disbursement records." },
+    "/platformSettings/{docId}": { "schema": { "$ref": "#/entities/PaymentMethodsConfigRecord" }, "description": "Platform settings and payment methods active/deactivated status configuration." }
   }
 }

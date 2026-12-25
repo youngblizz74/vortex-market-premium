@@ -28,6 +28,7 @@ import {
   TimerOff,
   Banknote,
   DollarSign,
+  CreditCard,
 } from 'lucide-react';
 import {
   adminAuth as auth,
@@ -113,6 +114,7 @@ import { AdminAppManagementTab } from '../components/admin/AdminAppManagementTab
 import { AdminAchievementsTab } from '../components/admin/AdminAchievementsTab';
 import { AdminDiagnosticsTab } from '../components/admin/AdminDiagnosticsTab';
 import { AdminPriceCenterTab } from '../components/admin/AdminPriceCenterTab';
+import { AdminPaymentMethodsTab } from '../components/admin/AdminPaymentMethodsTab';
 import { VortexSplashScreen } from '../components/VortexSplashScreen';
 import { GetAppButton, InstallAppBanner } from '../components/InstallAppBanner';
 
@@ -810,6 +812,27 @@ export default function AdminApp() {
 
                       <button
                         type="button"
+                        onClick={() => {
+                          setCurrentTab('payment-methods');
+                          setSideDrawerOpen(false);
+                        }}
+                        className={`w-full flex items-center justify-between gap-3 px-3.5 py-3 rounded-xl text-xs font-bold transition-colors ${
+                          currentTab === 'payment-methods'
+                            ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/45'
+                            : 'bg-[#181C26] text-white border border-white/10 hover:border-emerald-500/40 hover:bg-emerald-500/10'
+                        }`}
+                      >
+                        <span className="flex items-center gap-2.5 min-w-0">
+                          <CreditCard className="w-4 h-4 text-emerald-400 shrink-0" />
+                          <span className="truncate">Payment Method Manager</span>
+                        </span>
+                        <span className="px-2 py-0.5 rounded-md bg-black/40 text-[10px] font-mono text-emerald-300 shrink-0">
+                          Gateways
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
                         onClick={openPlatformSettingsPage}
                         className={`w-full flex items-center justify-between gap-3 px-3.5 py-3 rounded-xl text-xs font-bold transition-colors ${
                           currentTab === 'settings'
@@ -1165,6 +1188,9 @@ export default function AdminApp() {
               {currentTab === 'achievements' && <AdminAchievementsTab />}
               {currentTab === 'diagnostics' && (
                 <AdminDiagnosticsTab adminUser={userProfile} onRefresh={() => loadAdminData()} />
+              )}
+              {currentTab === 'payment-methods' && (
+                <AdminPaymentMethodsTab onBack={() => setCurrentTab('home')} />
               )}
               {currentTab === 'settings' && (
                 <AdminPlatformSettingsPage

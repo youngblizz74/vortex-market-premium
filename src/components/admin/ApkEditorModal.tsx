@@ -168,10 +168,19 @@ export function ApkEditorModal({
     setErrorMsg('');
     try {
       const numericLocal = Math.max(0, Number(price) || 0);
-      const canonicalUsd = currencyCode === 'USD' ? numericLocal : convertToUsd(numericLocal, currencyCode);
+      const rawUsd = currencyCode === 'USD' ? numericLocal : convertToUsd(numericLocal, currencyCode);
+      const canonicalUsd =
+        numericLocal > 0 ? Math.max(0.01, Math.min(999, Number(rawUsd.toFixed(2)))) : 0;
+      const nextPricingType: AppEntry['pricingType'] =
+        canonicalUsd > 0
+          ? 'paid'
+          : app.pricingType === 'token' && Number(app.tokenPrice || 0) > 0
+            ? 'token'
+            : 'free';
       await onSaveApp({
         ...app,
         title: title.trim(),
+        pricingType: nextPricingType,
         priceUsd: canonicalUsd,
         category,
         status: toValidStatus(status),

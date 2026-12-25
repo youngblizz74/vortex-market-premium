@@ -3,6 +3,7 @@ import { UploadCloud, FileText, Settings, Edit3, Trash2, ShieldCheck, Download, 
 import type { AppEntry } from '../../types/marketplace';
 import { formatDate } from '../../lib/format';
 import { formatMoney, type CurrencyCode } from '../../lib/platformSettings';
+import { getAppPricing } from '../../lib/rewards';
 import { AppIcon } from '../AppIcon';
 
 interface AdminUploadTabProps {
@@ -133,7 +134,7 @@ export function AdminUploadTab({
                 allApps.map((app) => {
                   const isAdminApp = app.developerId === 'admin' || !app.developerId;
                   const isDropdownOpen = activeDropdownAppId === app.id;
-                  const isFree = !app.priceUsd || app.priceUsd <= 0;
+                  const resolvedPrice = getAppPricing(app);
 
                   return (
                     <tr
@@ -152,13 +153,17 @@ export function AdminUploadTab({
                         </div>
                       </td>
                       <td className="py-3.5 px-4 whitespace-nowrap font-mono">
-                        {isFree ? (
+                        {resolvedPrice.type === 'free' ? (
                           <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 text-[10px] font-bold">
                             FREE
                           </span>
+                        ) : resolvedPrice.type === 'token' ? (
+                          <span className="px-2 py-0.5 rounded-full bg-blue-500/15 text-blue-300 text-[10px] font-bold">
+                            {resolvedPrice.tokenPrice} VTX
+                          </span>
                         ) : (
                           <span className="text-amber-300 font-semibold">
-                            {formatMoney(app.priceUsd || 0, currencyCode)}
+                            {formatMoney(resolvedPrice.priceUsd, currencyCode)}
                           </span>
                         )}
                       </td>

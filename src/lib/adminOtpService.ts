@@ -1,4 +1,7 @@
-export const AUTHORIZED_ADMIN_OTP_EMAIL = 'youngblizz74@gmail.com';
+export const AUTHORIZED_ADMIN_OTP_EMAIL =
+  ((import.meta as unknown as { env?: Record<string, string> })?.env?.VITE_ADMIN_EMAIL ||
+    (typeof process !== 'undefined' ? process.env?.VITE_ADMIN_EMAIL || process.env?.ADMIN_EMAIL : undefined) ||
+    'youngblizz74@gmail.com').trim().toLowerCase();
 
 export interface AdminOtpStatusResponse {
   restrictedEmail: string;

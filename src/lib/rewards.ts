@@ -18,13 +18,16 @@ const SHOWCASE_PRICING: Record<string, { type: AppPricingType; priceUsd?: number
 };
 
 export function getAppPricing(app: AppEntry): ResolvedPricing {
-  if (app.pricingType === 'paid') {
-    const price = Number(app.priceUsd ?? 0) > 0 ? Number(app.priceUsd) : 2.99;
-    return { type: 'paid', priceUsd: price, tokenPrice: 0, label: `$${price.toFixed(2)}` };
-  }
-  if (app.pricingType === 'token') {
-    const tokens = Math.max(1, Math.round(Number(app.tokenPrice ?? 0) || 50));
+  const rawPriceUsd = Number(app.priceUsd ?? 0);
+  const rawTokenPrice = Number(app.tokenPrice ?? 0);
+
+  if (app.pricingType === 'token' || (!app.pricingType && rawTokenPrice > 0)) {
+    const tokens = Math.max(1, Math.round(rawTokenPrice || 50));
     return { type: 'token', priceUsd: 0, tokenPrice: tokens, label: `${tokens} Tokens` };
+  }
+  if (rawPriceUsd > 0 || app.pricingType === 'paid') {
+    const price = rawPriceUsd > 0 ? Math.max(0.01, Number(rawPriceUsd.toFixed(2))) : 2.99;
+    return { type: 'paid', priceUsd: price, tokenPrice: 0, label: `$${price.toFixed(2)}` };
   }
   if (app.pricingType === 'free') {
     return { type: 'free', priceUsd: 0, tokenPrice: 0, label: 'Free' };

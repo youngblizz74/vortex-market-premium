@@ -39,6 +39,7 @@ import {
   markAllNotificationsRead,
   markNotificationRead,
   recordRecentView,
+  subscribeApprovedApps,
   subscribeToNotificationsForUser,
   toggleFollowDeveloper,
   toggleSavedApp,
@@ -217,8 +218,10 @@ export default function App() {
   const [vipRedemptions, setVipRedemptions] = useState<VipRedemption[]>([]);
   const [vipSupportTickets, setVipSupportTickets] = useState<VipSupportTicket[]>([]);
   const [refundRequests, setRefundRequests] = useState<RefundRequest[]>([]);
+  const [unlockProofs, setUnlockProofs] = useState<Record<string, string>>({});
 
   const seenNotifIdsRef = useRef<Set<string>>(new Set());
+  const integrityMapRef = useRef<Record<string, import('./types/marketplace').ApkIntegrityMeta>>({});
 
   // Overlays
   const [downloadTarget, setDownloadTarget] = useState<{
@@ -324,6 +327,7 @@ export default function App() {
         fetchSellerPlans().catch(() => SELLER_PLANS),
       ]);
 
+      integrityMapRef.current = integrityMap;
       if (remoteApps.length > 0) {
         const merged = remoteApps.map((item) => {
           const live = integrityMap[item.apkStorageId];
@@ -395,6 +399,25 @@ export default function App() {
     loadCatalog().then(() => {
       catalogLoadedOnceRef.current = true;
     });
+
+    const unsubApps = subscribeApprovedApps((liveApps) => {
+      const liveMap = integrityMapRef.current;
+      const merged = liveApps.map((item) => {
+        const live = liveMap[item.apkStorageId];
+        if (live && live.available) {
+          return {
+            ...item,
+            fileSizeBytes: live.fileSizeBytes,
+            fileSizeLabel: live.fileSizeLabel,
+            sha256: live.sha256,
+          };
+        }
+        return item;
+      });
+      setApps(merged);
+      setLoadingCatalog(false);
+    });
+    return () => unsubApps();
   }, [loadCatalog]);
 
   const loadRewards = useCallback(async (uid: string) => {
@@ -837,6 +860,9 @@ export default function App() {
     });
     if (res.ok && res.updated) {
       setRewards(res.updated);
+      if (res.unlockProof) {
+        setUnlockProofs((prev) => ({ ...prev, [app.id]: res.unlockProof! }));
+      }
       setUnlockedApps((prev) =>
         prev.some((u) => u.appId === app.id)
           ? prev
@@ -875,6 +901,15 @@ export default function App() {
     if (res.ok) {
       if (res.order) {
         setVipOrders((prev) => [res.order!, ...prev]);
+      }
+      if (res.unlockProof) {
+        setUnlockProofs((prev) => {
+          const next = { ...prev, [app.id]: res.unlockProof! };
+          for (const b of bundledApps || []) {
+            next[b.id] = res.unlockProof!;
+          }
+          return next;
+        });
       }
       if (res.unlocked && res.unlocked.length > 0) {
         setUnlockedApps((prev) => {
@@ -1285,6 +1320,7 @@ export default function App() {
                   actionMode={detailActionMode}
                   tokenBalance={tokenBalance}
                   isUnlocked={isAdmin || unlockedIds.has(selectedApp.id)}
+                  unlockProof={unlockProofs[selectedApp.id]}
                   vipMembership={effectiveVipMembership}
                   vipPlans={vipPlans}
                   vipOffers={vipOffers}
@@ -1561,6 +1597,7 @@ export default function App() {
             version={downloadTarget.version}
             userUid={userProfile?.uid}
             membershipProof={effectiveVipMembership?.verificationProof}
+            unlockProof={unlockProofs[downloadTarget.app.id]}
             accessPolicy={(() => {
               if (isAdmin) {
                 return {

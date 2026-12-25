@@ -10,7 +10,7 @@ import {
   RefreshCw,
   ShieldCheck,
 } from 'lucide-react';
-import { auth } from '../lib/firebase';
+import { adminAuth as auth } from '../lib/firebase';
 import {
   AUTHORIZED_ADMIN_OTP_EMAIL,
   formatFriendlyAuthError,
@@ -30,7 +30,7 @@ export function AdminOtpRecoveryPanel({
   onBack,
 }: AdminOtpRecoveryPanelProps) {
   const [step, setStep] = useState<'request' | 'verify' | 'done'>('request');
-  const [email, setEmail] = useState(initialEmail);
+  const [email, setEmail] = useState(initialEmail || AUTHORIZED_ADMIN_OTP_EMAIL);
   const [otpCode, setOtpCode] = useState('');
   const [maskedEmail, setMaskedEmail] = useState('y*******4@gmail.com');
   const [busy, setBusy] = useState(false);

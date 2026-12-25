@@ -34,6 +34,7 @@ export type AdminTab =
   | 'safety'
   | 'utility'
   | 'payouts'
+  | 'payment-methods'
   | 'settings';
 
 interface AdminHeaderProps {
