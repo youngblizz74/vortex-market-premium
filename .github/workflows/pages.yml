@@ -28,7 +28,10 @@ jobs:
         run: |
           bunx vite build --base=/vortex-market-premium/
           for html in dist/*.html; do
-            sed -i 's|href="/|href="/vortex-market-premium/|g' "$html"
+            sed -i \
+              -e 's|href="/|href="/vortex-market-premium/|g' \
+              -e 's|/vortex-market-premium/vortex-market-premium/|/vortex-market-premium/|g' \
+              "$html"
           done
       - name: Configure Pages
         uses: actions/configure-pages@v5
