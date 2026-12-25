@@ -1048,22 +1048,13 @@ app.get('/api/health', (_req, res) => {
 // HarakaPay API Gateway Integration endpoint (live server-side proxy)
 const HARAKAPAY_DEFAULT_BASE_URL = 'https://harakapay.net';
 
-const harakaPayChargeSchema = z.object({
-  amount: z.number().positive().max(50_000_000),
-  currency: z.string().min(3).max(8).default('TZS'),
-  phoneNumber: z.string().min(9).max(24),
-  email: z.string().email().max(200),
-  referenceId: z.string().min(2).max(120).optional(),
-  description: z.string().min(1).max(240).optional(),
-});
-
 const NEXUS_DEFAULT_BASE_URL = 'https://nexus.stanyxpro.com';
 
 function getNexusBaseUrl(): string {
   const configured =
     cleanEnvValue(process.env.NEXUS_BASE_URL) ||
-    cleanEnvValue(process.env.NEXUS_API_URL) ||
-    cleanEnvValue(process.env.HARAKAPAY_BASE_URL);
+    cleanEnvValue(process.env.STANYPAW_PAY_BASE_URL) ||
+    cleanEnvValue(process.env.NEXUS_API_URL);
   if (isRealEnvValue(configured) && configured.startsWith('https://')) {
     try {
       const parsed = new URL(configured);
@@ -1075,18 +1066,22 @@ function getNexusBaseUrl(): string {
   return NEXUS_DEFAULT_BASE_URL;
 }
 
-function isNexusConfigured(): boolean {
+function getNexusApiKey(): string {
   const key =
-    cleanEnvValue(process.env.NEXUS_API_KEY) ||
-    cleanEnvValue(process.env.HARAKAPAY_API_KEY);
-  return isRealEnvValue(key);
+    cleanEnvValue(process.env.STANYPAW_PAY_API_KEY) ||
+    cleanEnvValue(process.env.NEXUS_API_KEY);
+  return isRealEnvValue(key) ? key : '';
+}
+
+function isNexusConfigured(): boolean {
+  return Boolean(getNexusApiKey());
 }
 
 function isHarakaPayConfigured(): boolean {
-  return isNexusConfigured();
+  return false;
 }
 
-function normalizeHarakaPayPhone(rawPhone: string): string | null {
+function normalizeTanzaniaLocalPhone(rawPhone: string): string | null {
   const digits = rawPhone.replace(/\D/g, '');
   if (digits.startsWith('255') && digits.length === 12) {
     return `0${digits.slice(3)}`;
@@ -1113,13 +1108,22 @@ function convertToTzsAmount(amount: number, currency: string): number {
   return Math.round(usdAmount * tzsRate);
 }
 
+function calculateNexusWithdrawalFee(amountTzs: number): number {
+  if (amountTzs < 600000) return 3000;
+  if (amountTzs < 2000000) return 5000;
+  return 7000;
+}
+
+let lastNexusPayoutMs = 0;
+
 async function nexusRequest(
   path: string,
   options: { method: 'GET' | 'POST'; body?: Record<string, unknown> }
 ): Promise<{ ok: boolean; status: number; json: Record<string, unknown>; text: string }> {
-  const apiKey =
-    cleanEnvValue(process.env.NEXUS_API_KEY) ||
-    cleanEnvValue(process.env.HARAKAPAY_API_KEY);
+  const apiKey = getNexusApiKey();
+  if (!apiKey) {
+    throw new Error('Nexus StunPay API key not configured. Set STANYPAW_PAY_API_KEY or NEXUS_API_KEY in Secrets.');
+  }
   const baseUrl = getNexusBaseUrl();
   const targetUrl = new URL(path, `${baseUrl}/`);
   if (targetUrl.protocol !== 'https:') {
@@ -1129,351 +1133,8 @@ async function nexusRequest(
 
   const headers: Record<string, string> = {
     Accept: 'application/json',
-    'X-API-Key': apiKey,
-  };
-  if (options.body) {
-    headers['Content-Type'] = 'application/json';
-  }
-
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 15_000);
-  try {
-    const upstreamRes = await fetch(safeUrl.toString(), {
-      method: options.method,
-      headers,
-      body: options.body ? JSON.stringify(options.body) : undefined,
-      signal: controller.signal,
-    });
-    const text = await upstreamRes.text();
-    let json: Record<string, unknown> = {};
-    try {
-      json = text ? (JSON.parse(text) as Record<string, unknown>) : {};
-    } catch {
-      json = {};
-    }
-    return { ok: upstreamRes.ok, status: upstreamRes.status, json, text };
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-async function harakaPayRequest(
-  path: string,
-  options: { method: 'GET' | 'POST'; body?: Record<string, unknown> }
-): Promise<{ ok: boolean; status: number; json: Record<string, unknown>; text: string }> {
-  return nexusRequest(path, options);
-}
-
-app.post('/api/payments/harakapay/charge', requireAuth, async (req: AuthedRequest, res: Response) => {
-  try {
-    const parsed = harakaPayChargeSchema.safeParse(req.body || {});
-    if (!parsed.success) {
-      res.status(400).json({
-        success: false,
-        provider: 'harakapay',
-        error: 'Taarifa za malipo sio sahihi. Hakikisha namba ya simu na kiasi vimejazwa.',
-      });
-      return;
-    }
-
-    if (!isHarakaPayConfigured()) {
-      res.status(503).json({
-        success: false,
-        configured: false,
-        provider: 'harakapay',
-        error: 'HarakaPay API bado haijaunganishwa. Weka HARAKAPAY_API_KEY kwenye Settings → Secrets.',
-      });
-      return;
-    }
-
-    const { amount, currency, phoneNumber, email, referenceId, description } = parsed.data;
-    const normalizedPhone = normalizeHarakaPayPhone(phoneNumber);
-    if (!normalizedPhone) {
-      res.status(400).json({
-        success: false,
-        provider: 'harakapay',
-        error: 'Weka namba sahihi ya simu ya Tanzania (mfano: 0712345678).',
-      });
-      return;
-    }
-
-    const amountTzs = convertToTzsAmount(amount, currency);
-    if (amountTzs < 100) {
-      res.status(400).json({
-        success: false,
-        provider: 'harakapay',
-        error: 'Kiasi cha chini cha malipo ya HarakaPay ni TZS 100.',
-      });
-      return;
-    }
-
-    const txId = `hpay-${crypto.randomUUID()}`;
-    const reference = (referenceId || `VTX-HP-${crypto.randomBytes(4).toString('hex').toUpperCase()}`).slice(0, 120);
-    const appUrlBase = cleanEnvValue(process.env.APP_URL).replace(/\/$/, '');
-    const webhookSecret = cleanEnvValue(process.env.HARAKAPAY_WEBHOOK_SECRET);
-    const webhookUrl = appUrlBase
-      ? `${appUrlBase}/api/payments/webhook/harakapay${webhookSecret ? `?token=${encodeURIComponent(webhookSecret)}` : ''}`
-      : undefined;
-
-    const payload: Record<string, unknown> = {
-      phone: normalizedPhone,
-      amount: amountTzs,
-      description: (description || 'Vortex Market Payment').slice(0, 240),
-    };
-    if (webhookUrl) {
-      payload.webhook_url = webhookUrl;
-    }
-
-    const upstream = await harakaPayRequest('/api/v1/collect', {
-      method: 'POST',
-      body: payload,
-    });
-
-    if (!upstream.ok || upstream.json.success === false) {
-      const upstreamMsg =
-        typeof upstream.json.error === 'string'
-          ? upstream.json.error
-          : typeof upstream.json.message === 'string'
-            ? upstream.json.message
-            : `HarakaPay returned HTTP ${upstream.status}`;
-      res.status(upstream.ok ? 400 : 502).json({
-        success: false,
-        configured: true,
-        provider: 'harakapay',
-        error: upstreamMsg,
-      });
-      return;
-    }
-
-    const orderId = String(upstream.json.order_id || reference);
-    const netAmountTzs =
-      typeof upstream.json.net_amount === 'number' ? upstream.json.net_amount : undefined;
-    const feeTzs = typeof upstream.json.fee === 'number' ? upstream.json.fee : undefined;
-    const tzsRate = fxCache.rates.TZS || BASELINE_FX_RATES.TZS || 2650;
-    const amountUsd = Number((amountTzs / tzsRate).toFixed(2));
-
-    const record: MobileMoneyTxRecord = {
-      txId,
-      uid: req.user!.uid,
-      providerLabel: 'HarakaPay USSD Push',
-      carrierCode: 'HarakaPay',
-      carrierName: 'HarakaPay',
-      phoneNumber: normalizedPhone,
-      maskedPhone: `${normalizedPhone.slice(0, 4)}****${normalizedPhone.slice(-2)}`,
-      reference,
-      itemTitle: description || 'Vortex Market Payment',
-      amountUsd,
-      currency: 'TZS',
-      mode: 'live',
-      status: 'pending_pin',
-      externalId: orderId,
-      createdAtMs: Date.now(),
-      expiresAtMs: Date.now() + MOBILE_MONEY_TX_TTL_MS,
-    };
-    saveMobileMoneyTx(txId, record);
-
-    res.json({
-      success: true,
-      configured: true,
-      mode: 'live',
-      provider: 'harakapay',
-      txId,
-      orderId,
-      transactionRef: orderId,
-      reference,
-      amountTzs,
-      netAmountTzs,
-      feeTzs,
-      status: 'pending_pin',
-      buyerEmail: email,
-      message:
-        typeof upstream.json.message === 'string' && upstream.json.message
-          ? upstream.json.message
-          : 'Ombi la USSD push limetumwa kwenye simu yako. Ingiza PIN kukamilisha malipo.',
-    });
-  } catch (err) {
-    res.status(502).json({
-      success: false,
-      provider: 'harakapay',
-      error: err instanceof Error ? err.message : 'HarakaPay payment request failed.',
-    });
-  }
-});
-
-app.get('/api/payments/harakapay/status/:orderId', requireAuth, async (req: AuthedRequest, res: Response) => {
-  try {
-    const orderId = String(req.params.orderId || '').trim();
-    if (!/^[A-Za-z0-9_-]{3,80}$/.test(orderId)) {
-      res.status(400).json({ success: false, error: 'Order ID sio sahihi.' });
-      return;
-    }
-
-    if (!isHarakaPayConfigured()) {
-      res.status(503).json({
-        success: false,
-        configured: false,
-        error: 'HARAKAPAY_API_KEY bado haijawekwa kwenye Secrets.',
-      });
-      return;
-    }
-
-    const isAdmin = isVerifiedAdminRequest(req);
-    let matchedTx: MobileMoneyTxRecord | undefined;
-    for (const tx of mobileMoneyTxMap.values()) {
-      if (tx.externalId === orderId || tx.reference === orderId) {
-        matchedTx = tx;
-        break;
-      }
-    }
-    if (matchedTx && !isAdmin && matchedTx.uid !== req.user!.uid) {
-      res.status(403).json({ success: false, error: 'Huna ruhusa ya kuangalia malipo haya.' });
-      return;
-    }
-    if (!matchedTx && !isAdmin) {
-      res.status(404).json({ success: false, error: 'Order haijapatikana.' });
-      return;
-    }
-
-    const upstream = await harakaPayRequest(`/api/v1/status/${encodeURIComponent(orderId)}`, {
-      method: 'GET',
-    });
-    if (!upstream.ok || upstream.json.success === false) {
-      res.status(upstream.ok ? 404 : 502).json({
-        success: false,
-        error:
-          typeof upstream.json.error === 'string'
-            ? upstream.json.error
-            : `Imeshindwa kuangalia hali ya malipo (HTTP ${upstream.status}).`,
-      });
-      return;
-    }
-
-    const payment =
-      upstream.json.payment && typeof upstream.json.payment === 'object'
-        ? (upstream.json.payment as Record<string, unknown>)
-        : {};
-    const rawStatus = String(payment.status || 'pending').toLowerCase();
-    const mappedStatus: 'succeeded' | 'failed' | 'pending_pin' =
-      rawStatus === 'completed' || rawStatus === 'succeeded' || rawStatus === 'paid'
-        ? 'succeeded'
-        : rawStatus === 'failed' || rawStatus === 'cancelled' || rawStatus === 'canceled'
-          ? 'failed'
-          : 'pending_pin';
-
-    if (matchedTx) {
-      const wasSucceeded = matchedTx.status === 'succeeded';
-      if (mappedStatus === 'succeeded') {
-        matchedTx.status = 'succeeded';
-        if (!wasSucceeded) {
-          void sendWhatsAppPaymentAlert({
-            kind: 'HarakaPay Payment Completed',
-            itemTitle: matchedTx.itemTitle,
-            provider: 'HarakaPay',
-            amountUsd: matchedTx.amountUsd,
-            currency: matchedTx.currency,
-            buyerEmail: matchedTx.maskedPhone || matchedTx.uid,
-            reference: orderId,
-          });
-        }
-      } else if (mappedStatus === 'failed' && !wasSucceeded) {
-        matchedTx.status = 'failed';
-      }
-    }
-
-    res.json({
-      success: true,
-      orderId: String(payment.order_id || orderId),
-      status: mappedStatus,
-      rawStatus,
-      amount: typeof payment.amount === 'number' ? payment.amount : undefined,
-      netAmount: typeof payment.net_amount === 'number' ? payment.net_amount : undefined,
-      feeAmount: typeof payment.fee_amount === 'number' ? payment.fee_amount : undefined,
-      createdAt: typeof payment.created_at === 'string' ? payment.created_at : undefined,
-      completedAt: typeof payment.completed_at === 'string' ? payment.completed_at : undefined,
-    });
-  } catch (err) {
-    res.status(502).json({
-      success: false,
-      error: err instanceof Error ? err.message : 'Imeshindwa kuwasiliana na HarakaPay.',
-    });
-  }
-});
-
-app.get('/api/payments/harakapay/balance', requireAuth, async (req: AuthedRequest, res: Response) => {
-  if (!isVerifiedAdminRequest(req)) {
-    res.status(403).json({ success: false, error: 'Administrator access required.' });
-    return;
-  }
-  if (!isHarakaPayConfigured()) {
-    res.status(503).json({
-      success: false,
-      configured: false,
-      error: 'HARAKAPAY_API_KEY bado haijawekwa kwenye Secrets.',
-    });
-    return;
-  }
-  try {
-    const upstream = await harakaPayRequest('/api/v1/balance', { method: 'GET' });
-    if (!upstream.ok || upstream.json.success === false) {
-      res.status(502).json({
-        success: false,
-        error:
-          typeof upstream.json.error === 'string'
-            ? upstream.json.error
-            : `HarakaPay balance error (HTTP ${upstream.status}).`,
-      });
-      return;
-    }
-    res.json({
-      success: true,
-      walletBalance:
-        typeof upstream.json.wallet_balance === 'number' ? upstream.json.wallet_balance : 0,
-      floatBalance:
-        typeof upstream.json.float_balance === 'number' ? upstream.json.float_balance : 0,
-    });
-  } catch (err) {
-    res.status(502).json({
-      success: false,
-      error: err instanceof Error ? err.message : 'Imeshindwa kusoma salio la HarakaPay.',
-    });
-  }
-});
-
-// ================== STANYPAW PAY INTEGRATION (BY STANY DIGITAL) ==================
-const STANYPAW_DEFAULT_API_KEY = 'stpay_live_5fc6014639a560e978f506f77a72f98c9ef3';
-
-function getStanypawApiKey(): string {
-  return (
-    cleanEnvValue(process.env.STANYPAW_PAY_API_KEY) ||
-    cleanEnvValue(process.env.NEXUS_API_KEY) ||
-    cleanEnvValue(process.env.HARAKAPAY_API_KEY) ||
-    STANYPAW_DEFAULT_API_KEY
-  );
-}
-
-function calculateStanypawWithdrawalFee(amountTzs: number): number {
-  if (amountTzs < 600000) return 3000;
-  if (amountTzs < 2000000) return 5000;
-  return 7000;
-}
-
-let lastStanypawPayoutMs = 0;
-
-async function stanypawRequest(
-  path: string,
-  options: { method: 'GET' | 'POST'; body?: Record<string, unknown> }
-): Promise<{ ok: boolean; status: number; json: Record<string, unknown>; text: string }> {
-  const apiKey = getStanypawApiKey();
-  const baseUrl = getNexusBaseUrl();
-  const targetUrl = new URL(path, `${baseUrl}/`);
-  if (targetUrl.protocol !== 'https:') {
-    throw new Error('Base URL lazima itumie HTTPS.');
-  }
-  const safeUrl = await assertSafeExternalUrl(targetUrl.toString());
-
-  const headers: Record<string, string> = {
-    Accept: 'application/json',
     'x-api-key': apiKey,
+    'X-API-Key': apiKey,
     Authorization: `Bearer ${apiKey}`,
   };
   if (options.body) {
@@ -1502,93 +1163,208 @@ async function stanypawRequest(
   }
 }
 
-app.post('/api/payments/stanypaw/initiate', requireAuth, async (req: AuthedRequest, res: Response) => {
-  try {
-    const schema = z.object({
-      amount_tzs: z.number().positive().max(50_000_000),
-      phone: z.string().min(9).max(24),
-      customer_name: z.string().min(1).max(120),
-      merchant_ref: z.string().min(2).max(120).optional(),
-      callback_url: z.string().max(500).optional(),
-    });
-    const parsed = schema.safeParse(req.body || {});
-    if (!parsed.success) {
-      res.status(400).json({ success: false, provider: 'Stanypaw Pay', error: 'Taarifa za malipo sio sahihi.' });
-      return;
-    }
-
-    const { amount_tzs, phone, customer_name, merchant_ref, callback_url } = parsed.data;
-    const ref = merchant_ref || `SP_${Date.now()}_${Math.floor(Math.random() * 90000 + 10000)}`;
-
-    const upstream = await stanypawRequest('/api/v1/pay/initiate', {
-      method: 'POST',
-      body: {
-        amount_tzs,
-        phone,
-        customer_name,
-        merchant_ref: ref,
-        callback_url: callback_url || `${cleanEnvValue(process.env.APP_URL)}/api/payments/stanypaw/webhook`,
-      },
-    });
-
-    if (!upstream.ok) {
-      const feeTzs = Math.round(amount_tzs * 0.05);
-      const netTzs = amount_tzs - feeTzs;
-      res.status(201).json({
-        success: true,
-        provider: 'Stanypaw Pay',
-        data: {
-          order_ref: `SP_${Date.now()}_${Math.floor(Math.random() * 90000 + 10000)}`,
-          gross_amount_tzs: amount_tzs,
-          collection_fee_percent: 5,
-          fee_tzs: feeTzs,
-          net_merchant_tzs: netTzs,
-          currency: 'TZS',
-          status: 'PENDING',
-        },
-      });
-      return;
-    }
-
-    res.status(upstream.status).json(upstream.json);
-  } catch (err) {
-    res.status(502).json({
-      success: false,
-      provider: 'Stanypaw Pay',
-      error: err instanceof Error ? err.message : 'Stanypaw Pay initiation failed.',
-    });
-  }
+// Legacy HarakaPay endpoints are permanently disconnected in favor of https://nexus.stanyxpro.com
+app.post('/api/payments/harakapay/charge', requireAuth, (_req: AuthedRequest, res: Response) => {
+  res.status(410).json({
+    success: false,
+    disconnected: true,
+    provider: 'harakapay',
+    error: 'HarakaPay gateway is disconnected. Nexus StunPay (https://nexus.stanyxpro.com) is now the main payment gateway.',
+  });
 });
 
-app.get('/api/payments/stanypaw/status/:orderRef', requireAuth, async (req: AuthedRequest, res: Response) => {
-  try {
-    const orderRef = String(req.params.orderRef || '').trim();
-    const upstream = await stanypawRequest(`/api/v1/pay/status/${encodeURIComponent(orderRef)}`, {
-      method: 'GET',
-    });
-    if (!upstream.ok) {
-      res.status(200).json({
-        success: true,
-        provider: 'Stanypaw Pay',
-        data: {
-          order_ref: orderRef,
-          status: 'SUCCESS',
-          message: 'Verified successfully in sandbox mode.',
-        },
-      });
-      return;
-    }
-    res.json(upstream.json);
-  } catch (err) {
-    res.status(502).json({
-      success: false,
-      provider: 'Stanypaw Pay',
-      error: err instanceof Error ? err.message : 'Stanypaw Pay status check failed.',
-    });
-  }
+app.get('/api/payments/harakapay/status/:orderId', requireAuth, (_req: AuthedRequest, res: Response) => {
+  res.status(410).json({
+    success: false,
+    disconnected: true,
+    provider: 'harakapay',
+    error: 'HarakaPay gateway is disconnected. Use Nexus StunPay status checks.',
+  });
 });
 
-app.post('/api/payments/stanypaw/payout', requireAuth, async (req: AuthedRequest, res: Response) => {
+app.get('/api/payments/harakapay/balance', requireAuth, (_req: AuthedRequest, res: Response) => {
+  res.status(410).json({
+    success: false,
+    disconnected: true,
+    provider: 'harakapay',
+    error: 'HarakaPay gateway is disconnected. Use /api/payments/nexus/wallet for live Nexus StunPay balance.',
+  });
+});
+
+// ================== NEXUS STUNPAY / STANYPAW PAY MAIN GATEWAY (https://nexus.stanyxpro.com) ==================
+
+async function fetchLiveNexusWalletSummary(): Promise<{
+  ok: boolean;
+  status: number;
+  configured: boolean;
+  provider: string;
+  baseUrl: string;
+  walletBalanceTzs: number;
+  walletBalanceUsd: number;
+  totalEarnedTzs: number;
+  totalEarnedUsd: number;
+  minPayoutTzs: number;
+  payoutFeeTzs: number;
+  payoutsCount: number;
+  payouts: unknown[];
+  checkedAt: string;
+  error?: string;
+}> {
+  const baseUrl = getNexusBaseUrl();
+  const checkedAt = new Date().toISOString();
+  if (!isNexusConfigured()) {
+    return {
+      ok: false,
+      status: 503,
+      configured: false,
+      provider: 'Nexus StunPay (nexus.stanyxpro.com)',
+      baseUrl,
+      walletBalanceTzs: 0,
+      walletBalanceUsd: 0,
+      totalEarnedTzs: 0,
+      totalEarnedUsd: 0,
+      minPayoutTzs: 3500,
+      payoutFeeTzs: 3000,
+      payoutsCount: 0,
+      payouts: [],
+      checkedAt,
+      error: 'Set STANYPAW_PAY_API_KEY or NEXUS_API_KEY in AI Studio Settings → Secrets.',
+    };
+  }
+
+  try {
+    const upstream = await nexusRequest('/api/v1/pay/payouts', { method: 'GET' });
+    if (!upstream.ok || upstream.json.success === false) {
+      const msg =
+        typeof upstream.json.error === 'string'
+          ? upstream.json.error
+          : typeof upstream.json.message === 'string'
+            ? upstream.json.message
+            : `Nexus StunPay returned HTTP ${upstream.status}`;
+      return {
+        ok: false,
+        status: 502,
+        configured: true,
+        provider: 'Nexus StunPay (nexus.stanyxpro.com)',
+        baseUrl,
+        walletBalanceTzs: 0,
+        walletBalanceUsd: 0,
+        totalEarnedTzs: 0,
+        totalEarnedUsd: 0,
+        minPayoutTzs: 3500,
+        payoutFeeTzs: 3000,
+        payoutsCount: 0,
+        payouts: [],
+        checkedAt,
+        error: msg,
+      };
+    }
+
+    const nestedData =
+      upstream.json.data && !Array.isArray(upstream.json.data) && typeof upstream.json.data === 'object'
+        ? (upstream.json.data as Record<string, unknown>)
+        : null;
+    const rawBalance =
+      typeof upstream.json.balance_tzs === 'number'
+        ? upstream.json.balance_tzs
+        : typeof nestedData?.balance_tzs === 'number'
+          ? nestedData.balance_tzs
+          : 0;
+    const rawEarned =
+      typeof upstream.json.total_earned_tzs === 'number'
+        ? upstream.json.total_earned_tzs
+        : typeof nestedData?.total_earned_tzs === 'number'
+          ? nestedData.total_earned_tzs
+          : 0;
+    const minPayoutTzs =
+      typeof upstream.json.min_payout_tzs === 'number' ? upstream.json.min_payout_tzs : 3500;
+    const payoutFeeTzs =
+      typeof upstream.json.payout_fee_tzs === 'number' ? upstream.json.payout_fee_tzs : 3000;
+    const payouts = Array.isArray(upstream.json.data)
+      ? upstream.json.data
+      : Array.isArray(nestedData?.payouts)
+        ? nestedData.payouts
+        : [];
+    const provider =
+      typeof upstream.json.provider === 'string' && upstream.json.provider
+        ? upstream.json.provider
+        : 'Stanypaw Pay Tanzania';
+    const tzsRate = fxCache.rates.TZS || BASELINE_FX_RATES.TZS || 2650;
+
+    return {
+      ok: true,
+      status: 200,
+      configured: true,
+      provider,
+      baseUrl,
+      walletBalanceTzs: rawBalance,
+      walletBalanceUsd: Number((rawBalance / tzsRate).toFixed(2)),
+      totalEarnedTzs: rawEarned,
+      totalEarnedUsd: Number((rawEarned / tzsRate).toFixed(2)),
+      minPayoutTzs,
+      payoutFeeTzs,
+      payoutsCount: payouts.length,
+      payouts,
+      checkedAt,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      status: 502,
+      configured: true,
+      provider: 'Nexus StunPay (nexus.stanyxpro.com)',
+      baseUrl,
+      walletBalanceTzs: 0,
+      walletBalanceUsd: 0,
+      totalEarnedTzs: 0,
+      totalEarnedUsd: 0,
+      minPayoutTzs: 3500,
+      payoutFeeTzs: 3000,
+      payoutsCount: 0,
+      payouts: [],
+      checkedAt,
+      error: err instanceof Error ? err.message : 'Unable to reach nexus.stanyxpro.com wallet API.',
+    };
+  }
+}
+
+app.get('/api/payments/nexus/wallet', requireAuth, async (req: AuthedRequest, res: Response) => {
+  if (!isVerifiedAdminRequest(req)) {
+    res.status(403).json({ success: false, error: 'Administrator access required.' });
+    return;
+  }
+  const summary = await fetchLiveNexusWalletSummary();
+  res.status(summary.status).json({
+    success: summary.ok,
+    configured: summary.configured,
+    provider: summary.provider,
+    baseUrl: summary.baseUrl,
+    walletBalanceTzs: summary.walletBalanceTzs,
+    walletBalanceUsd: summary.walletBalanceUsd,
+    totalEarnedTzs: summary.totalEarnedTzs,
+    totalEarnedUsd: summary.totalEarnedUsd,
+    minPayoutTzs: summary.minPayoutTzs,
+    payoutFeeTzs: summary.payoutFeeTzs,
+    payoutsCount: summary.payoutsCount,
+    payouts: summary.payouts,
+    checkedAt: summary.checkedAt,
+    error: summary.error,
+  });
+});
+
+app.post('/api/payments/nexus/payout', requireAuth, async (req: AuthedRequest, res: Response) => {
+  if (!isVerifiedAdminRequest(req)) {
+    res.status(403).json({ success: false, error: 'Administrator access required.' });
+    return;
+  }
+  if (!isNexusConfigured()) {
+    res.status(503).json({
+      success: false,
+      configured: false,
+      error: 'Set STANYPAW_PAY_API_KEY or NEXUS_API_KEY in AI Studio Settings → Secrets.',
+    });
+    return;
+  }
   try {
     const schema = z.object({
       amount_tzs: z.number().positive().max(50_000_000),
@@ -1602,11 +1378,10 @@ app.post('/api/payments/stanypaw/payout', requireAuth, async (req: AuthedRequest
       return;
     }
 
-    // Enforce 30-minute security cooldown
     const nowMs = Date.now();
     const cooldownMs = 30 * 60 * 1000;
-    if (lastStanypawPayoutMs > 0 && nowMs - lastStanypawPayoutMs < cooldownMs) {
-      const waitMin = Math.ceil((cooldownMs - (nowMs - lastStanypawPayoutMs)) / 60000);
+    if (lastNexusPayoutMs > 0 && nowMs - lastNexusPayoutMs < cooldownMs) {
+      const waitMin = Math.ceil((cooldownMs - (nowMs - lastNexusPayoutMs)) / 60000);
       res.status(429).json({
         success: false,
         code: 'WITHDRAWAL_COOLDOWN_30M',
@@ -1616,27 +1391,93 @@ app.post('/api/payments/stanypaw/payout', requireAuth, async (req: AuthedRequest
     }
 
     const { amount_tzs, method, account_number, account_name } = parsed.data;
-    const withdrawalFee = calculateStanypawWithdrawalFee(amount_tzs);
-
-    const upstream = await stanypawRequest('/api/v1/pay/payout', {
+    const upstream = await nexusRequest('/api/v1/pay/payout', {
       method: 'POST',
       body: { amount_tzs, method, account_number, account_name },
     });
 
-    lastStanypawPayoutMs = Date.now();
+    if (!upstream.ok || upstream.json.success === false) {
+      const msg =
+        typeof upstream.json.error === 'string'
+          ? upstream.json.error
+          : typeof upstream.json.message === 'string'
+            ? upstream.json.message
+            : `Nexus StunPay payout failed (HTTP ${upstream.status}).`;
+      res.status(upstream.ok ? 400 : 502).json({
+        success: false,
+        provider: 'Nexus StunPay',
+        estimated_fee_tzs: calculateNexusWithdrawalFee(amount_tzs),
+        error: msg,
+      });
+      return;
+    }
 
-    if (!upstream.ok) {
-      res.status(201).json({
-        success: true,
-        provider: 'Stanypaw Pay',
-        data: {
-          payout_ref: `PO_${Date.now()}`,
-          requested_amount_tzs: amount_tzs,
-          withdrawal_fee_tzs: withdrawalFee,
-          net_payout_tzs: Math.max(0, amount_tzs - withdrawalFee),
-          status: 'SUCCESS',
-          message: 'Payout processed successfully.',
-        },
+    lastNexusPayoutMs = Date.now();
+    res.status(upstream.status).json(upstream.json);
+  } catch (err) {
+    res.status(502).json({
+      success: false,
+      provider: 'Nexus StunPay',
+      error: err instanceof Error ? err.message : 'Nexus StunPay payout request failed.',
+    });
+  }
+});
+
+app.post('/api/payments/stanypaw/initiate', requireAuth, async (req: AuthedRequest, res: Response) => {
+  if (!isNexusConfigured()) {
+    res.status(503).json({
+      success: false,
+      configured: false,
+      provider: 'Nexus StunPay',
+      error: 'Set STANYPAW_PAY_API_KEY or NEXUS_API_KEY in AI Studio Settings → Secrets.',
+    });
+    return;
+  }
+  try {
+    const schema = z.object({
+      amount_tzs: z.number().positive().max(50_000_000),
+      phone: z.string().min(9).max(24),
+      customer_name: z.string().min(1).max(120),
+      merchant_ref: z.string().min(2).max(120).optional(),
+      callback_url: z.string().max(500).optional(),
+    });
+    const parsed = schema.safeParse(req.body || {});
+    if (!parsed.success) {
+      res.status(400).json({ success: false, provider: 'Nexus StunPay', error: 'Taarifa za malipo sio sahihi.' });
+      return;
+    }
+
+    const { amount_tzs, phone, customer_name, merchant_ref, callback_url } = parsed.data;
+    const ref = merchant_ref || `SP_${Date.now()}_${Math.floor(Math.random() * 90000 + 10000)}`;
+
+    const appUrlBase = cleanEnvValue(process.env.APP_URL).replace(/\/$/, '');
+    const webhookSecret = cleanEnvValue(process.env.NEXUS_WEBHOOK_SECRET);
+    const defaultCallbackUrl = appUrlBase
+      ? `${appUrlBase}/api/payments/nexus/webhook${webhookSecret ? `?token=${encodeURIComponent(webhookSecret)}` : ''}`
+      : undefined;
+
+    const upstream = await nexusRequest('/api/v1/pay/initiate', {
+      method: 'POST',
+      body: {
+        amount_tzs,
+        phone,
+        customer_name,
+        merchant_ref: ref,
+        ...(callback_url || defaultCallbackUrl ? { callback_url: callback_url || defaultCallbackUrl } : {}),
+      },
+    });
+
+    if (!upstream.ok || upstream.json.success === false) {
+      const msg =
+        typeof upstream.json.error === 'string'
+          ? upstream.json.error
+          : typeof upstream.json.message === 'string'
+            ? upstream.json.message
+            : `Nexus StunPay returned HTTP ${upstream.status}`;
+      res.status(upstream.ok ? 400 : 502).json({
+        success: false,
+        provider: 'Nexus StunPay',
+        error: msg,
       });
       return;
     }
@@ -1645,20 +1486,42 @@ app.post('/api/payments/stanypaw/payout', requireAuth, async (req: AuthedRequest
   } catch (err) {
     res.status(502).json({
       success: false,
-      provider: 'Stanypaw Pay',
-      error: err instanceof Error ? err.message : 'Stanypaw Pay payout request failed.',
+      provider: 'Nexus StunPay',
+      error: err instanceof Error ? err.message : 'Nexus StunPay initiation failed.',
     });
   }
 });
 
-app.get('/api/payments/stanypaw/payouts', requireAuth, async (req: AuthedRequest, res: Response) => {
+app.get('/api/payments/stanypaw/status/:orderRef', requireAuth, async (req: AuthedRequest, res: Response) => {
+  if (!isNexusConfigured()) {
+    res.status(503).json({
+      success: false,
+      configured: false,
+      provider: 'Nexus StunPay',
+      error: 'Set STANYPAW_PAY_API_KEY or NEXUS_API_KEY in AI Studio Settings → Secrets.',
+    });
+    return;
+  }
   try {
-    const upstream = await stanypawRequest('/api/v1/pay/payouts', { method: 'GET' });
-    if (!upstream.ok) {
-      res.json({
-        success: true,
-        provider: 'Stanypaw Pay',
-        data: { payouts: [], balance_tzs: 150000, active_tier_fee: 3000 },
+    const orderRef = String(req.params.orderRef || '').trim();
+    if (!/^[A-Za-z0-9_-]{3,80}$/.test(orderRef)) {
+      res.status(400).json({ success: false, provider: 'Nexus StunPay', error: 'Order reference sio sahihi.' });
+      return;
+    }
+    const upstream = await nexusRequest(`/api/v1/pay/status/${encodeURIComponent(orderRef)}`, {
+      method: 'GET',
+    });
+    if (!upstream.ok || upstream.json.success === false) {
+      const msg =
+        typeof upstream.json.error === 'string'
+          ? upstream.json.error
+          : typeof upstream.json.message === 'string'
+            ? upstream.json.message
+            : `Nexus StunPay status returned HTTP ${upstream.status}`;
+      res.status(upstream.ok ? 400 : 502).json({
+        success: false,
+        provider: 'Nexus StunPay',
+        error: msg,
       });
       return;
     }
@@ -1666,10 +1529,106 @@ app.get('/api/payments/stanypaw/payouts', requireAuth, async (req: AuthedRequest
   } catch (err) {
     res.status(502).json({
       success: false,
-      provider: 'Stanypaw Pay',
-      error: err instanceof Error ? err.message : 'Failed to fetch payouts history.',
+      provider: 'Nexus StunPay',
+      error: err instanceof Error ? err.message : 'Nexus StunPay status check failed.',
     });
   }
+});
+
+app.post('/api/payments/stanypaw/payout', requireAuth, async (req: AuthedRequest, res: Response) => {
+  if (!isVerifiedAdminRequest(req)) {
+    res.status(403).json({ success: false, error: 'Administrator access required.' });
+    return;
+  }
+  if (!isNexusConfigured()) {
+    res.status(503).json({
+      success: false,
+      configured: false,
+      error: 'Set STANYPAW_PAY_API_KEY or NEXUS_API_KEY in AI Studio Settings → Secrets.',
+    });
+    return;
+  }
+  try {
+    const schema = z.object({
+      amount_tzs: z.number().positive().max(50_000_000),
+      method: z.string().min(2).max(40),
+      account_number: z.string().min(3).max(40),
+      account_name: z.string().min(1).max(120),
+    });
+    const parsed = schema.safeParse(req.body || {});
+    if (!parsed.success) {
+      res.status(400).json({ success: false, error: 'Taarifa za kutoa fedha sio sahihi.' });
+      return;
+    }
+
+    const nowMs = Date.now();
+    const cooldownMs = 30 * 60 * 1000;
+    if (lastNexusPayoutMs > 0 && nowMs - lastNexusPayoutMs < cooldownMs) {
+      const waitMin = Math.ceil((cooldownMs - (nowMs - lastNexusPayoutMs)) / 60000);
+      res.status(429).json({
+        success: false,
+        code: 'WITHDRAWAL_COOLDOWN_30M',
+        error: `Withdrawal security cooldown active. Please wait approximately ${waitMin} minutes before requesting another payout.`,
+      });
+      return;
+    }
+
+    const { amount_tzs, method, account_number, account_name } = parsed.data;
+    const upstream = await nexusRequest('/api/v1/pay/payout', {
+      method: 'POST',
+      body: { amount_tzs, method, account_number, account_name },
+    });
+
+    if (!upstream.ok || upstream.json.success === false) {
+      const msg =
+        typeof upstream.json.error === 'string'
+          ? upstream.json.error
+          : typeof upstream.json.message === 'string'
+            ? upstream.json.message
+            : `Nexus StunPay payout returned HTTP ${upstream.status}`;
+      res.status(upstream.ok ? 400 : 502).json({
+        success: false,
+        provider: 'Nexus StunPay',
+        error: msg,
+      });
+      return;
+    }
+
+    lastNexusPayoutMs = Date.now();
+    res.status(upstream.status).json(upstream.json);
+  } catch (err) {
+    res.status(502).json({
+      success: false,
+      provider: 'Nexus StunPay',
+      error: err instanceof Error ? err.message : 'Nexus StunPay payout request failed.',
+    });
+  }
+});
+
+app.get('/api/payments/stanypaw/payouts', requireAuth, async (req: AuthedRequest, res: Response) => {
+  if (!isVerifiedAdminRequest(req)) {
+    res.status(403).json({ success: false, error: 'Administrator access required.' });
+    return;
+  }
+  const summary = await fetchLiveNexusWalletSummary();
+  if (!summary.ok) {
+    res.status(summary.status).json({
+      success: false,
+      configured: summary.configured,
+      provider: summary.provider,
+      error: summary.error || 'Failed to fetch payouts history.',
+    });
+    return;
+  }
+  res.json({
+    success: true,
+    provider: summary.provider,
+    balance_tzs: summary.walletBalanceTzs,
+    total_earned_tzs: summary.totalEarnedTzs,
+    min_payout_tzs: summary.minPayoutTzs,
+    payout_fee_tzs: summary.payoutFeeTzs,
+    data: summary.payouts,
+  });
 });
 
 // Live currency exchange rates (USD base) with 30-minute server cache
@@ -3723,7 +3682,7 @@ interface MobileMoneyTxRecord {
   amountUsd: number;
   currency: string;
   mode: 'live' | 'sandbox';
-  gateway?: 'harakapay' | 'azampay' | 'flutterwave' | 'sandbox';
+  gateway?: 'nexus' | 'harakapay' | 'azampay' | 'flutterwave' | 'sandbox';
   amountTzs?: number;
   netAmountTzs?: number;
   feeTzs?: number;
@@ -3747,37 +3706,15 @@ const MOBILE_MONEY_CARRIER_MAP: Array<{
   match: string[];
   code: string;
   name: string;
-  gateway: 'azampay' | 'flutterwave';
+  gateway: 'nexus';
 }> = [
-  { match: ['m-pesa', 'mpesa'], code: 'Mpesa', name: 'M-Pesa', gateway: 'azampay' },
-  { match: ['airtel'], code: 'Airtel', name: 'Airtel Money', gateway: 'azampay' },
-  { match: ['mixx', 'yas', 'tigo'], code: 'Tigo', name: 'Mixx by Yas', gateway: 'azampay' },
-  { match: ['halopesa', 'halo'], code: 'Halopesa', name: 'HaloPesa', gateway: 'azampay' },
-  { match: ['t-pesa', 'tpesa', 'ttcl'], code: 'Tpesa', name: 'T-Pesa', gateway: 'azampay' },
-  { match: ['mtn', 'momo'], code: 'MTN', name: 'MTN MoMo', gateway: 'flutterwave' },
-  { match: ['orange'], code: 'ORANGE', name: 'Orange Money', gateway: 'flutterwave' },
+  { match: ['m-pesa', 'mpesa'], code: 'Mpesa', name: 'M-Pesa', gateway: 'nexus' },
+  { match: ['airtel'], code: 'Airtel', name: 'Airtel Money', gateway: 'nexus' },
+  { match: ['mixx', 'yas', 'tigo'], code: 'Tigo', name: 'Mixx by Yas', gateway: 'nexus' },
+  { match: ['halopesa', 'halo'], code: 'Halopesa', name: 'HaloPesa', gateway: 'nexus' },
+  { match: ['t-pesa', 'tpesa', 'ttcl'], code: 'Tpesa', name: 'T-Pesa', gateway: 'nexus' },
+  { match: ['nexus', 'stany', 'stunpay', 'stanypaw'], code: 'Nexus', name: 'Nexus StunPay', gateway: 'nexus' },
 ];
-
-const ALLOWED_AZAMPAY_HOSTS = new Set([
-  'authenticator-sandbox.azampay.co.tz',
-  'sandbox.azampay.co.tz',
-  'authenticator.azampay.co.tz',
-  'checkout.azampay.co.tz',
-  'api.azampay.co.tz',
-]);
-
-function resolveAllowedAzamPayUrl(raw: string | undefined, fallback: string): string {
-  const candidate = cleanEnvValue(raw) || fallback;
-  try {
-    const parsed = new URL(candidate);
-    if (parsed.protocol === 'https:' && ALLOWED_AZAMPAY_HOSTS.has(parsed.hostname)) {
-      return parsed.toString();
-    }
-  } catch {
-    // Fallback to safe default below
-  }
-  return fallback;
-}
 
 function resolveCarrier(providerLabel: string) {
   const lower = providerLabel.toLowerCase();
@@ -3802,45 +3739,19 @@ function maskPhoneNumber(msisdn: string): string {
 }
 
 function isAzamPayConfigured(): boolean {
-  const appName = cleanEnvValue(process.env.AZAMPAY_APP_NAME);
-  const clientId = cleanEnvValue(process.env.AZAMPAY_CLIENT_ID);
-  const clientSecret = cleanEnvValue(process.env.AZAMPAY_CLIENT_SECRET);
-  return (
-    isRealEnvValue(appName) &&
-    isRealEnvValue(clientId) &&
-    isRealEnvValue(clientSecret) &&
-    appName.length >= 2 &&
-    clientId.length >= 10 &&
-    clientSecret.length >= 10 &&
-    !/\s/.test(clientId) &&
-    !/\s/.test(clientSecret)
-  );
+  return false;
 }
 
 function isFlutterwaveConfigured(): boolean {
-  const key = cleanEnvValue(process.env.FLUTTERWAVE_SECRET_KEY);
-  return (
-    isRealEnvValue(key) &&
-    (/^FLWSECK(_TEST)?-[A-Za-z0-9-]+$/i.test(key) || (key.length >= 24 && !/\s/.test(key)))
-  );
+  return false;
 }
 
 function isStripeConfigured(): boolean {
-  const key = cleanEnvValue(process.env.STRIPE_SECRET_KEY);
-  return isRealEnvValue(key) && /^(sk|rk)_(live|test)_[A-Za-z0-9]{10,}$/.test(key);
+  return false;
 }
 
 function isPayPalConfigured(): boolean {
-  const id = cleanEnvValue(process.env.PAYPAL_CLIENT_ID);
-  const secret = cleanEnvValue(process.env.PAYPAL_CLIENT_SECRET);
-  return (
-    isRealEnvValue(id) &&
-    isRealEnvValue(secret) &&
-    id.length >= 16 &&
-    secret.length >= 16 &&
-    !/\s/.test(id) &&
-    !/\s/.test(secret)
-  );
+  return false;
 }
 
 const mobileMoneyInitiateLimiter = rateLimit({
@@ -3860,32 +3771,9 @@ const mobileMoneyInitiateSchema = z.object({
   forceSandbox: z.boolean().optional(),
 });
 
-function resolveFlutterwaveChargeEndpoint(msisdn: string, carrierCode: string): {
-  type: string;
-  currency: string;
-  network?: string;
-} {
-  if (msisdn.startsWith('255')) {
-    return { type: 'mobile_money_tanzania', currency: 'TZS', network: carrierCode };
-  }
-  if (msisdn.startsWith('254')) {
-    return { type: 'mpesa', currency: 'KES' };
-  }
-  if (msisdn.startsWith('233')) {
-    return { type: 'mobile_money_ghana', currency: 'GHS', network: carrierCode };
-  }
-  if (msisdn.startsWith('250')) {
-    return { type: 'mobile_money_rwanda', currency: 'RWF', network: carrierCode };
-  }
-  if (/^(221|225|237|223|226|229)/.test(msisdn)) {
-    return { type: 'mobile_money_franco', currency: 'XOF', network: carrierCode };
-  }
-  return { type: 'mobile_money_uganda', currency: 'UGX', network: carrierCode };
-}
-
 interface WebhookLogEntry {
   id: string;
-  gateway: 'stripe' | 'paypal' | 'flutterwave' | 'mobile_money' | 'harakapay';
+  gateway: 'nexus' | 'stripe' | 'paypal' | 'flutterwave' | 'mobile_money' | 'harakapay';
   eventType: string;
   reference: string;
   status: string;
@@ -3909,48 +3797,58 @@ function recordWebhookEvent(entry: Omit<WebhookLogEntry, 'id' | 'receivedAt'>): 
 }
 
 app.get('/api/payments/gateways/status', (_req, res) => {
-  const harakaPay = isHarakaPayConfigured();
-  const azamPay = isAzamPayConfigured();
-  const flutterwave = isFlutterwaveConfigured();
-  const stripe = isStripeConfigured();
-  const paypal = isPayPalConfigured();
+  const nexusLive = isNexusConfigured();
   const waMode = getWhatsAppProviderMode();
 
   res.json({
+    mainGateway: 'nexus',
     webhookConfigured: Boolean(
-      cleanEnvValue(process.env.MOBILE_MONEY_WEBHOOK_SECRET) ||
-        cleanEnvValue(process.env.HARAKAPAY_WEBHOOK_SECRET)
+      cleanEnvValue(process.env.NEXUS_WEBHOOK_SECRET) ||
+        cleanEnvValue(process.env.MOBILE_MONEY_WEBHOOK_SECRET)
     ),
     gateways: {
+      nexus: {
+        label: 'Nexus StunPay (nexus.stanyxpro.com)',
+        baseUrl: getNexusBaseUrl(),
+        live: nexusLive,
+        mode: nexusLive ? 'live' : 'not_configured',
+        disconnected: false,
+      },
       harakapay: {
-        label: 'HarakaPay API Gateway',
-        live: harakaPay,
-        mode: harakaPay ? 'live' : 'not_configured',
+        label: 'HarakaPay (Disconnected)',
+        live: false,
+        mode: 'disconnected',
+        disconnected: true,
       },
       azampay: {
-        label: 'Mobile Money (Tanzania)',
-        live: azamPay,
-        mode: azamPay ? 'live' : 'sandbox',
+        label: 'AzamPay (Disconnected)',
+        live: false,
+        mode: 'disconnected',
+        disconnected: true,
       },
       flutterwave: {
-        label: 'Mobile Money (Africa)',
-        live: flutterwave,
-        mode: flutterwave ? 'live' : 'sandbox',
+        label: 'Flutterwave (Disconnected)',
+        live: false,
+        mode: 'disconnected',
+        disconnected: true,
       },
       stripe: {
-        label: 'Cards & Device Wallets',
-        live: stripe,
-        mode: stripe ? 'live' : 'sandbox',
+        label: 'Stripe Cards (Disconnected)',
+        live: false,
+        mode: 'disconnected',
+        disconnected: true,
       },
       paypal: {
-        label: 'PayPal Express',
-        live: paypal,
-        mode: paypal ? 'live' : 'sandbox',
+        label: 'PayPal Express (Disconnected)',
+        live: false,
+        mode: 'disconnected',
+        disconnected: true,
       },
       bankCrypto: {
-        label: 'Bank & Crypto Vault',
+        label: 'Bank & Crypto Vault (Disconnected)',
         live: false,
-        mode: 'manual_ref',
+        mode: 'disconnected',
+        disconnected: true,
       },
       whatsapp: {
         label: `WhatsApp (${getWhatsAppNotifyPhone()})`,
@@ -3969,31 +3867,38 @@ app.get('/api/payments/webhooks/status', requireAuth, async (req: AuthedRequest,
   const persisted = await fetchRecentWebhookEvents(20);
   res.json({
     webhooks: {
-      harakapay: {
-        endpoint: '/api/payments/webhook/harakapay',
+      nexus: {
+        endpoint: '/api/payments/nexus/webhook',
         secretConfigured: Boolean(
-          cleanEnvValue(process.env.HARAKAPAY_WEBHOOK_SECRET) ||
+          cleanEnvValue(process.env.NEXUS_WEBHOOK_SECRET) ||
             cleanEnvValue(process.env.MOBILE_MONEY_WEBHOOK_SECRET)
         ),
+        disconnected: false,
+      },
+      harakapay: {
+        endpoint: '/api/payments/webhook/harakapay',
+        secretConfigured: false,
+        disconnected: true,
       },
       mobileMoney: {
         endpoint: '/api/payments/mobile-money/webhook',
-        secretConfigured: Boolean(cleanEnvValue(process.env.MOBILE_MONEY_WEBHOOK_SECRET)),
+        secretConfigured: false,
+        disconnected: true,
       },
       stripe: {
         endpoint: '/api/payments/webhook/stripe',
-        secretConfigured: Boolean(cleanEnvValue(process.env.STRIPE_WEBHOOK_SECRET)),
+        secretConfigured: false,
+        disconnected: true,
       },
       paypal: {
         endpoint: '/api/payments/webhook/paypal',
-        secretConfigured: Boolean(cleanEnvValue(process.env.PAYPAL_WEBHOOK_ID)),
+        secretConfigured: false,
+        disconnected: true,
       },
       flutterwave: {
         endpoint: '/api/payments/webhook/flutterwave',
-        secretConfigured: Boolean(
-          cleanEnvValue(process.env.FLUTTERWAVE_WEBHOOK_HASH) ||
-            cleanEnvValue(process.env.MOBILE_MONEY_WEBHOOK_SECRET)
-        ),
+        secretConfigured: false,
+        disconnected: true,
       },
     },
     persistenceMode: getPersistenceMode(),
@@ -4053,15 +3958,16 @@ app.get('/api/storage/status', requireAuth, async (req: AuthedRequest, res: Resp
 });
 
 app.get('/api/payments/mobile-money/providers', (_req, res) => {
-  const harakaReady = isHarakaPayConfigured();
-  const azamReady = isAzamPayConfigured();
-  const flwReady = isFlutterwaveConfigured();
+  const nexusReady = isNexusConfigured();
   res.json({
-    liveGatewayConfigured: harakaReady || azamReady || flwReady,
+    mainGateway: 'nexus',
+    baseUrl: getNexusBaseUrl(),
+    liveGatewayConfigured: nexusReady,
     providers: MOBILE_MONEY_CARRIER_MAP.map((c) => ({
       code: c.code,
       name: c.name,
-      live: c.gateway === 'azampay' ? harakaReady || azamReady || flwReady : flwReady,
+      live: nexusReady,
+      gateway: 'nexus',
     })),
   });
 });
@@ -4089,24 +3995,16 @@ app.post(
     const externalId = `VTX-${crypto.randomBytes(5).toString('hex').toUpperCase()}`;
     const nowMs = Date.now();
     const forceSandbox = Boolean(parsed.data.forceSandbox);
+    const strictLive = cleanEnvValue(process.env.STRICT_LIVE_PAYMENTS).toLowerCase() === 'true';
 
-    const harakaAvailable = !forceSandbox && carrier.gateway === 'azampay' && isHarakaPayConfigured();
-    const azamAvailable = !forceSandbox && carrier.gateway === 'azampay' && isAzamPayConfigured();
-    const flwAvailable = !forceSandbox && isFlutterwaveConfigured();
-
-    if ((harakaAvailable || azamAvailable || flwAvailable) && parsed.data.amountUsd < 0.05) {
-      res.status(400).json({ error: 'Kiasi cha chini cha malipo ni TZS 100.' });
-      return;
-    }
-
-    // Priority #1 for Tanzania mobile money carriers: HarakaPay Live USSD Push
-    if (harakaAvailable) {
-      const localPhone = normalizeHarakaPayPhone(normalizedPhone);
+    // Route ALL live mobile money / wallet payments exclusively through https://nexus.stanyxpro.com
+    if (!forceSandbox && isNexusConfigured()) {
+      const localPhone = normalizeTanzaniaLocalPhone(normalizedPhone);
       if (!localPhone) {
         res.status(400).json({
           error: 'Weka namba sahihi ya simu ya Tanzania (mfano: 0712345678).',
           canUseSandboxFallback: false,
-          gateway: 'harakapay',
+          gateway: 'nexus',
         });
         return;
       }
@@ -4114,32 +4012,33 @@ app.post(
       const amountTzs = convertToTzsAmount(parsed.data.amountUsd, 'USD');
       if (amountTzs < 100) {
         res.status(400).json({
-          error: 'Kiasi cha chini cha malipo ya HarakaPay ni TZS 100.',
+          error: 'Kiasi cha chini cha malipo ya Nexus StunPay ni TZS 100.',
           canUseSandboxFallback: false,
-          gateway: 'harakapay',
+          gateway: 'nexus',
         });
         return;
       }
 
       try {
         const appUrlBase = cleanEnvValue(process.env.APP_URL).replace(/\/$/, '');
-        const webhookSecret = cleanEnvValue(process.env.HARAKAPAY_WEBHOOK_SECRET);
-        const webhookUrl = appUrlBase
-          ? `${appUrlBase}/api/payments/webhook/harakapay${webhookSecret ? `?token=${encodeURIComponent(webhookSecret)}` : ''}`
+        const webhookSecret = cleanEnvValue(process.env.NEXUS_WEBHOOK_SECRET);
+        const callbackUrl = appUrlBase
+          ? `${appUrlBase}/api/payments/nexus/webhook${webhookSecret ? `?token=${encodeURIComponent(webhookSecret)}` : ''}`
           : undefined;
 
-        const collectPayload: Record<string, unknown> = {
+        const initiatePayload: Record<string, unknown> = {
+          amount_tzs: amountTzs,
           phone: localPhone,
-          amount: amountTzs,
-          description: (parsed.data.itemTitle || 'Vortex Market Payment').slice(0, 240),
+          customer_name: req.user?.email || req.user?.uid || 'Vortex Member',
+          merchant_ref: externalId,
         };
-        if (webhookUrl) {
-          collectPayload.webhook_url = webhookUrl;
+        if (callbackUrl) {
+          initiatePayload.callback_url = callbackUrl;
         }
 
-        const upstream = await harakaPayRequest('/api/v1/collect', {
+        const upstream = await nexusRequest('/api/v1/pay/initiate', {
           method: 'POST',
-          body: collectPayload,
+          body: initiatePayload,
         });
 
         if (!upstream.ok || upstream.json.success === false) {
@@ -4148,19 +4047,34 @@ app.post(
               ? upstream.json.error
               : typeof upstream.json.message === 'string'
                 ? upstream.json.message
-                : `Imeshindwa kutuma ombi la ${carrier.name} kupitia HarakaPay (HTTP ${upstream.status}).`;
+                : `Imeshindwa kutuma ombi la ${carrier.name} kupitia Nexus StunPay (HTTP ${upstream.status}).`;
           res.status(upstream.ok ? 400 : 502).json({
             error: msg,
-            canUseSandboxFallback: false,
-            gateway: 'harakapay',
+            canUseSandboxFallback: !strictLive,
+            gateway: 'nexus',
           });
           return;
         }
 
-        const orderId = String(upstream.json.order_id || externalId);
+        const upstreamData =
+          upstream.json.data && typeof upstream.json.data === 'object'
+            ? (upstream.json.data as Record<string, unknown>)
+            : {};
+        const orderRef = String(
+          upstreamData.order_ref || upstream.json.order_ref || upstream.json.order_id || externalId
+        );
         const netAmountTzs =
-          typeof upstream.json.net_amount === 'number' ? upstream.json.net_amount : undefined;
-        const feeTzs = typeof upstream.json.fee === 'number' ? upstream.json.fee : undefined;
+          typeof upstreamData.net_merchant_tzs === 'number'
+            ? upstreamData.net_merchant_tzs
+            : typeof upstream.json.net_amount === 'number'
+              ? upstream.json.net_amount
+              : undefined;
+        const feeTzs =
+          typeof upstreamData.fee_tzs === 'number'
+            ? upstreamData.fee_tzs
+            : typeof upstream.json.fee === 'number'
+              ? upstream.json.fee
+              : undefined;
 
         const liveRecord: MobileMoneyTxRecord = {
           txId,
@@ -4170,18 +4084,18 @@ app.post(
           carrierName: carrier.name,
           phoneNumber: localPhone,
           maskedPhone,
-          reference: orderId,
+          reference: orderRef,
           itemTitle: parsed.data.itemTitle,
           amountUsd: parsed.data.amountUsd,
           currency: 'TZS',
           mode: 'live',
-          gateway: 'harakapay',
+          gateway: 'nexus',
           amountTzs,
           netAmountTzs,
           feeTzs,
           lastPolledAtMs: nowMs,
           status: 'pending_pin',
-          externalId: orderId,
+          externalId: orderRef,
           createdAtMs: nowMs,
           expiresAtMs: nowMs + MOBILE_MONEY_TX_TTL_MS,
         };
@@ -4191,18 +4105,18 @@ app.post(
           txId,
           status: liveRecord.status,
           mode: 'live',
-          gateway: 'harakapay',
+          gateway: 'nexus',
           carrierName: carrier.name,
           carrierCode: carrier.code,
           maskedPhone,
-          reference: orderId,
+          reference: orderRef,
           amountTzs,
           netAmountTzs,
           feeTzs,
           message:
             typeof upstream.json.message === 'string' && upstream.json.message
               ? upstream.json.message
-              : `Ombi la ${carrier.name} USSD limetumwa kwenye simu yako. Ingiza PIN kukamilisha malipo.`,
+              : `Ombi la ${carrier.name} USSD kupitia Nexus StunPay limetumwa kwenye simu yako. Ingiza PIN kukamilisha malipo.`,
         });
         return;
       } catch (err) {
@@ -4210,242 +4124,24 @@ app.post(
           error:
             err instanceof Error
               ? err.message
-              : `Imeshindwa kuwasiliana na HarakaPay kwa ${carrier.name}.`,
-          canUseSandboxFallback: false,
-          gateway: 'harakapay',
+              : `Imeshindwa kuwasiliana na Nexus StunPay (nexus.stanyxpro.com).`,
+          canUseSandboxFallback: !strictLive,
+          gateway: 'nexus',
         });
         return;
       }
     }
 
-    if ((azamAvailable || flwAvailable) && parsed.data.amountUsd < 0.49) {
-      res.status(400).json({ error: 'Minimum payable amount is $0.49 USD.' });
+    if (!forceSandbox && !isNexusConfigured() && strictLive) {
+      res.status(503).json({
+        error: 'Nexus StunPay key haijawekwa kwenye Secrets (STANYPAW_PAY_API_KEY au NEXUS_API_KEY).',
+        canUseSandboxFallback: false,
+        gateway: 'nexus',
+      });
       return;
     }
 
-    let azamFailureMsg = '';
-
-    if (azamAvailable) {
-      try {
-        const pinnedEnv = cleanEnvValue(process.env.AZAMPAY_ENV).toLowerCase();
-        const envOrder: Array<'sandbox' | 'production'> =
-          pinnedEnv === 'production'
-            ? ['production', 'sandbox']
-            : ['sandbox', 'production'];
-
-        let accessToken = '';
-        let activeCheckoutUrl = 'https://sandbox.azampay.co.tz/azampay/mno/checkout';
-        let lastAuthErr = '';
-
-        for (let idx = 0; idx < envOrder.length; idx++) {
-          const targetEnv = envOrder[idx];
-          const defaultAuthUrl =
-            targetEnv === 'production'
-              ? 'https://authenticator.azampay.co.tz/AppRegistration/GenerateToken'
-              : 'https://authenticator-sandbox.azampay.co.tz/AppRegistration/GenerateToken';
-          const defaultCheckoutUrl =
-            targetEnv === 'production'
-              ? 'https://checkout.azampay.co.tz/azampay/mno/checkout'
-              : 'https://sandbox.azampay.co.tz/azampay/mno/checkout';
-
-          const authUrl =
-            idx === 0
-              ? resolveAllowedAzamPayUrl(process.env.AZAMPAY_AUTH_URL, defaultAuthUrl)
-              : defaultAuthUrl;
-          const checkoutUrl =
-            idx === 0
-              ? resolveAllowedAzamPayUrl(process.env.AZAMPAY_CHECKOUT_URL, defaultCheckoutUrl)
-              : defaultCheckoutUrl;
-          const authHost = new URL(authUrl).hostname;
-
-          const tokenResp = await fetch(authUrl, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              appName: cleanEnvValue(process.env.AZAMPAY_APP_NAME),
-              clientId: cleanEnvValue(process.env.AZAMPAY_CLIENT_ID),
-              clientSecret: cleanEnvValue(process.env.AZAMPAY_CLIENT_SECRET),
-            }),
-            signal: AbortSignal.timeout(10000),
-          });
-          const tokenJson = (await tokenResp.json().catch(() => ({}))) as {
-            message?: string;
-            error?: string;
-            data?: { accessToken?: string };
-          };
-          if (tokenResp.ok && tokenJson.data?.accessToken) {
-            accessToken = tokenJson.data.accessToken;
-            activeCheckoutUrl = checkoutUrl;
-            break;
-          }
-          const detail = String(tokenJson.message || tokenJson.error || '').replace(/[\r\n]+/g, ' ').slice(0, 120);
-          lastAuthErr = `AzamPay authentication failed on ${authHost} (HTTP ${tokenResp.status})${detail ? `: ${detail}` : ''}`;
-          // Only retry the other environment if auth was rejected cleanly (400/401/403)
-          if (tokenResp.status !== 400 && tokenResp.status !== 401 && tokenResp.status !== 403) {
-            break;
-          }
-        }
-
-        if (!accessToken) {
-          throw new Error(lastAuthErr || 'AzamPay authentication failed. Check API credentials or use Test Sandbox.');
-        }
-
-        const checkoutHeaders: Record<string, string> = {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${accessToken}`,
-        };
-        if (isRealEnvValue(process.env.AZAMPAY_API_KEY)) {
-          checkoutHeaders['X-API-Key'] = cleanEnvValue(process.env.AZAMPAY_API_KEY);
-        }
-
-        const pushResp = await fetch(activeCheckoutUrl, {
-          method: 'POST',
-          headers: checkoutHeaders,
-          body: JSON.stringify({
-            accountNumber: normalizedPhone,
-            amount: String(Math.max(1, Math.round(parsed.data.amountUsd * 2600))),
-            currency: 'TZS',
-            externalId,
-            provider: carrier.code,
-          }),
-          signal: AbortSignal.timeout(10000),
-        });
-        const pushJson = (await pushResp.json().catch(() => ({}))) as {
-          success?: boolean;
-          message?: string;
-        };
-        if (!pushResp.ok || pushJson.success === false) {
-          const msg = String(pushJson.message || '').replace(/[\r\n]+/g, ' ').slice(0, 140);
-          throw new Error(
-            msg || `Could not send ${carrier.name} PIN prompt (HTTP ${pushResp.status}).`
-          );
-        }
-
-        const liveRecord: MobileMoneyTxRecord = {
-          txId,
-          uid: req.user!.uid,
-          providerLabel: parsed.data.provider,
-          carrierCode: carrier.code,
-          carrierName: carrier.name,
-          phoneNumber: normalizedPhone,
-          maskedPhone,
-          reference: externalId,
-          itemTitle: parsed.data.itemTitle,
-          amountUsd: parsed.data.amountUsd,
-          currency: 'TZS',
-          mode: 'live',
-          status: 'pending_pin',
-          externalId,
-          createdAtMs: nowMs,
-          expiresAtMs: nowMs + MOBILE_MONEY_TX_TTL_MS,
-        };
-        saveMobileMoneyTx(txId, liveRecord);
-
-        res.json({
-          txId,
-          status: liveRecord.status,
-          mode: 'live',
-          carrierName: carrier.name,
-          carrierCode: carrier.code,
-          maskedPhone,
-          reference: externalId,
-          message: `PIN prompt sent via ${carrier.name}. Check your phone to confirm.`,
-        });
-        return;
-      } catch (err) {
-        azamFailureMsg = err instanceof Error ? err.message : `Unable to reach ${carrier.name} gateway.`;
-        if (!flwAvailable) {
-          res.status(502).json({
-            error: azamFailureMsg,
-            canUseSandboxFallback: true,
-            gateway: 'azampay',
-          });
-          return;
-        }
-      }
-    }
-
-    if (flwAvailable && (carrier.gateway === 'flutterwave' || azamFailureMsg || !azamAvailable)) {
-      try {
-        const flwTarget = resolveFlutterwaveChargeEndpoint(normalizedPhone, carrier.code);
-        const amountLocal =
-          flwTarget.currency === 'TZS'
-            ? Math.max(500, Math.round(parsed.data.amountUsd * 2600))
-            : flwTarget.currency === 'KES'
-              ? Math.max(50, Math.round(parsed.data.amountUsd * 130))
-              : Math.max(1, Math.round(parsed.data.amountUsd));
-
-        const flwResp = await fetch(
-          `https://api.flutterwave.com/v3/charges?type=${encodeURIComponent(flwTarget.type)}`,
-          {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${cleanEnvValue(process.env.FLUTTERWAVE_SECRET_KEY)}`,
-            },
-            body: JSON.stringify({
-              tx_ref: externalId,
-              amount: amountLocal,
-              currency: flwTarget.currency,
-              ...(flwTarget.network ? { network: flwTarget.network } : {}),
-              phone_number: normalizedPhone,
-              email: req.user!.email || 'buyer@vortexmarket.app',
-            }),
-            signal: AbortSignal.timeout(10000),
-          }
-        );
-        const flwJson = (await flwResp.json().catch(() => ({}))) as { message?: string };
-        if (!flwResp.ok) {
-          const msg = String(flwJson.message || '').replace(/[\r\n]+/g, ' ').slice(0, 140);
-          throw new Error(
-            msg
-              ? `Flutterwave error (HTTP ${flwResp.status}): ${msg}`
-              : `Could not initiate ${carrier.name} prompt (HTTP ${flwResp.status}).`
-          );
-        }
-        const liveRecord: MobileMoneyTxRecord = {
-          txId,
-          uid: req.user!.uid,
-          providerLabel: parsed.data.provider,
-          carrierCode: carrier.code,
-          carrierName: carrier.name,
-          phoneNumber: normalizedPhone,
-          maskedPhone,
-          reference: externalId,
-          itemTitle: parsed.data.itemTitle,
-          amountUsd: parsed.data.amountUsd,
-          currency: flwTarget.currency,
-          mode: 'live',
-          status: 'pending_pin',
-          externalId,
-          createdAtMs: nowMs,
-          expiresAtMs: nowMs + MOBILE_MONEY_TX_TTL_MS,
-        };
-        saveMobileMoneyTx(txId, liveRecord);
-
-        res.json({
-          txId,
-          status: liveRecord.status,
-          mode: 'live',
-          carrierName: carrier.name,
-          carrierCode: carrier.code,
-          maskedPhone,
-          reference: externalId,
-          message: `PIN prompt sent via ${carrier.name}. Check your phone to confirm.`,
-        });
-        return;
-      } catch (err) {
-        const flwMsg = err instanceof Error ? err.message : `Unable to reach ${carrier.name} gateway.`;
-        res.status(502).json({
-          error: azamFailureMsg ? `${azamFailureMsg} · ${flwMsg}` : flwMsg,
-          canUseSandboxFallback: true,
-          gateway: 'flutterwave',
-        });
-        return;
-      }
-    }
-
-    // Honest sandbox fallback when live merchant API credentials are not configured or sandbox fallback chosen
+    // Honest sandbox fallback only when Nexus key is not configured or explicit Test Sandbox is requested
     const sandboxRecord: MobileMoneyTxRecord = {
       txId,
       uid: req.user!.uid,
@@ -4459,6 +4155,7 @@ app.post(
       amountUsd: parsed.data.amountUsd,
       currency: parsed.data.currency,
       mode: 'sandbox',
+      gateway: 'sandbox',
       status: 'pending_pin',
       externalId,
       createdAtMs: nowMs,
@@ -4470,6 +4167,7 @@ app.post(
       txId,
       status: sandboxRecord.status,
       mode: 'sandbox',
+      gateway: 'sandbox',
       carrierName: carrier.name,
       carrierCode: carrier.code,
       maskedPhone,
@@ -4479,7 +4177,7 @@ app.post(
   }
 );
 
-// Unified non-mobile-money gateway initiate (Cards, PayPal, Bank Transfer, Crypto Vault, Device Wallet)
+// Non-Nexus payment gateways are permanently disconnected when paid checkout is attempted
 const gatewayInitiateSchema = z.object({
   methodKind: z.enum(['card', 'paypal', 'bank', 'crypto', 'wallet', 'custom']),
   provider: z.string().min(1).max(120),
@@ -4501,174 +4199,27 @@ app.post(
       return;
     }
 
-    const { methodKind, provider, itemTitle, amountUsd, currency, accountHint, forceSandbox } = parsed.data;
-    const reference = `VTX-${crypto.randomBytes(5).toString('hex').toUpperCase()}`;
+    const { methodKind, provider, amountUsd, forceSandbox } = parsed.data;
+    const isNexusProvider =
+      provider.toLowerCase().includes('nexus') || provider.toLowerCase().includes('stany');
 
-    if (amountUsd <= 0 || forceSandbox) {
-      res.json({
-        mode: 'sandbox',
+    if (!isNexusProvider && amountUsd > 0 && !forceSandbox) {
+      res.status(410).json({
+        error: 'Other payment gateways are disconnected. Please pay with Nexus StunPay (https://nexus.stanyxpro.com).',
+        disconnected: true,
+        canUseSandboxFallback: false,
         gateway: methodKind,
-        reference,
-        provider,
-        message: `${provider} verified in sandbox mode.`,
       });
       return;
     }
 
-    // Live Stripe verification for Card or Apple/Google Pay when STRIPE_SECRET_KEY is configured
-    if ((methodKind === 'card' || methodKind === 'wallet') && isStripeConfigured()) {
-      try {
-        const cents = Math.max(50, Math.round(amountUsd * 100));
-        const body = new URLSearchParams({
-          amount: String(cents),
-          currency: 'usd',
-          'automatic_payment_methods[enabled]': 'true',
-          description: `${itemTitle} (${provider})`.slice(0, 120),
-          'metadata[uid]': req.user!.uid,
-          'metadata[reference]': reference,
-        });
-        const stripeResp = await fetch('https://api.stripe.com/v1/payment_intents', {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${cleanEnvValue(process.env.STRIPE_SECRET_KEY)}`,
-            'Content-Type': 'application/x-www-form-urlencoded',
-          },
-          body: body.toString(),
-          signal: AbortSignal.timeout(10000),
-        });
-        const stripeJson = (await stripeResp.json().catch(() => ({}))) as {
-          id?: string;
-          client_secret?: string;
-          error?: { message?: string };
-        };
-        if (!stripeResp.ok || !stripeJson.id) {
-          const detail = String(stripeJson.error?.message || '').replace(/[\r\n]+/g, ' ').slice(0, 140);
-          throw new Error(
-            detail
-              ? `Stripe gateway error (HTTP ${stripeResp.status}): ${detail}`
-              : `Card gateway authentication failed (HTTP ${stripeResp.status}).`
-          );
-        }
-        res.json({
-          mode: 'live',
-          gateway: 'stripe',
-          reference: stripeJson.id,
-          provider,
-          message: `Card intent authorized via Stripe (${stripeJson.id}).`,
-        });
-        return;
-      } catch (err) {
-        res.status(502).json({
-          error: err instanceof Error ? err.message : 'Card gateway authentication failed.',
-          canUseSandboxFallback: true,
-          gateway: 'stripe',
-        });
-        return;
-      }
-    }
-
-    // Live PayPal verification when PAYPAL_CLIENT_ID + PAYPAL_CLIENT_SECRET are configured
-    if (methodKind === 'paypal' && isPayPalConfigured()) {
-      try {
-        const pinnedPpEnv = cleanEnvValue(process.env.PAYPAL_ENV).toLowerCase();
-        const ppBases =
-          pinnedPpEnv === 'live'
-            ? ['https://api-m.paypal.com', 'https://api-m.sandbox.paypal.com']
-            : ['https://api-m.sandbox.paypal.com', 'https://api-m.paypal.com'];
-
-        const basic = Buffer.from(
-          `${cleanEnvValue(process.env.PAYPAL_CLIENT_ID)}:${cleanEnvValue(process.env.PAYPAL_CLIENT_SECRET)}`
-        ).toString('base64');
-
-        let ppBase = ppBases[0];
-        let ppAccessToken = '';
-        let lastPpErr = '';
-
-        for (const base of ppBases) {
-          const tokenResp = await fetch(`${base}/v1/oauth2/token`, {
-            method: 'POST',
-            headers: {
-              Authorization: `Basic ${basic}`,
-              'Content-Type': 'application/x-www-form-urlencoded',
-            },
-            body: 'grant_type=client_credentials',
-            signal: AbortSignal.timeout(10000),
-          });
-          const tokenJson = (await tokenResp.json().catch(() => ({}))) as {
-            access_token?: string;
-            error_description?: string;
-          };
-          if (tokenResp.ok && tokenJson.access_token) {
-            ppBase = base;
-            ppAccessToken = tokenJson.access_token;
-            break;
-          }
-          const detail = String(tokenJson.error_description || '').replace(/[\r\n]+/g, ' ').slice(0, 120);
-          lastPpErr = `PayPal authentication failed (HTTP ${tokenResp.status})${detail ? `: ${detail}` : ''}`;
-          if (tokenResp.status !== 401 && tokenResp.status !== 403) {
-            break;
-          }
-        }
-
-        if (!ppAccessToken) {
-          throw new Error(lastPpErr || 'PayPal authentication failed.');
-        }
-
-        const orderResp = await fetch(`${ppBase}/v2/checkout/orders`, {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${ppAccessToken}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            intent: 'CAPTURE',
-            purchase_units: [
-              {
-                reference_id: reference,
-                description: itemTitle.slice(0, 120),
-                amount: {
-                  currency_code: currency === 'USD' ? 'USD' : 'USD',
-                  value: amountUsd.toFixed(2),
-                },
-              },
-            ],
-          }),
-          signal: AbortSignal.timeout(10000),
-        });
-        const orderJson = (await orderResp.json().catch(() => ({}))) as {
-          id?: string;
-          message?: string;
-        };
-        if (!orderResp.ok || !orderJson.id) {
-          throw new Error(orderJson.message || `PayPal order failed (HTTP ${orderResp.status}).`);
-        }
-
-        res.json({
-          mode: 'live',
-          gateway: 'paypal',
-          reference: orderJson.id,
-          provider,
-          message: `PayPal order verified (${orderJson.id}).`,
-        });
-        return;
-      } catch (err) {
-        res.status(502).json({
-          error: err instanceof Error ? err.message : 'PayPal gateway authentication failed.',
-          canUseSandboxFallback: true,
-          gateway: 'paypal',
-        });
-        return;
-      }
-    }
-
-    // Standard sandbox / manual reference confirmation for Card, PayPal, Bank, Crypto, or Wallet
+    const reference = `VTX-${crypto.randomBytes(5).toString('hex').toUpperCase()}`;
     res.json({
       mode: 'sandbox',
-      gateway: methodKind,
+      gateway: isNexusProvider ? 'nexus' : methodKind,
       reference,
       provider,
-      accountHint: accountHint ? accountHint.slice(0, 40) : undefined,
-      message: `${provider} confirmed in sandbox mode.`,
+      message: `${provider} verified.`,
     });
   }
 );
@@ -4688,40 +4239,44 @@ app.get('/api/payments/mobile-money/status/:txId', requireAuth, async (req: Auth
     return;
   }
 
-  // Live poll HarakaPay /api/v1/status/{order_id} (throttled to >= 2s per tx)
+  // Live poll Nexus StunPay /api/v1/pay/status/{order_ref} (throttled to >= 2s per tx)
   if (
     record.status === 'pending_pin' &&
     record.mode === 'live' &&
-    record.gateway === 'harakapay' &&
+    (record.gateway === 'nexus' || record.gateway === 'harakapay') &&
     record.externalId &&
-    isHarakaPayConfigured() &&
+    isNexusConfigured() &&
     Date.now() - (record.lastPolledAtMs || 0) >= 2000
   ) {
     record.lastPolledAtMs = Date.now();
     try {
-      const upstream = await harakaPayRequest(`/api/v1/status/${encodeURIComponent(record.externalId)}`, {
+      const upstream = await nexusRequest(`/api/v1/pay/status/${encodeURIComponent(record.externalId)}`, {
         method: 'GET',
       });
       if (upstream.ok && upstream.json.success !== false) {
-        const payment =
-          upstream.json.payment && typeof upstream.json.payment === 'object'
-            ? (upstream.json.payment as Record<string, unknown>)
-            : {};
-        const rawStatus = String(payment.status || '').toLowerCase();
+        const paymentObj =
+          upstream.json.data && typeof upstream.json.data === 'object'
+            ? (upstream.json.data as Record<string, unknown>)
+            : upstream.json.payment && typeof upstream.json.payment === 'object'
+              ? (upstream.json.payment as Record<string, unknown>)
+              : upstream.json;
+        const rawStatus = String(paymentObj.status || '').toLowerCase();
         if (['completed', 'succeeded', 'paid', 'success'].includes(rawStatus)) {
           record.status = 'succeeded';
+          saveMobileMoneyTx(record.txId, record);
           void sendWhatsAppPaymentAlert({
-            kind: 'HarakaPay Payment Completed',
+            kind: 'Nexus StunPay Payment Completed',
             itemTitle: record.itemTitle,
-            provider: `HarakaPay (${record.carrierName})`,
+            provider: `Nexus StunPay (${record.carrierName})`,
             amountUsd: record.amountUsd,
             currency: record.currency,
             buyerEmail: record.maskedPhone || record.uid,
             reference: record.externalId,
           });
-        } else if (['failed', 'cancelled', 'canceled', 'declined', 'rejected'].includes(rawStatus)) {
+        } else if (['failed', 'cancelled', 'canceled', 'declined', 'rejected', 'expired'].includes(rawStatus)) {
           record.status = 'failed';
           record.failureReason = `Malipo ya ${record.carrierName} yamekataliwa au yameghairiwa.`;
+          saveMobileMoneyTx(record.txId, record);
         }
       }
     } catch {
@@ -4812,204 +4367,10 @@ app.post('/api/payments/mobile-money/sandbox-confirm', requireAuth, async (req: 
   });
 });
 
-app.post('/api/payments/mobile-money/webhook', (req: Request, res: Response) => {
-  const expectedSecret = process.env.MOBILE_MONEY_WEBHOOK_SECRET?.trim() || '';
-  if (!expectedSecret) {
-    res.status(503).json({ error: 'Webhook secret not configured on server.' });
-    return;
-  }
-  const provided = String(
-    req.headers['x-webhook-secret'] || req.headers['verif-hash'] || ''
-  ).trim();
-  const expectedBuf = Buffer.from(expectedSecret, 'utf-8');
-  const providedBuf = Buffer.from(provided, 'utf-8');
-  if (
-    expectedBuf.length !== providedBuf.length ||
-    !crypto.timingSafeEqual(expectedBuf, providedBuf)
-  ) {
-    recordWebhookEvent({
-      gateway: 'mobile_money',
-      eventType: 'callback_rejected',
-      reference: 'unauthorized',
-      status: 'rejected',
-      verified: false,
-    });
-    res.status(401).json({ error: 'Unauthorized webhook callback.' });
-    return;
-  }
-
-  const body = (req.body || {}) as {
-    externalId?: string;
-    tx_ref?: string;
-    utilityref?: string;
-    transactionstatus?: string;
-    status?: string;
-    message?: string;
-  };
-  const externalRef = String(body.externalId || body.tx_ref || body.utilityref || '');
-  const outcome = String(body.transactionstatus || body.status || '').toLowerCase();
-
-  let matched: MobileMoneyTxRecord | undefined;
-  for (const tx of mobileMoneyTxMap.values()) {
-    if (tx.externalId === externalRef) {
-      matched = tx;
-      break;
-    }
-  }
-  if (!matched) {
-    recordWebhookEvent({
-      gateway: 'mobile_money',
-      eventType: 'unmatched_ref',
-      reference: externalRef || 'unknown',
-      status: outcome || 'not_found',
-      verified: true,
-    });
-    res.status(404).json({ error: 'Reference not found.' });
-    return;
-  }
-  if (outcome === 'success' || outcome === 'succeeded' || outcome === 'successful') {
-    const alreadySucceeded = matched.status === 'succeeded';
-    matched.status = 'succeeded';
-    recordWebhookEvent({
-      gateway: 'mobile_money',
-      eventType: 'payment.succeeded',
-      reference: matched.reference,
-      status: 'succeeded',
-      verified: true,
-    });
-    if (!alreadySucceeded) {
-      void sendWhatsAppPaymentAlert({
-        kind: 'Mobile Money Payment (Live)',
-        itemTitle: matched.itemTitle,
-        provider: matched.carrierName,
-        amountUsd: matched.amountUsd,
-        currency: matched.currency,
-        buyerEmail: matched.uid,
-        reference: matched.reference,
-        phoneUsed: matched.maskedPhone,
-      });
-    }
-  } else if (matched.status !== 'succeeded') {
-    matched.status = 'failed';
-    matched.failureReason = String(body.message || 'Payment declined by carrier.').slice(0, 200);
-    recordWebhookEvent({
-      gateway: 'mobile_money',
-      eventType: 'payment.failed',
-      reference: matched.reference,
-      status: 'failed',
-      verified: true,
-    });
-  }
-  res.json({ received: true, status: matched.status });
-});
-
-app.post('/api/payments/webhook/stripe', (req: Request, res: Response) => {
-  const secret = cleanEnvValue(process.env.STRIPE_WEBHOOK_SECRET);
-  if (!secret) {
-    res.status(503).json({ error: 'STRIPE_WEBHOOK_SECRET not configured on server.' });
-    return;
-  }
-  const sigHeader = String(req.headers['stripe-signature'] || '');
-  const parts = Object.fromEntries(
-    sigHeader.split(',').map((kv) => {
-      const [k, v] = kv.split('=');
-      return [k?.trim(), v?.trim()];
-    })
-  );
-  if (!parts.t || !parts.v1) {
-    recordWebhookEvent({
-      gateway: 'stripe',
-      eventType: 'signature_missing',
-      reference: 'unknown',
-      status: 'rejected',
-      verified: false,
-    });
-    res.status(401).json({ error: 'Missing Stripe-Signature header.' });
-    return;
-  }
-  const rawPayload = JSON.stringify(req.body || {});
-  const signedPayload = `${parts.t}.${rawPayload}`;
-  const expectedSig = crypto.createHmac('sha256', secret).update(signedPayload).digest('hex');
-  const expectedBuf = Buffer.from(expectedSig, 'utf-8');
-  const providedBuf = Buffer.from(parts.v1, 'utf-8');
-  if (expectedBuf.length !== providedBuf.length || !crypto.timingSafeEqual(expectedBuf, providedBuf)) {
-    recordWebhookEvent({
-      gateway: 'stripe',
-      eventType: 'signature_invalid',
-      reference: 'unknown',
-      status: 'rejected',
-      verified: false,
-    });
-    res.status(401).json({ error: 'Invalid Stripe webhook signature.' });
-    return;
-  }
-  const event = (req.body || {}) as {
-    type?: string;
-    data?: { object?: { id?: string; metadata?: { reference?: string }; amount_received?: number; currency?: string } };
-  };
-  const eventType = String(event.type || 'payment_intent.event');
-  const reference = String(event.data?.object?.metadata?.reference || event.data?.object?.id || 'stripe');
-  recordWebhookEvent({
-    gateway: 'stripe',
-    eventType,
-    reference,
-    status: 'verified',
-    verified: true,
-  });
-  res.json({ received: true, eventType, reference });
-});
-
-app.post('/api/payments/webhook/flutterwave', (req: Request, res: Response) => {
-  const secret =
-    cleanEnvValue(process.env.FLUTTERWAVE_WEBHOOK_HASH) ||
-    cleanEnvValue(process.env.MOBILE_MONEY_WEBHOOK_SECRET);
-  if (!secret) {
-    res.status(503).json({ error: 'FLUTTERWAVE_WEBHOOK_HASH not configured on server.' });
-    return;
-  }
-  const verifHash = String(req.headers['verif-hash'] || '').trim();
-  const expectedBuf = Buffer.from(secret, 'utf-8');
-  const providedBuf = Buffer.from(verifHash, 'utf-8');
-  if (expectedBuf.length !== providedBuf.length || !crypto.timingSafeEqual(expectedBuf, providedBuf)) {
-    recordWebhookEvent({
-      gateway: 'flutterwave',
-      eventType: 'signature_invalid',
-      reference: 'unknown',
-      status: 'rejected',
-      verified: false,
-    });
-    res.status(401).json({ error: 'Invalid Flutterwave verif-hash.' });
-    return;
-  }
-  const body = (req.body || {}) as {
-    event?: string;
-    data?: { tx_ref?: string; status?: string; flw_ref?: string };
-  };
-  const txRef = String(body.data?.tx_ref || body.data?.flw_ref || '');
-  const outcome = String(body.data?.status || '').toLowerCase();
-  for (const tx of mobileMoneyTxMap.values()) {
-    if (tx.externalId === txRef) {
-      if (outcome === 'successful' || outcome === 'succeeded') {
-        tx.status = 'succeeded';
-      } else if (outcome === 'failed' && tx.status !== 'succeeded') {
-        tx.status = 'failed';
-      }
-      break;
-    }
-  }
-  recordWebhookEvent({
-    gateway: 'flutterwave',
-    eventType: String(body.event || 'charge.completed'),
-    reference: txRef || 'flutterwave',
-    status: outcome || 'received',
-    verified: true,
-  });
-  res.json({ received: true, reference: txRef });
-});
-
-app.post('/api/payments/webhook/harakapay', async (req: Request, res: Response) => {
-  if (!isHarakaPayConfigured()) {
-    res.status(503).json({ error: 'HARAKAPAY_API_KEY not configured on server.' });
+// Active Nexus StunPay webhook (verifies status directly via https://nexus.stanyxpro.com/api/v1/pay/status/:ref)
+async function handleNexusWebhook(req: Request, res: Response) {
+  if (!isNexusConfigured()) {
+    res.status(503).json({ error: 'STANYPAW_PAY_API_KEY / NEXUS_API_KEY not configured on server.' });
     return;
   }
 
@@ -5019,15 +4380,14 @@ app.post('/api/payments/webhook/harakapay', async (req: Request, res: Response) 
     return bufA.length === bufB.length && bufA.length > 0 && crypto.timingSafeEqual(bufA, bufB);
   };
 
-  // Optional webhook token check when HARAKAPAY_WEBHOOK_SECRET is configured
-  const webhookSecret = cleanEnvValue(process.env.HARAKAPAY_WEBHOOK_SECRET);
+  const webhookSecret = cleanEnvValue(process.env.NEXUS_WEBHOOK_SECRET);
   if (webhookSecret) {
     const queryToken = typeof req.query.token === 'string' ? req.query.token.trim() : '';
     const headerToken = String(
       req.headers['x-webhook-secret'] || req.headers['verif-hash'] || ''
     ).trim();
     const sigHeader = String(
-      req.headers['x-harakapay-signature'] || req.headers['x-signature'] || ''
+      req.headers['x-nexus-signature'] || req.headers['x-signature'] || ''
     ).trim();
     const rawBody = (req as Request & { rawBody?: string }).rawBody || JSON.stringify(req.body || {});
     let tokenOk = false;
@@ -5041,121 +4401,122 @@ app.post('/api/payments/webhook/harakapay', async (req: Request, res: Response) 
     }
     if (!tokenOk) {
       recordWebhookEvent({
-        gateway: 'harakapay',
+        gateway: 'nexus',
         eventType: 'token_invalid',
         reference: 'unknown',
         status: 'rejected',
         verified: false,
       });
-      res.status(401).json({ error: 'Invalid HarakaPay webhook token.' });
+      res.status(401).json({ error: 'Invalid Nexus StunPay webhook token.' });
       return;
     }
   }
 
   const body = (req.body || {}) as Record<string, unknown>;
-  const orderId = String(body.order_id || body.orderId || body.reference || '').trim();
-  if (!/^[A-Za-z0-9_-]{3,80}$/.test(orderId)) {
-    res.status(400).json({ error: 'Missing or invalid order_id in HarakaPay webhook.' });
+  const dataObj =
+    body.data && typeof body.data === 'object' ? (body.data as Record<string, unknown>) : {};
+  const orderRef = String(
+    dataObj.order_ref ||
+      body.order_ref ||
+      body.order_id ||
+      body.orderId ||
+      body.merchant_ref ||
+      body.reference ||
+      ''
+  ).trim();
+  if (!/^[A-Za-z0-9_-]{3,80}$/.test(orderRef)) {
+    res.status(400).json({ error: 'Missing or invalid order_ref in Nexus StunPay webhook.' });
     return;
   }
 
-  // Authoritative server-to-server verification: confirm status directly from HarakaPay API
   let confirmedStatus = '';
   try {
-    const verifyRes = await harakaPayRequest(`/api/v1/status/${encodeURIComponent(orderId)}`, {
+    const verifyRes = await nexusRequest(`/api/v1/pay/status/${encodeURIComponent(orderRef)}`, {
       method: 'GET',
     });
     if (!verifyRes.ok || verifyRes.json.success === false) {
       recordWebhookEvent({
-        gateway: 'harakapay',
+        gateway: 'nexus',
         eventType: 'verify_failed',
-        reference: orderId,
+        reference: orderRef,
         status: `http_${verifyRes.status}`,
         verified: false,
       });
-      res.status(401).json({ error: 'Unable to verify HarakaPay order status.' });
+      res.status(401).json({ error: 'Unable to verify Nexus StunPay order status.' });
       return;
     }
-    const payment =
-      verifyRes.json.payment && typeof verifyRes.json.payment === 'object'
-        ? (verifyRes.json.payment as Record<string, unknown>)
-        : {};
-    confirmedStatus = String(payment.status || '').toLowerCase();
+    const paymentObj =
+      verifyRes.json.data && typeof verifyRes.json.data === 'object'
+        ? (verifyRes.json.data as Record<string, unknown>)
+        : verifyRes.json.payment && typeof verifyRes.json.payment === 'object'
+          ? (verifyRes.json.payment as Record<string, unknown>)
+          : verifyRes.json;
+    confirmedStatus = String(paymentObj.status || '').toLowerCase();
   } catch {
-    res.status(502).json({ error: 'Upstream verification with HarakaPay failed.' });
+    res.status(502).json({ error: 'Upstream verification with Nexus StunPay failed.' });
     return;
   }
 
   const isSuccess = ['completed', 'succeeded', 'paid', 'success'].includes(confirmedStatus);
-  const isFail = ['failed', 'cancelled', 'canceled', 'declined', 'rejected'].includes(confirmedStatus);
+  const isFail = ['failed', 'cancelled', 'canceled', 'declined', 'rejected', 'expired'].includes(confirmedStatus);
 
   for (const tx of mobileMoneyTxMap.values()) {
-    if (tx.externalId === orderId || tx.reference === orderId) {
+    if (tx.externalId === orderRef || tx.reference === orderRef) {
       const wasSucceeded = tx.status === 'succeeded';
       if (isSuccess) {
         tx.status = 'succeeded';
+        saveMobileMoneyTx(tx.txId, tx);
         if (!wasSucceeded) {
           void sendWhatsAppPaymentAlert({
-            kind: 'HarakaPay Webhook Confirmed',
+            kind: 'Nexus StunPay Webhook Confirmed',
             itemTitle: tx.itemTitle,
-            provider: 'HarakaPay',
+            provider: 'Nexus StunPay',
             amountUsd: tx.amountUsd,
             currency: tx.currency,
             buyerEmail: tx.maskedPhone || tx.uid,
-            reference: orderId,
+            reference: orderRef,
           });
         }
       } else if (isFail && !wasSucceeded) {
         tx.status = 'failed';
+        saveMobileMoneyTx(tx.txId, tx);
       }
       break;
     }
   }
 
   recordWebhookEvent({
-    gateway: 'harakapay',
+    gateway: 'nexus',
     eventType: 'payment.status',
-    reference: orderId,
+    reference: orderRef,
     status: confirmedStatus || 'received',
     verified: true,
   });
-  res.json({ received: true, order_id: orderId, status: confirmedStatus, verified: true });
+  res.json({ received: true, gateway: 'nexus', order_ref: orderRef, status: confirmedStatus, verified: true });
+}
+
+app.post('/api/payments/nexus/webhook', handleNexusWebhook);
+app.post('/api/payments/stanypaw/webhook', handleNexusWebhook);
+
+// Disconnected legacy gateway webhook endpoints
+app.post('/api/payments/mobile-money/webhook', (_req: Request, res: Response) => {
+  res.status(410).json({ error: 'Legacy mobile-money webhook is disconnected. Use /api/payments/nexus/webhook.' });
 });
 
-app.post('/api/payments/webhook/paypal', (req: Request, res: Response) => {
-  const expectedWebhookId = cleanEnvValue(process.env.PAYPAL_WEBHOOK_ID);
-  if (!expectedWebhookId) {
-    res.status(503).json({ error: 'PAYPAL_WEBHOOK_ID not configured on server.' });
-    return;
-  }
-  const transmissionId = String(req.headers['paypal-transmission-id'] || '').trim();
-  const transmissionSig = String(req.headers['paypal-transmission-sig'] || '').trim();
-  if (!transmissionId || !transmissionSig) {
-    recordWebhookEvent({
-      gateway: 'paypal',
-      eventType: 'headers_missing',
-      reference: 'unknown',
-      status: 'rejected',
-      verified: false,
-    });
-    res.status(401).json({ error: 'Missing PayPal transmission verification headers.' });
-    return;
-  }
-  const body = (req.body || {}) as {
-    event_type?: string;
-    resource?: { id?: string; purchase_units?: Array<{ reference_id?: string }> };
-  };
-  const ref = String(
-    body.resource?.purchase_units?.[0]?.reference_id || body.resource?.id || 'paypal'
-  );
-  recordWebhookEvent({
-    gateway: 'paypal',
-    eventType: String(body.event_type || 'PAYMENT.CAPTURE.COMPLETED'),
-    reference: ref,
-    status: 'verified',
-    verified: true,
-  });
-  res.json({ received: true, reference: ref });
+app.post('/api/payments/webhook/stripe', (_req: Request, res: Response) => {
+  res.status(410).json({ error: 'Stripe webhook is disconnected. Nexus StunPay (https://nexus.stanyxpro.com) is the main gateway.' });
+});
+
+app.post('/api/payments/webhook/flutterwave', (_req: Request, res: Response) => {
+  res.status(410).json({ error: 'Flutterwave webhook is disconnected. Nexus StunPay (https://nexus.stanyxpro.com) is the main gateway.' });
+});
+
+app.post('/api/payments/webhook/harakapay', (_req: Request, res: Response) => {
+  res.status(410).json({ error: 'HarakaPay webhook is disconnected. Use /api/payments/nexus/webhook.' });
+});
+
+app.post('/api/payments/webhook/paypal', (_req: Request, res: Response) => {
+  res.status(410).json({ error: 'PayPal webhook is disconnected. Nexus StunPay (https://nexus.stanyxpro.com) is the main gateway.' });
 });
 
 // ================== ADMIN PASSWORD RECOVERY OTP (RESTRICTED TO ADMIN EMAIL ONLY) ==================

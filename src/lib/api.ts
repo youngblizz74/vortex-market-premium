@@ -535,7 +535,7 @@ export interface MobileMoneyPushResponse {
   txId: string;
   status: 'pending_pin' | 'succeeded' | 'failed' | 'expired';
   mode: 'live' | 'sandbox';
-  gateway?: 'harakapay' | 'azampay' | 'flutterwave' | 'sandbox';
+  gateway?: 'nexus' | 'harakapay' | 'azampay' | 'flutterwave' | 'sandbox';
   carrierName: string;
   carrierCode?: string;
   maskedPhone: string;
@@ -547,6 +547,61 @@ export interface MobileMoneyPushResponse {
   failureReason?: string;
 }
 
+export interface NexusWalletBalanceResponse {
+  success: boolean;
+  configured: boolean;
+  provider: string;
+  baseUrl: string;
+  walletBalanceTzs: number;
+  walletBalanceUsd: number;
+  totalEarnedTzs: number;
+  totalEarnedUsd: number;
+  minPayoutTzs: number;
+  payoutFeeTzs: number;
+  payoutsCount: number;
+  checkedAt?: string;
+  error?: string;
+}
+
+export async function fetchNexusWalletBalance(): Promise<NexusWalletBalanceResponse> {
+  const headers = await authHeaders();
+  const res = await fetch('/api/payments/nexus/wallet', {
+    method: 'GET',
+    headers,
+  });
+  const data = (await res.json().catch(() => ({}))) as Partial<NexusWalletBalanceResponse>;
+  if (!res.ok || data.success === false) {
+    return {
+      success: false,
+      configured: Boolean(data.configured),
+      provider: data.provider || 'Nexus StunPay',
+      baseUrl: data.baseUrl || 'https://nexus.stanyxpro.com',
+      walletBalanceTzs: typeof data.walletBalanceTzs === 'number' ? data.walletBalanceTzs : 0,
+      walletBalanceUsd: typeof data.walletBalanceUsd === 'number' ? data.walletBalanceUsd : 0,
+      totalEarnedTzs: typeof data.totalEarnedTzs === 'number' ? data.totalEarnedTzs : 0,
+      totalEarnedUsd: typeof data.totalEarnedUsd === 'number' ? data.totalEarnedUsd : 0,
+      minPayoutTzs: typeof data.minPayoutTzs === 'number' ? data.minPayoutTzs : 3500,
+      payoutFeeTzs: typeof data.payoutFeeTzs === 'number' ? data.payoutFeeTzs : 3000,
+      payoutsCount: typeof data.payoutsCount === 'number' ? data.payoutsCount : 0,
+      error: data.error || `HTTP ${res.status}`,
+    };
+  }
+  return {
+    success: true,
+    configured: true,
+    provider: data.provider || 'Nexus StunPay',
+    baseUrl: data.baseUrl || 'https://nexus.stanyxpro.com',
+    walletBalanceTzs: typeof data.walletBalanceTzs === 'number' ? data.walletBalanceTzs : 0,
+    walletBalanceUsd: typeof data.walletBalanceUsd === 'number' ? data.walletBalanceUsd : 0,
+    totalEarnedTzs: typeof data.totalEarnedTzs === 'number' ? data.totalEarnedTzs : 0,
+    totalEarnedUsd: typeof data.totalEarnedUsd === 'number' ? data.totalEarnedUsd : 0,
+    minPayoutTzs: typeof data.minPayoutTzs === 'number' ? data.minPayoutTzs : 3500,
+    payoutFeeTzs: typeof data.payoutFeeTzs === 'number' ? data.payoutFeeTzs : 3000,
+    payoutsCount: typeof data.payoutsCount === 'number' ? data.payoutsCount : 0,
+    checkedAt: data.checkedAt,
+  };
+}
+
 export interface HarakaPayBalanceResponse {
   success: boolean;
   walletBalance: number;
@@ -555,24 +610,12 @@ export interface HarakaPayBalanceResponse {
 }
 
 export async function fetchHarakaPayBalance(): Promise<HarakaPayBalanceResponse> {
-  const headers = await authHeaders();
-  const res = await fetch('/api/payments/harakapay/balance', {
-    method: 'GET',
-    headers,
-  });
-  const data = (await res.json().catch(() => ({}))) as Partial<HarakaPayBalanceResponse>;
-  if (!res.ok || data.success === false) {
-    return {
-      success: false,
-      walletBalance: 0,
-      floatBalance: 0,
-      error: data.error || `HTTP ${res.status}`,
-    };
-  }
+  const wallet = await fetchNexusWalletBalance();
   return {
-    success: true,
-    walletBalance: typeof data.walletBalance === 'number' ? data.walletBalance : 0,
-    floatBalance: typeof data.floatBalance === 'number' ? data.floatBalance : 0,
+    success: wallet.success,
+    walletBalance: wallet.walletBalanceTzs,
+    floatBalance: wallet.totalEarnedTzs,
+    error: wallet.error,
   };
 }
 
@@ -690,10 +733,16 @@ export interface PaymentGatewayEntry {
   label: string;
   live: boolean;
   mode: string;
+  baseUrl?: string;
+  disconnected?: boolean;
 }
 
 export interface AllGatewaysStatus {
+  mainGateway?: string;
+  webhookConfigured?: boolean;
   gateways: {
+    nexus: PaymentGatewayEntry;
+    harakapay?: PaymentGatewayEntry;
     azampay: PaymentGatewayEntry;
     flutterwave: PaymentGatewayEntry;
     stripe: PaymentGatewayEntry;
@@ -751,7 +800,7 @@ export async function sendWhatsAppTestAlert(): Promise<WhatsAppTestAlertResult> 
 
 export interface WebhookLogEntry {
   id: string;
-  gateway: 'stripe' | 'paypal' | 'flutterwave' | 'mobile_money' | 'harakapay';
+  gateway: 'nexus' | 'stripe' | 'paypal' | 'flutterwave' | 'mobile_money' | 'harakapay';
   eventType: string;
   reference: string;
   status: string;
@@ -761,11 +810,12 @@ export interface WebhookLogEntry {
 
 export interface WebhookDiagnosticsStatus {
   webhooks: {
-    harakapay: { endpoint: string; secretConfigured: boolean };
-    mobileMoney: { endpoint: string; secretConfigured: boolean };
-    stripe: { endpoint: string; secretConfigured: boolean };
-    paypal: { endpoint: string; secretConfigured: boolean };
-    flutterwave: { endpoint: string; secretConfigured: boolean };
+    nexus: { endpoint: string; secretConfigured: boolean; disconnected?: boolean };
+    harakapay?: { endpoint: string; secretConfigured: boolean; disconnected?: boolean };
+    mobileMoney?: { endpoint: string; secretConfigured: boolean; disconnected?: boolean };
+    stripe?: { endpoint: string; secretConfigured: boolean; disconnected?: boolean };
+    paypal?: { endpoint: string; secretConfigured: boolean; disconnected?: boolean };
+    flutterwave?: { endpoint: string; secretConfigured: boolean; disconnected?: boolean };
   };
   recentEvents: WebhookLogEntry[];
 }

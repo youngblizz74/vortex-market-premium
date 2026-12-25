@@ -33,7 +33,7 @@ import {
   subscribeLiveRates,
   type LiveFxSnapshot,
 } from '../../lib/exchangeRates';
-import { fetchHarakaPayBalance } from '../../lib/api';
+import { fetchNexusWalletBalance } from '../../lib/api';
 import { CustomSelect } from './CustomSelect';
 
 interface AdminPlatformSettingsPageProps {
@@ -158,73 +158,44 @@ export function AdminPlatformSettingsPage({
       const items: IntegrationCheck[] = [];
       if (gwResp?.gateways) {
         const g = gwResp.gateways;
-        const hpLive = Boolean(g.harakapay?.live);
-        let hpHint = 'Set HARAKAPAY_API_KEY (starts with hpk_) in AI Studio Settings → Secrets.';
-        let hpBadge = hpLive ? 'LIVE' : 'NOT SET';
-        let hpOk = hpLive;
-        if (hpLive) {
-          const bal = await fetchHarakaPayBalance().catch(() => null);
+        const nexusLive = Boolean(g.nexus?.live);
+        let nexusHint = 'Set STANYPAW_PAY_API_KEY or NEXUS_API_KEY in AI Studio Settings → Secrets.';
+        let nexusBadge = nexusLive ? 'MAIN · LIVE' : 'NOT SET';
+        let nexusOk = nexusLive;
+        if (nexusLive) {
+          const bal = await fetchNexusWalletBalance().catch(() => null);
           if (bal?.success) {
-            hpHint = `Live HarakaPay connected · Wallet: TZS ${bal.walletBalance.toLocaleString()} · Float: TZS ${bal.floatBalance.toLocaleString()}`;
+            nexusHint = `Connected to ${bal.baseUrl} · Wallet: TZS ${bal.walletBalanceTzs.toLocaleString()} · Earned: TZS ${bal.totalEarnedTzs.toLocaleString()}`;
           } else if (bal?.error) {
-            hpHint = `Key detected, balance check failed: ${bal.error}`;
-            hpBadge = 'CHECK KEY';
-            hpOk = false;
+            nexusHint = `Key detected, wallet check failed: ${bal.error}`;
+            nexusBadge = 'CHECK KEY';
+            nexusOk = false;
           } else {
-            hpHint = 'Live HarakaPay USSD Push API connected (harakapay.net/api/v1).';
+            nexusHint = 'Live Nexus StunPay API connected (https://nexus.stanyxpro.com).';
           }
         }
         items.push({
-          id: 'harakapay',
-          label: 'HarakaPay API Gateway',
-          live: hpOk,
-          badge: hpBadge,
-          hint: hpHint,
+          id: 'nexus',
+          label: 'Nexus StunPay (Main Gateway)',
+          live: nexusOk,
+          badge: nexusBadge,
+          hint: nexusHint,
         });
         items.push({
-          id: 'azampay',
-          label: 'AzamPay (TZ M-Pesa / Airtel / Mixx)',
-          live: Boolean(g.azampay?.live),
-          badge: g.azampay?.live ? 'LIVE' : 'SANDBOX',
-          hint: g.azampay?.live
-            ? 'Ready for live mobile money STK Push.'
-            : 'Set AZAMPAY_APP_NAME, AZAMPAY_CLIENT_ID & AZAMPAY_CLIENT_SECRET.',
-        });
-        items.push({
-          id: 'flutterwave',
-          label: 'Flutterwave (Regional Mobile Money)',
-          live: Boolean(g.flutterwave?.live),
-          badge: g.flutterwave?.live ? 'LIVE' : 'SANDBOX',
-          hint: g.flutterwave?.live
-            ? 'Live African mobile money enabled.'
-            : 'Set FLUTTERWAVE_SECRET_KEY in Secrets.',
-        });
-        items.push({
-          id: 'stripe',
-          label: 'Stripe (Cards & Wallets)',
-          live: Boolean(g.stripe?.live),
-          badge: g.stripe?.live ? 'LIVE' : 'SANDBOX',
-          hint: g.stripe?.live
-            ? 'Live card checkout active.'
-            : 'Set STRIPE_SECRET_KEY in Secrets.',
-        });
-        items.push({
-          id: 'paypal',
-          label: 'PayPal Express',
-          live: Boolean(g.paypal?.live),
-          badge: g.paypal?.live ? 'LIVE' : 'SANDBOX',
-          hint: g.paypal?.live
-            ? 'Live PayPal checkout active.'
-            : 'Set PAYPAL_CLIENT_ID & PAYPAL_CLIENT_SECRET.',
+          id: 'legacy_disconnected',
+          label: 'HarakaPay / AzamPay / Flutterwave / Stripe / PayPal',
+          live: false,
+          badge: 'DISCONNECTED',
+          hint: 'All third-party gateways are permanently disconnected. Payments run exclusively via https://nexus.stanyxpro.com.',
         });
         items.push({
           id: 'webhook',
-          label: 'Payment Webhook Verification',
+          label: 'Nexus Webhook Verification',
           live: Boolean(gwResp.webhookConfigured),
-          badge: gwResp.webhookConfigured ? 'PROTECTED' : 'NOT SET',
+          badge: gwResp.webhookConfigured ? 'PROTECTED' : 'OPTIONAL',
           hint: gwResp.webhookConfigured
-            ? 'Signed carrier callbacks verified.'
-            : 'Set MOBILE_MONEY_WEBHOOK_SECRET in Secrets.',
+            ? 'Signed Nexus StunPay callbacks verified.'
+            : 'Optional: set NEXUS_WEBHOOK_SECRET in Secrets for signed callbacks.',
         });
         items.push({
           id: 'whatsapp',
@@ -717,7 +688,7 @@ export function AdminPlatformSettingsPage({
           )}
         </div>
 
-        {/* One-Click Copy: Base URL & HarakaPay Webhook URL */}
+        {/* One-Click Copy: Base URL & Nexus StunPay Webhook URL */}
         <div className="pt-4 border-t border-white/10 grid grid-cols-1 lg:grid-cols-3 gap-3">
           {[
             {
@@ -726,17 +697,17 @@ export function AdminPlatformSettingsPage({
               value: typeof window !== 'undefined' ? window.location.origin : '',
             },
             {
-              key: 'hp_webhook',
-              label: 'HarakaPay Webhook URL',
+              key: 'nexus_webhook',
+              label: 'Nexus StunPay Webhook URL',
               value:
                 typeof window !== 'undefined'
-                  ? `${window.location.origin}/api/payments/webhook/harakapay`
-                  : '/api/payments/webhook/harakapay',
+                  ? `${window.location.origin}/api/payments/nexus/webhook`
+                  : '/api/payments/nexus/webhook',
             },
             {
-              key: 'hp_base',
-              label: 'HarakaPay API Base URL',
-              value: 'https://harakapay.net',
+              key: 'nexus_base',
+              label: 'Nexus StunPay API Base URL',
+              value: 'https://nexus.stanyxpro.com',
             },
           ].map((entry) => {
             const isCopied = copiedKey === entry.key;

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   Wallet,
   Users,
@@ -16,10 +16,13 @@ import {
   ArrowUpRight,
   Sliders,
   Crown,
+  RefreshCw,
+  Landmark,
 } from 'lucide-react';
 import type { AppEntry, UserPrivate } from '../../types/marketplace';
 import { CURRENCY_MAP, formatMoney, type CurrencyCode } from '../../lib/platformSettings';
 import { isAdminAccount } from '../../lib/vipEngine';
+import { fetchNexusWalletBalance, type NexusWalletBalanceResponse } from '../../lib/api';
 
 interface AdminHomeTabProps {
   allApps: AppEntry[];
@@ -37,6 +40,27 @@ export function AdminHomeTab({
   onNavigateTab,
 }: AdminHomeTabProps) {
   const currency = CURRENCY_MAP[currencyCode] || CURRENCY_MAP.USD;
+  const [nexusWallet, setNexusWallet] = useState<NexusWalletBalanceResponse | null>(null);
+  const [loadingWallet, setLoadingWallet] = useState(true);
+
+  const loadNexusWallet = useCallback(async () => {
+    setLoadingWallet(true);
+    try {
+      const data = await fetchNexusWalletBalance();
+      setNexusWallet(data);
+    } finally {
+      setLoadingWallet(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadNexusWallet();
+    const interval = window.setInterval(() => {
+      void loadNexusWallet();
+    }, 60_000);
+    return () => window.clearInterval(interval);
+  }, [loadNexusWallet]);
+
   const totalIncomeUsd = allApps.reduce((sum, a) => sum + (a.priceUsd || 0) * (a.downloadCount || 0), 0);
   const platformFeeUsd = totalIncomeUsd * (defaultCommissionPct / 100);
   const adminUsers = users.filter((u) => isAdminAccount(u));
@@ -72,33 +96,137 @@ export function AdminHomeTab({
 
   return (
     <div className="space-y-6">
-      {/* Big Income Card */}
-      <div className="rounded-2xl bg-gradient-to-br from-[#1C2029] via-[#161B22] to-[#1F1B12] border border-amber-400/30 p-5 sm:p-6 shadow-xl relative overflow-hidden">
-        <div className="absolute top-0 right-0 w-64 h-64 bg-amber-400/5 rounded-full blur-3xl pointer-events-none" />
-        <div className="relative flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-          <div className="min-w-0">
-            <p className="text-xs font-bold text-amber-400 uppercase tracking-widest flex items-center gap-1.5">
-              <Wallet className="w-4 h-4 shrink-0" />
-              Total Marketplace Revenue ({currency.code})
-            </p>
-            <h2 className="text-2xl sm:text-4xl font-extrabold text-white font-mono-nums mt-1 break-words">
-              {formatMoney(totalIncomeUsd, currencyCode)}
-            </h2>
-            <p className="text-xs text-[#9CA3AF] mt-1">
-              Estimated platform share ({defaultCommissionPct}%):{' '}
-              <span className="text-emerald-400 font-mono font-semibold">
-                {formatMoney(platformFeeUsd, currencyCode)}
-              </span>
-            </p>
-          </div>
-          <div className="flex items-center gap-2 bg-amber-400/10 border border-amber-400/30 px-4 py-2.5 rounded-xl shrink-0">
-            <TrendingUp className="w-5 h-5 text-amber-400 shrink-0" />
-            <div>
-              <p className="text-[10px] text-[#9CA3AF]">Active Currency</p>
-              <p className="text-xs font-bold text-amber-300">
-                {currency.name} ({currency.symbol})
+      {/* Executive Wallet & Revenue Hero Grid */}
+      <div className="grid grid-cols-1 xl:grid-cols-2 gap-4 sm:gap-5">
+        {/* Live Nexus StunPay Wallet Card */}
+        <div className="rounded-2xl bg-gradient-to-br from-[#0F241E] via-[#131922] to-[#12161E] border border-emerald-400/35 p-5 sm:p-6 shadow-xl relative overflow-hidden flex flex-col justify-between gap-4">
+          <div className="absolute top-0 right-0 w-56 h-56 bg-emerald-400/10 rounded-full blur-3xl pointer-events-none" />
+          <div className="relative flex flex-wrap items-start justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-xs font-bold text-emerald-400 uppercase tracking-widest flex items-center gap-1.5">
+                <Landmark className="w-4 h-4 shrink-0" />
+                Nexus StunPay Wallet · nexus.stanyxpro.com
+              </p>
+              <div className="flex flex-wrap items-baseline gap-2.5 mt-1.5">
+                <h2 className="text-2xl sm:text-4xl font-extrabold text-white font-mono-nums break-words">
+                  {loadingWallet && !nexusWallet
+                    ? 'Loading…'
+                    : `TZS ${(nexusWallet?.walletBalanceTzs ?? 0).toLocaleString()}`}
+                </h2>
+                {nexusWallet && (
+                  <span className="text-xs font-mono font-semibold text-emerald-300/90">
+                    ({currencyCode === 'TZS'
+                      ? `$${nexusWallet.walletBalanceUsd.toFixed(2)} USD`
+                      : formatMoney(nexusWallet.walletBalanceUsd, currencyCode)})
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-[#9CA3AF] mt-1">
+                {nexusWallet?.success ? (
+                  <>
+                    Total earned:{' '}
+                    <span className="text-white font-mono font-semibold">
+                      TZS {nexusWallet.totalEarnedTzs.toLocaleString()}
+                    </span>{' '}
+                    · Min payout TZS {nexusWallet.minPayoutTzs.toLocaleString()} · Fee TZS{' '}
+                    {nexusWallet.payoutFeeTzs.toLocaleString()}
+                  </>
+                ) : nexusWallet && !nexusWallet.configured ? (
+                  <span className="text-amber-300">
+                    {nexusWallet.error || 'Set STANYPAW_PAY_API_KEY or NEXUS_API_KEY in Settings → Secrets.'}
+                  </span>
+                ) : nexusWallet?.error ? (
+                  <span className="text-rose-300">{nexusWallet.error}</span>
+                ) : (
+                  'Syncing live balance from https://nexus.stanyxpro.com…'
+                )}
               </p>
             </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <span
+                className={`px-2.5 py-1 rounded-lg border text-[10px] font-bold uppercase tracking-wider ${
+                  nexusWallet?.success
+                    ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                    : nexusWallet?.configured === false
+                      ? 'bg-amber-500/15 border-amber-500/35 text-amber-300'
+                      : 'bg-white/5 border-white/10 text-[#9CA3AF]'
+                }`}
+              >
+                {nexusWallet?.success
+                  ? 'Main Gateway Live'
+                  : nexusWallet?.configured === false
+                    ? 'Key Needed'
+                    : loadingWallet
+                      ? 'Checking'
+                      : 'Offline'}
+              </span>
+              <button
+                type="button"
+                onClick={() => void loadNexusWallet()}
+                disabled={loadingWallet}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-xs font-semibold text-emerald-200 transition-colors disabled:opacity-50"
+                title="Refresh Nexus StunPay Wallet Balance"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loadingWallet ? 'animate-spin' : ''}`} />
+                Refresh
+              </button>
+            </div>
+          </div>
+
+          <div className="relative pt-3 border-t border-white/10 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#9CA3AF]">
+            <span>
+              Provider: <strong className="text-white">{nexusWallet?.provider || 'Stanypaw Pay Tanzania'}</strong>
+            </span>
+            <span>
+              Payouts recorded: <strong className="text-emerald-300 font-mono">{nexusWallet?.payoutsCount ?? 0}</strong>
+              {nexusWallet?.checkedAt && (
+                <> · Updated {new Date(nexusWallet.checkedAt).toLocaleTimeString()}</>
+              )}
+            </span>
+          </div>
+        </div>
+
+        {/* Big Income Card */}
+        <div className="rounded-2xl bg-gradient-to-br from-[#1C2029] via-[#161B22] to-[#1F1B12] border border-amber-400/30 p-5 sm:p-6 shadow-xl relative overflow-hidden flex flex-col justify-between gap-4">
+          <div className="absolute top-0 right-0 w-64 h-64 bg-amber-400/5 rounded-full blur-3xl pointer-events-none" />
+          <div className="relative flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+            <div className="min-w-0">
+              <p className="text-xs font-bold text-amber-400 uppercase tracking-widest flex items-center gap-1.5">
+                <Wallet className="w-4 h-4 shrink-0" />
+                Total Marketplace Revenue ({currency.code})
+              </p>
+              <h2 className="text-2xl sm:text-4xl font-extrabold text-white font-mono-nums mt-1 break-words">
+                {formatMoney(totalIncomeUsd, currencyCode)}
+              </h2>
+              <p className="text-xs text-[#9CA3AF] mt-1">
+                Estimated platform share ({defaultCommissionPct}%):{' '}
+                <span className="text-emerald-400 font-mono font-semibold">
+                  {formatMoney(platformFeeUsd, currencyCode)}
+                </span>
+              </p>
+            </div>
+            <div className="flex items-center gap-2 bg-amber-400/10 border border-amber-400/30 px-4 py-2.5 rounded-xl shrink-0">
+              <TrendingUp className="w-5 h-5 text-amber-400 shrink-0" />
+              <div>
+                <p className="text-[10px] text-[#9CA3AF]">Active Currency</p>
+                <p className="text-xs font-bold text-amber-300">
+                  {currency.name} ({currency.symbol})
+                </p>
+              </div>
+            </div>
+          </div>
+          <div className="relative pt-3 border-t border-white/10 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#9CA3AF]">
+            <span>All other gateways disconnected · Exclusive to Nexus StunPay</span>
+            {onNavigateTab && (
+              <button
+                type="button"
+                onClick={() => onNavigateTab('settings')}
+                className="text-amber-300 hover:text-amber-200 font-semibold inline-flex items-center gap-1"
+              >
+                Gateway Settings <ArrowUpRight className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
         </div>
       </div>

@@ -360,22 +360,22 @@ export function AdminDashboardView({
             </div>
           </div>
 
-          {/* All Payment Methods Gateway Status */}
+          {/* Main Payment Gateway Status */}
           {allGateways && (
             <div className="p-5 bg-[#171A22] border border-white/[0.07] rounded-2xl space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="text-sm font-semibold text-[#F3F4F6]">Payment Gateways (All Methods)</h2>
+                <h2 className="text-sm font-semibold text-[#F3F4F6]">Payment Gateways (Nexus StunPay Main)</h2>
                 <span className="text-[11px] text-[#9CA3AF]">
-                  Unconfigured gateways run safely in Sandbox mode with instant fallback
+                  Payments route exclusively through https://nexus.stanyxpro.com
                 </span>
               </div>
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
                 {[
+                  allGateways.gateways.nexus,
                   allGateways.gateways.azampay,
                   allGateways.gateways.flutterwave,
                   allGateways.gateways.stripe,
                   allGateways.gateways.paypal,
-                  allGateways.gateways.bankCrypto,
                 ].map((gw) => (
                   <div
                     key={gw.label}
@@ -384,10 +384,14 @@ export function AdminDashboardView({
                     <p className="text-[11px] text-[#9CA3AF] truncate">{gw.label}</p>
                     <p
                       className={`text-xs font-semibold ${
-                        gw.live ? 'text-[#4ADE80]' : 'text-[#FBBF24]'
+                        gw.disconnected
+                          ? 'text-zinc-500'
+                          : gw.live
+                            ? 'text-[#4ADE80]'
+                            : 'text-[#FBBF24]'
                       }`}
                     >
-                      {gw.live ? 'Live API' : gw.mode === 'manual_ref' ? 'Ref Ready' : 'Sandbox'}
+                      {gw.disconnected ? 'Disconnected' : gw.live ? 'Main Live API' : 'Key Needed'}
                     </p>
                   </div>
                 ))}

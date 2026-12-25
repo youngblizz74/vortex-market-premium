@@ -5,6 +5,7 @@ import {
   getDoc,
   getDocs,
   limit,
+  onSnapshot,
   orderBy,
   query,
   runTransaction,
@@ -886,14 +887,52 @@ export async function createVipSupportTicket(params: {
 }
 
 export async function fetchDeveloperVipOrders(developerOwnerUid: string): Promise<VipOrder[]> {
+  if (!developerOwnerUid) return [];
   try {
     const snap = await getDocs(
-      query(collection(db, 'vipOrders'), where('developerOwnerUid', '==', developerOwnerUid), limit(50))
+      query(collection(db, 'vipOrders'), where('developerOwnerUid', '==', developerOwnerUid), limit(500))
     );
-    return snap.docs.map((d) => d.data() as VipOrder);
+    const list = snap.docs.map((d) => d.data() as VipOrder);
+    list.sort((a, b) => {
+      const timeA = (a.createdAt as { toMillis?: () => number } | undefined)?.toMillis?.() || 0;
+      const timeB = (b.createdAt as { toMillis?: () => number } | undefined)?.toMillis?.() || 0;
+      return timeB - timeA;
+    });
+    return list;
   } catch {
     return [];
   }
+}
+
+export function subscribeToDeveloperVipOrders(
+  developerOwnerUid: string,
+  onUpdate: (orders: VipOrder[]) => void
+): () => void {
+  if (!developerOwnerUid) {
+    onUpdate([]);
+    return () => {};
+  }
+  const q = query(
+    collection(db, 'vipOrders'),
+    where('developerOwnerUid', '==', developerOwnerUid),
+    limit(500)
+  );
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const list = snapshot.docs.map((d) => d.data() as VipOrder);
+      list.sort((a, b) => {
+        const timeA = (a.createdAt as { toMillis?: () => number } | undefined)?.toMillis?.() || 0;
+        const timeB = (b.createdAt as { toMillis?: () => number } | undefined)?.toMillis?.() || 0;
+        return timeB - timeA;
+      });
+      onUpdate(list);
+    },
+    (err) => {
+      console.warn('Failed to subscribe to developer orders:', err);
+      onUpdate([]);
+    }
+  );
 }
 
 export async function adminFetchAllVipOrders(): Promise<VipOrder[]> {

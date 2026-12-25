@@ -10,6 +10,8 @@ import {
   Zap,
 } from 'lucide-react';
 import type { SellerPayout } from '../../types/marketplace';
+import { usePreferences } from '../../contexts/PreferencesContext';
+import { USD_TO_TZS_RATE } from '../../lib/payoutService';
 
 interface PayoutLedgerProps {
   payouts: SellerPayout[];
@@ -28,6 +30,7 @@ export function PayoutLedger({
   onRequestNewPayout,
   canRequest,
 }: PayoutLedgerProps) {
+  const { formatPrice, currency } = usePreferences();
   const getStatusBadge = (p: SellerPayout) => {
     switch (p.status) {
       case 'completed':
@@ -118,11 +121,22 @@ export function PayoutLedger({
           </div>
           <p className="text-xs text-[#8E8E93] flex flex-wrap items-center gap-x-3 gap-y-1 tabular-nums">
             <span>
-              Withdrawable: <strong className="text-emerald-400 font-mono">${availableBalanceUsd.toFixed(2)}</strong>
+              Withdrawable:{' '}
+              <strong className="text-emerald-400 font-mono">
+                {formatPrice(availableBalanceUsd)}
+              </strong>
+              {currency !== 'TZS' && (
+                <span className="text-[#9CA3AF] ml-1">
+                  ({Math.round(availableBalanceUsd * USD_TO_TZS_RATE).toLocaleString()} TZS)
+                </span>
+              )}
             </span>
             <span className="inline-flex items-center gap-1">
               <ShieldCheck className="w-3 h-3 text-blue-400" />
-              24h Escrow Hold: <strong className="text-blue-300 font-mono">${escrowHoldUsd.toFixed(2)}</strong>
+              24h Escrow Hold:{' '}
+              <strong className="text-blue-300 font-mono">
+                {formatPrice(escrowHoldUsd)}
+              </strong>
             </span>
           </p>
         </div>

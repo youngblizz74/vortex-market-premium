@@ -239,20 +239,21 @@ export function usePaymentMethodsManager() {
       if (!idOrProvider) return false;
       if (disabledSet.has(idOrProvider)) return true;
 
-      // Find by providerValue match
+      // Find by id, providerValue, or shortName match
       const matched = getAllMarketplacePaymentMethods().find(
         (m) =>
           m.id === idOrProvider ||
           m.providerValue.toLowerCase() === idOrProvider.toLowerCase() ||
           m.shortName.toLowerCase() === idOrProvider.toLowerCase()
       );
-      if (matched && disabledSet.has(matched.id)) {
+      if (matched && (matched.disconnected || disabledSet.has(matched.id))) {
         return true;
       }
 
-      // If checking 'mobile_money', check if ALL mobile money carriers are disabled
+      // If checking 'mobile_money', check if ALL active TZ mobile money carriers are disabled
       if (idOrProvider === 'mobile_money' || idOrProvider.toLowerCase().includes('mobile money')) {
-        const allCarriersDisabled = MOBILE_MONEY_METHODS.every((c) => disabledSet.has(c.id));
+        const activePool = MOBILE_MONEY_METHODS.filter((c) => !c.disconnected);
+        const allCarriersDisabled = activePool.every((c) => disabledSet.has(c.id));
         if (allCarriersDisabled || disabledSet.has('mobile_money')) {
           return true;
         }
@@ -265,6 +266,8 @@ export function usePaymentMethodsManager() {
 
   const toggleMethod = useCallback(
     async (methodId: string) => {
+      const target = getAllMarketplacePaymentMethods().find((m) => m.id === methodId);
+      if (target?.disconnected) return;
       setIsSyncing(true);
       setError('');
       try {
@@ -281,6 +284,8 @@ export function usePaymentMethodsManager() {
 
   const setMethodEnabled = useCallback(
     async (methodId: string, enabled: boolean) => {
+      const target = getAllMarketplacePaymentMethods().find((m) => m.id === methodId);
+      if (target?.disconnected && enabled) return;
       setIsSyncing(true);
       setError('');
       try {
@@ -309,19 +314,24 @@ export function usePaymentMethodsManager() {
   }, []);
 
   const allMethods = useMemo(() => {
-    return getAllMarketplacePaymentMethods().map((method) => ({
-      ...method,
-      enabled: !disabledSet.has(method.id),
-      disabled: disabledSet.has(method.id),
-    }));
+    return getAllMarketplacePaymentMethods().map((method) => {
+      const isDisconnected = Boolean(method.disconnected);
+      const isDisabled = isDisconnected || disabledSet.has(method.id);
+      return {
+        ...method,
+        enabled: !isDisabled,
+        disabled: isDisabled,
+        disconnected: isDisconnected,
+      };
+    });
   }, [disabledSet]);
 
   const activeMethods = useMemo(() => {
-    return DEFAULT_PAYMENT_METHODS.filter((m) => !isMethodDisabled(m.id));
+    return DEFAULT_PAYMENT_METHODS.filter((m) => !m.disconnected && !isMethodDisabled(m.id));
   }, [isMethodDisabled]);
 
   const activeCarriers = useMemo(() => {
-    return MOBILE_MONEY_METHODS.filter((c) => !disabledSet.has(c.id));
+    return MOBILE_MONEY_METHODS.filter((c) => !c.disconnected && !disabledSet.has(c.id));
   }, [disabledSet]);
 
   const counts = useMemo(() => {

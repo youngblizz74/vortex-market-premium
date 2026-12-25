@@ -51,6 +51,7 @@ import {
   isCardProvider,
   isGoogleOneTapEnabled,
   isMobileMoneyProvider,
+  isNexusGatewayProvider,
   MOBILE_MONEY_METHODS,
   setGoogleOneTapChoice,
   type PaymentMethodOption,
@@ -300,6 +301,8 @@ export function SubscriptionBentoShell({
     findPaymentMethodOption(paymentMethods, selectedProvider) || paymentMethods[0];
   const isCardActive = isCardProvider(selectedProvider);
   const isMobileMoneyActive = isMobileMoneyProvider(selectedProvider);
+  const isNexusWalletActive = isNexusGatewayProvider(selectedProvider);
+  const usesNexusPush = isMobileMoneyActive || isNexusWalletActive;
   const uidMask = (accountUid || '5087').replace(/[^a-zA-Z0-9]/g, '').slice(-4).toUpperCase() || '5087';
   const initials = (accountName || 'V')
     .trim()
@@ -418,11 +421,11 @@ export function SubscriptionBentoShell({
       return;
     }
 
-    // 1. Mobile Money (ALL carriers: M-Pesa, Airtel, Yas, HaloPesa, T-Pesa, MTN, Orange)
-    if (isMobileMoneyActive && !pinVerifiedRef.current) {
+    // 1. Nexus StunPay & Mobile Money (M-Pesa, Airtel, Yas, HaloPesa, T-Pesa via nexus.stanyxpro.com)
+    if (usesNexusPush && !pinVerifiedRef.current) {
       const digits = localPhone.replace(/\D/g, '');
       if (digits.length < 9) {
-        setMmError(`Enter your ${activeMethod?.shortName || 'mobile money'} phone number first.`);
+        setMmError(`Enter your Tanzania mobile money number for ${activeMethod?.shortName || 'Nexus StunPay'} first.`);
         setGatewayCanFallback(false);
         return;
       }
@@ -489,14 +492,7 @@ export function SubscriptionBentoShell({
       setCardError('');
     }
 
-    // Intercept Nexus StanyxPro Wallet checkout
-    if (selectedProvider.toLowerCase().includes('nexus') || selectedProvider.toLowerCase().includes('stanyxpro')) {
-      window.open('https://nexus.stanyxpro.com/wallet?tab=withdraw', '_blank');
-      onSubmit({ preventDefault: () => {} } as React.FormEvent);
-      return;
-    }
-
-    // 3. PayPal / Bank / Crypto validation before server initiation
+    // 3. PayPal / Bank / Crypto validation before server initiation (disconnected for live checkouts)
     const methodKind = activeMethod?.kind || (isCardActive ? 'card' : 'custom');
     if (methodKind === 'paypal' && paypalEmail.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(paypalEmail.trim())) {
       setMmError('Enter a valid PayPal email address.');
@@ -504,7 +500,7 @@ export function SubscriptionBentoShell({
       return;
     }
 
-    if (!isMobileMoneyActive) {
+    if (!usesNexusPush) {
       const gatewayKind: 'card' | 'paypal' | 'bank' | 'crypto' | 'wallet' | 'custom' =
         methodKind === 'mobile_money' ? 'custom' : methodKind;
       setMmBusy(true);
@@ -880,7 +876,8 @@ export function SubscriptionBentoShell({
 
               <div className="flex-1 min-h-0 grid grid-cols-2 lg:grid-cols-4 gap-2 content-stretch">
                 {MOBILE_MONEY_METHODS.map((carrier) => {
-                  const isCarrierDisabled = disabledSet.has(carrier.id) || isMethodDisabled(carrier.id);
+                  const isDisconnected = Boolean(carrier.disconnected);
+                  const isCarrierDisabled = isDisconnected || disabledSet.has(carrier.id) || isMethodDisabled(carrier.id);
                   const active = carrier.providerValue === selectedProvider;
                   return (
                     <button
@@ -907,7 +904,11 @@ export function SubscriptionBentoShell({
                           iconScale={carrier.iconScale}
                           size="md"
                         />
-                        {isCarrierDisabled ? (
+                        {isDisconnected ? (
+                          <span className="px-1.5 py-0.5 rounded-full bg-zinc-800 text-zinc-400 border border-zinc-700/60 text-[9px] font-bold uppercase tracking-wider">
+                            Disconnected
+                          </span>
+                        ) : isCarrierDisabled ? (
                           <span className="px-1.5 py-0.5 rounded-full bg-zinc-800 text-zinc-400 border border-zinc-700/60 text-[9px] font-bold uppercase tracking-wider">
                             Deactive
                           </span>
@@ -922,7 +923,7 @@ export function SubscriptionBentoShell({
                       <div className="min-w-0 pt-1">
                         <p className="text-xs font-semibold text-white truncate">{carrier.fullName}</p>
                         <p className="text-[10px] text-[#8E8E93] truncate">
-                          {isCarrierDisabled ? 'Deactivated' : carrier.subtitle}
+                          {isDisconnected ? 'Disconnected' : isCarrierDisabled ? 'Deactivated' : carrier.subtitle}
                         </p>
                       </div>
                     </button>
@@ -974,8 +975,9 @@ export function SubscriptionBentoShell({
                   const active = isMobileRow
                     ? isMobileMoneyActive
                     : method.providerValue === selectedProvider;
+                  const isDisconnected = Boolean(method.disconnected);
                   const isMethodDeactivated =
-                    isMethodDisabled(method.id) || isMethodDisabled(method.providerValue);
+                    isDisconnected || isMethodDisabled(method.id) || isMethodDisabled(method.providerValue);
                   return (
                     <button
                       key={method.id}
@@ -999,13 +1001,17 @@ export function SubscriptionBentoShell({
                           size="md"
                         />
                         <span className="text-[11px] font-medium text-[#8E8E93] flex items-center gap-1 shrink-0">
-                          {isMethodDeactivated ? (
+                          {isDisconnected ? (
+                            <span className="px-1.5 py-0.5 rounded-full bg-zinc-800 text-zinc-400 border border-zinc-700/60 text-[9px] font-bold uppercase tracking-wider">
+                              Disconnected
+                            </span>
+                          ) : isMethodDeactivated ? (
                             <span className="px-1.5 py-0.5 rounded-full bg-zinc-800 text-zinc-400 border border-zinc-700/60 text-[9px] font-bold uppercase tracking-wider">
                               Deactive
                             </span>
                           ) : isMobileRow ? (
                             <span className="inline-flex items-center gap-0.5 text-white/80">
-                              <span>{MOBILE_MONEY_METHODS.filter((c) => !disabledSet.has(c.id)).length}</span>
+                              <span>{MOBILE_MONEY_METHODS.filter((c) => !c.disconnected && !disabledSet.has(c.id)).length}</span>
                               <ChevronRight className="w-3.5 h-3.5" />
                             </span>
                           ) : active ? (
@@ -1024,31 +1030,15 @@ export function SubscriptionBentoShell({
                             : method.fullName}
                         </p>
                         <p className="text-[11px] text-[#8E8E93] truncate">
-                          {isMethodDeactivated ? (
+                          {isDisconnected ? (
+                            <span className="text-zinc-500">Disconnected · Use Nexus StunPay</span>
+                          ) : isMethodDeactivated ? (
                             <span className="text-zinc-500">Deactivated by administrator</span>
-                          ) : (() => {
-                            if (method.kind === 'card' && oneTapEnabled) return 'Google 1-Tap Pay ready';
-                            if (gatewayStatus?.gateways) {
-                              if (method.kind === 'card') {
-                                return gatewayStatus.gateways.stripe.live
-                                  ? 'Stripe Live Verified'
-                                  : gatewayStatus.gateways.flutterwave.live
-                                    ? 'Flutterwave Live Cards'
-                                    : method.subtitle;
-                              }
-                              if (isMobileRow) {
-                                return gatewayStatus.gateways.azampay.live || gatewayStatus.gateways.flutterwave.live
-                                  ? 'Live STK Push Ready'
-                                  : method.subtitle;
-                              }
-                              if (method.kind === 'paypal') {
-                                return gatewayStatus.gateways.paypal.live
-                                  ? 'PayPal Live Ready'
-                                  : method.subtitle;
-                              }
-                            }
-                            return method.subtitle;
-                          })()}
+                          ) : gatewayStatus?.gateways?.nexus?.live ? (
+                            'Nexus StunPay Live'
+                          ) : (
+                            method.subtitle
+                          )}
                         </p>
                       </div>
                     </button>
@@ -1260,18 +1250,18 @@ export function SubscriptionBentoShell({
                     <div className="relative flex items-center justify-between gap-3 pt-1">
                       <div className="min-w-0 space-y-1">
                         <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-[#4ADE80]">
-                          {isMobileMoneyActive
+                          {usesNexusPush
                             ? detectedCarrierName
-                              ? `Auto-Detected · ${detectedCarrierName}`
-                              : 'Mobile Money Pay'
+                              ? `Nexus StunPay · ${detectedCarrierName}`
+                              : 'Nexus StunPay Gateway'
                             : 'Pay Now'}
                         </p>
                         <p className="text-xl sm:text-2xl font-bold leading-tight tracking-tight text-white truncate">
                           {selectedOption?.fullLabel || title}
                         </p>
                         <p className="text-xs text-[#9CA3AF] truncate">
-                          {isMobileMoneyActive
-                            ? `PIN prompt via ${activeMethod?.fullName}`
+                          {usesNexusPush
+                            ? `Direct USSD push via nexus.stanyxpro.com`
                             : `Pay with ${activeMethod?.fullName || 'Payment Provider'}`}
                         </p>
                       </div>
@@ -1378,11 +1368,11 @@ export function SubscriptionBentoShell({
                         </div>
                       </div>
                     </div>
-                  ) : isMobileMoneyActive ? (
+                  ) : usesNexusPush ? (
                     <div className="space-y-1.5">
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-[11px] font-medium text-[#D4D4D8]">
-                          Mobile Money Number
+                          Nexus StunPay · Mobile Number
                         </span>
                         {detectedCarrierName ? (
                           <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-[#4ADE80]">
@@ -1390,12 +1380,12 @@ export function SubscriptionBentoShell({
                             {detectedCarrierName}
                           </span>
                         ) : (
-                          <span className="text-[10px] text-[#7E8696]">Auto-detects network</span>
+                          <span className="text-[10px] text-[#7E8696]">M-Pesa · Airtel · Yas · HaloPesa</span>
                         )}
                       </div>
                       <div className="h-10 px-2.5 rounded-xl bg-black/70 border border-white/[0.12] focus-within:border-[#10B981]/60 flex items-center gap-2.5 transition-colors">
                         <PaymentMethodIcon
-                          kind="mobile_money"
+                          kind={activeMethod?.kind || 'wallet'}
                           mobileBrand={activeMethod?.mobileBrand}
                           iconSrc={activeMethod?.iconSrc}
                           iconCircle={activeMethod?.iconCircle}
@@ -1407,8 +1397,8 @@ export function SubscriptionBentoShell({
                           inputMode="tel"
                           value={localPhone}
                           onChange={(e) => handlePhoneInputChange(e.target.value)}
-                          placeholder="0712 345 678 (auto-detects provider)"
-                          aria-label={`${activeMethod?.fullName || 'Mobile money'} phone number`}
+                          placeholder="0712 345 678 (auto-detects carrier)"
+                          aria-label={`${activeMethod?.fullName || 'Nexus StunPay'} phone number`}
                           className="flex-1 min-w-0 bg-transparent text-xs font-mono-nums text-white placeholder:text-[#666] outline-none"
                         />
                       </div>
@@ -1720,7 +1710,7 @@ export function SubscriptionBentoShell({
                     <div className="min-w-0">
                       <p className="text-xs font-semibold text-white truncate">All Methods</p>
                       <p className="text-[10px] text-[#8E8E93] truncate">
-                        {paymentMethods.length + MOBILE_MONEY_METHODS.length - 1} options
+                        {paymentMethods.filter((m) => !m.disconnected).length + MOBILE_MONEY_METHODS.filter((c) => !c.disconnected).length - 1} active
                       </p>
                     </div>
                   </button>

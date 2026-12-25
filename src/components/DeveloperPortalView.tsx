@@ -26,6 +26,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   Clock,
+  RefreshCw,
   X,
 } from 'lucide-react';
 import type {
@@ -42,7 +43,7 @@ import type {
 } from '../types/marketplace';
 import { PayoutRequestModal } from './seller/PayoutRequestModal';
 import { PayoutLedger } from './seller/PayoutLedger';
-import { subscribeToSellerPayouts } from '../lib/payoutService';
+import { subscribeToSellerPayouts, USD_TO_TZS_RATE } from '../lib/payoutService';
 import {
   getSellerSubscriptionDaysLeft,
   isSellerSubscriptionActive,
@@ -55,7 +56,7 @@ import {
 } from '../lib/marketplaceService';
 import { uploadApkFile, uploadImageAsset } from '../lib/api';
 import { evaluateMembershipState, isAdminAccount, TIER_LABEL } from '../lib/vipEngine';
-import { fetchDeveloperVipOrders } from '../lib/vipService';
+import { fetchDeveloperVipOrders, subscribeToDeveloperVipOrders } from '../lib/vipService';
 import { AppIcon } from './AppIcon';
 import { ImagePickerSheet } from './ImagePickerSheet';
 import { formatCompactNumber, formatDate, shortHash } from '../lib/format';
@@ -115,6 +116,8 @@ export function DeveloperPortalView({
   const [myApps, setMyApps] = useState<AppEntry[]>([]);
   const [sellerOrders, setSellerOrders] = useState<VipOrder[]>([]);
   const [payouts, setPayouts] = useState<SellerPayout[]>([]);
+  const [walletRefreshing, setWalletRefreshing] = useState(false);
+  const [walletSyncedAt, setWalletSyncedAt] = useState<number | null>(null);
   const [showPayoutModal, setShowPayoutModal] = useState(false);
   const [showForm, setShowForm] = useState(false);
   const [editingApp, setEditingApp] = useState<AppEntry | null>(null);
@@ -182,22 +185,48 @@ export function DeveloperPortalView({
   }, [bannerUrl]);
 
   useEffect(() => {
-    if (!user) return;
+    if (!user) {
+      setMyApps([]);
+      setSellerOrders([]);
+      setPayouts([]);
+      setWalletSyncedAt(null);
+      return;
+    }
     fetchDeveloperApps(user.uid)
       .then((list) => setMyApps(list))
       .catch(() => setMyApps([]));
-    fetchDeveloperVipOrders(user.uid)
-      .then((ordersList) => setSellerOrders(ordersList))
-      .catch(() => setSellerOrders([]));
+
+    const unsubOrders = subscribeToDeveloperVipOrders(user.uid, (ordersList) => {
+      setSellerOrders(ordersList);
+      setWalletSyncedAt(Date.now());
+    });
 
     const unsubPayouts = subscribeToSellerPayouts(user.uid, (list) => {
       setPayouts(list);
+      setWalletSyncedAt(Date.now());
     });
 
     return () => {
+      unsubOrders();
       unsubPayouts();
     };
   }, [user]);
+
+  const handleRefreshWallet = async () => {
+    if (!user || walletRefreshing) return;
+    setWalletRefreshing(true);
+    try {
+      const [appsList, ordersList] = await Promise.all([
+        fetchDeveloperApps(user.uid),
+        fetchDeveloperVipOrders(user.uid),
+      ]);
+      setMyApps(appsList);
+      setSellerOrders(ordersList);
+      setWalletSyncedAt(Date.now());
+    } finally {
+      setWalletRefreshing(false);
+    }
+  };
 
   const totalDownloads = useMemo(
     () => myApps.reduce((sum, a) => sum + (a.downloadCount || 0), 0),
@@ -1099,6 +1128,113 @@ export function DeveloperPortalView({
           </button>
         )}
       </div>
+
+      {/* Seller Personal Wallet — Scoped Exclusively to This Seller's Sales & Payouts */}
+      <section
+        aria-label="Seller Wallet Balance"
+        className="rounded-[24px] p-5 sm:p-6 bg-[linear-gradient(135deg,rgba(16,185,129,0.14)_0%,rgba(20,24,33,0.96)_50%,rgba(13,15,19,1)_100%)] border border-emerald-500/30 shadow-xl space-y-5 relative overflow-hidden"
+      >
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -top-16 -right-16 w-48 h-48 rounded-full bg-emerald-500/15 blur-3xl"
+        />
+
+        <div className="relative flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.16em] text-emerald-300">
+                <Wallet className="w-3.5 h-3.5 text-emerald-400" />
+                Seller Wallet · Personal Balance
+              </span>
+              {user && (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-500/30 text-[10px] font-medium text-emerald-300">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                  Live{walletSyncedAt ? ` · ${new Date(walletSyncedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : ''}
+                </span>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 pt-1">
+              <p className="font-mono-nums text-3xl sm:text-4xl font-bold tracking-tight text-white tabular-nums">
+                {formatPrice(availableBalanceUsd)}
+              </p>
+              <span className="font-mono-nums text-xs sm:text-sm font-medium text-emerald-300/90 tabular-nums">
+                {currency === 'TZS'
+                  ? `≈ $${availableBalanceUsd.toFixed(2)} USD`
+                  : `≈ ${Math.round(availableBalanceUsd * USD_TO_TZS_RATE).toLocaleString()} TZS`}
+              </span>
+            </div>
+
+            <p className="text-xs text-[#9CA3AF]">
+              Available balance ready to withdraw (after 24h escrow &amp; your payout history). Only your own studio sales appear here.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0 self-start">
+            {user && (
+              <button
+                type="button"
+                onClick={() => void handleRefreshWallet()}
+                disabled={walletRefreshing}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-xs font-semibold text-[#E5E7EB] transition-colors disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 text-emerald-400 ${walletRefreshing ? 'animate-spin' : ''}`} />
+                <span>{walletRefreshing ? 'Syncing…' : 'Refresh'}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={handleOpenPayoutModal}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#10B981] hover:bg-[#34D399] text-[#0D0F13] text-xs font-bold transition-all shadow-lg shadow-emerald-500/20 active:scale-[0.98]"
+            >
+              <DollarSign className="w-3.5 h-3.5" />
+              <span>Withdraw Funds</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="relative grid grid-cols-2 lg:grid-cols-4 gap-3">
+          <div className="rounded-2xl bg-black/45 border border-white/[0.07] p-3.5 min-w-0">
+            <p className="text-[11px] text-[#9CA3AF] truncate">Withdrawable Now</p>
+            <p className="font-mono-nums text-lg font-bold text-emerald-400 mt-0.5 tabular-nums truncate">
+              {formatPrice(availableBalanceUsd)}
+            </p>
+            <p className="text-[10px] font-mono-nums text-[#6B7280] mt-0.5 truncate">
+              {Math.round(availableBalanceUsd * USD_TO_TZS_RATE).toLocaleString()} TZS
+            </p>
+          </div>
+
+          <div className="rounded-2xl bg-black/45 border border-white/[0.07] p-3.5 min-w-0">
+            <p className="text-[11px] text-[#9CA3AF] truncate">24h Escrow Hold</p>
+            <p className="font-mono-nums text-lg font-bold text-sky-300 mt-0.5 tabular-nums truncate">
+              {formatPrice(profitStats.escrowHoldUsd)}
+            </p>
+            <p className="text-[10px] text-[#6B7280] mt-0.5 truncate">
+              Clears 24h after sale
+            </p>
+          </div>
+
+          <div className="rounded-2xl bg-black/45 border border-white/[0.07] p-3.5 min-w-0">
+            <p className="text-[11px] text-[#9CA3AF] truncate">Pending Payouts</p>
+            <p className="font-mono-nums text-lg font-bold text-amber-300 mt-0.5 tabular-nums truncate">
+              {formatPrice(pendingPayoutsUsd)}
+            </p>
+            <p className="text-[10px] text-[#6B7280] mt-0.5 truncate">
+              {payouts.filter((p) => p.status === 'pending' || p.status === 'processing').length} active request(s)
+            </p>
+          </div>
+
+          <div className="rounded-2xl bg-black/45 border border-white/[0.07] p-3.5 min-w-0">
+            <p className="text-[11px] text-[#9CA3AF] truncate">Total Paid Out</p>
+            <p className="font-mono-nums text-lg font-bold text-white mt-0.5 tabular-nums truncate">
+              {formatPrice(completedPayoutsUsd)}
+            </p>
+            <p className="text-[10px] text-[#6B7280] mt-0.5 truncate">
+              Net lifetime: {formatPrice(profitStats.netUsd)}
+            </p>
+          </div>
+        </div>
+      </section>
 
       {/* KPI Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-5">

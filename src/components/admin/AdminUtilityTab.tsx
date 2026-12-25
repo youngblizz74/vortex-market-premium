@@ -95,11 +95,19 @@ export function AdminUtilityTab({
 
   const webhookRows = webhooks
     ? [
-        { key: 'harakapay', label: 'HarakaPay Live Webhook', ...webhooks.webhooks.harakapay },
-        { key: 'stripe', label: 'Stripe Live Webhook', ...webhooks.webhooks.stripe },
-        { key: 'flutterwave', label: 'Flutterwave Card/Mobile Webhook', ...webhooks.webhooks.flutterwave },
-        { key: 'paypal', label: 'PayPal Orders Webhook', ...webhooks.webhooks.paypal },
-        { key: 'mobileMoney', label: 'Mobile Money STK Callback', ...webhooks.webhooks.mobileMoney },
+        { key: 'nexus', label: 'Nexus StunPay Main Webhook', ...webhooks.webhooks.nexus },
+        ...(webhooks.webhooks.harakapay
+          ? [{ key: 'harakapay', label: 'HarakaPay (Disconnected)', ...webhooks.webhooks.harakapay }]
+          : []),
+        ...(webhooks.webhooks.stripe
+          ? [{ key: 'stripe', label: 'Stripe (Disconnected)', ...webhooks.webhooks.stripe }]
+          : []),
+        ...(webhooks.webhooks.flutterwave
+          ? [{ key: 'flutterwave', label: 'Flutterwave (Disconnected)', ...webhooks.webhooks.flutterwave }]
+          : []),
+        ...(webhooks.webhooks.paypal
+          ? [{ key: 'paypal', label: 'PayPal (Disconnected)', ...webhooks.webhooks.paypal }]
+          : []),
       ]
     : [];
 
@@ -221,7 +229,7 @@ export function AdminUtilityTab({
               Payment Gateways & Webhook Endpoints
             </h3>
             <p className="text-xs text-[#9CA3AF] mt-0.5">
-              Copy callback URLs into your Stripe, Flutterwave, PayPal, or Mobile Money provider dashboards.
+              Copy the Nexus StunPay callback URL for https://nexus.stanyxpro.com. Legacy gateway webhooks are permanently disconnected.
             </p>
           </div>
         </div>
@@ -263,13 +271,15 @@ export function AdminUtilityTab({
                   <span className="text-xs font-bold text-white">{row.label}</span>
                   <span
                     className={`inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-md border ${
-                      row.secretConfigured
-                        ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
-                        : 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                      row.disconnected
+                        ? 'bg-zinc-800 text-zinc-400 border-zinc-700'
+                        : row.secretConfigured
+                          ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                          : 'bg-amber-500/15 text-amber-300 border-amber-500/30'
                     }`}
                   >
                     <ShieldCheck className="w-3 h-3" />
-                    {row.secretConfigured ? 'Secret Configured' : 'Sandbox Ready'}
+                    {row.disconnected ? 'Disconnected' : row.secretConfigured ? 'Secret Configured' : 'Main Active'}
                   </span>
                 </div>
                 <p className="text-[11px] font-mono text-[#9CA3AF] truncate">{row.endpoint}</p>

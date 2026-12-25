@@ -218,7 +218,7 @@ export const persistentAdminOtpStore = {
 
 export interface PersistedWebhookEvent {
   id: string;
-  gateway: 'stripe' | 'paypal' | 'flutterwave' | 'mobile_money' | 'harakapay';
+  gateway: 'nexus' | 'stripe' | 'paypal' | 'flutterwave' | 'mobile_money' | 'harakapay';
   eventType: string;
   reference: string;
   status: string;

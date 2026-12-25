@@ -29,6 +29,7 @@ export interface PaymentMethodOption {
   iconCircle?: boolean;
   iconScale?: string;
   endingHint: string;
+  disconnected?: boolean;
 }
 
 export const MOBILE_MONEY_METHODS: PaymentMethodOption[] = [
@@ -37,8 +38,8 @@ export const MOBILE_MONEY_METHODS: PaymentMethodOption[] = [
     providerValue: 'Mobile Money - M-Pesa',
     shortName: 'M-Pesa',
     fullName: 'M-Pesa',
-    subtitle: 'Vodacom / Safaricom STK',
-    badgeText: 'Popular',
+    subtitle: 'Vodacom STK via Nexus StunPay',
+    badgeText: 'Main USSD',
     kind: 'mobile_money',
     mobileBrand: 'mpesa',
     iconSrc: '/assets/aistudio/edc631a6afd2f28eebdbc9a18670f58d_73d67fc0.jpg',
@@ -51,8 +52,8 @@ export const MOBILE_MONEY_METHODS: PaymentMethodOption[] = [
     providerValue: 'Mobile Money - Airtel Money',
     shortName: 'Airtel',
     fullName: 'Airtel Money',
-    subtitle: 'Instant Airtel push prompt',
-    badgeText: 'Fast',
+    subtitle: 'Airtel STK via Nexus StunPay',
+    badgeText: 'Main USSD',
     kind: 'mobile_money',
     mobileBrand: 'airtel',
     iconSrc: '/assets/aistudio/67356e4160cbfbe604d71050bbf3526e_71a619b8.jpg',
@@ -63,8 +64,8 @@ export const MOBILE_MONEY_METHODS: PaymentMethodOption[] = [
     providerValue: 'Mobile Money - Mixx by Yas (Tigo Pesa)',
     shortName: 'Yas',
     fullName: 'Mixx by Yas',
-    subtitle: 'Formerly Tigo Pesa wallet',
-    badgeText: 'Instant',
+    subtitle: 'Tigo Pesa STK via Nexus StunPay',
+    badgeText: 'Main USSD',
     kind: 'mobile_money',
     mobileBrand: 'tigo',
     iconSrc: '/assets/aistudio/5427b6da35542eeaf65dc2725a080e8a_372ed9cd.jpg',
@@ -75,8 +76,8 @@ export const MOBILE_MONEY_METHODS: PaymentMethodOption[] = [
     providerValue: 'Mobile Money - HaloPesa',
     shortName: 'HaloPesa',
     fullName: 'HaloPesa',
-    subtitle: 'Halotel mobile wallet',
-    badgeText: 'Direct',
+    subtitle: 'Halotel STK via Nexus StunPay',
+    badgeText: 'Main USSD',
     kind: 'mobile_money',
     mobileBrand: 'halopesa',
     iconSrc: '/assets/aistudio/d6650631c7d3506aa66d2143adae342e_d948cabe.jpg',
@@ -87,8 +88,8 @@ export const MOBILE_MONEY_METHODS: PaymentMethodOption[] = [
     providerValue: 'Mobile Money - T-Pesa',
     shortName: 'T-Pesa',
     fullName: 'T-Pesa',
-    subtitle: 'TTCL mobile money',
-    badgeText: 'Local',
+    subtitle: 'TTCL STK via Nexus StunPay',
+    badgeText: 'Main USSD',
     kind: 'mobile_money',
     mobileBrand: 'tpesa',
     iconSrc: '/assets/aistudio/2dc0f8e037d25bbff982240f0eae7b09_761da670.jpg',
@@ -99,110 +100,110 @@ export const MOBILE_MONEY_METHODS: PaymentMethodOption[] = [
     providerValue: 'Mobile Money - MTN MoMo',
     shortName: 'MTN MoMo',
     fullName: 'MTN MoMo',
-    subtitle: 'MTN Mobile Money Africa',
-    badgeText: 'Global',
+    subtitle: 'Disconnected · Use TZ Nexus StunPay',
+    badgeText: 'Disconnected',
     kind: 'mobile_money',
     mobileBrand: 'mtn',
-    endingHint: 'MTN MoMo',
+    endingHint: 'Disconnected',
+    disconnected: true,
   },
   {
     id: 'mm-orange',
     providerValue: 'Mobile Money - Orange Money',
     shortName: 'Orange',
     fullName: 'Orange Money',
-    subtitle: 'Orange mobile wallet',
-    badgeText: 'Regional',
+    subtitle: 'Disconnected · Use TZ Nexus StunPay',
+    badgeText: 'Disconnected',
     kind: 'mobile_money',
     mobileBrand: 'orange',
-    endingHint: 'Orange Pay',
+    endingHint: 'Disconnected',
+    disconnected: true,
   },
 ];
 
 export const DEFAULT_PAYMENT_METHODS: PaymentMethodOption[] = [
   {
     id: 'nexus-stanyxpro',
-    providerValue: 'Nexus StanyxPro Wallet',
-    shortName: 'Nexus Wallet',
-    fullName: 'Nexus StanyxPro Wallet',
-    subtitle: 'Withdrawal & external payment gateway',
-    badgeText: 'Live',
+    providerValue: 'Nexus StunPay Wallet',
+    shortName: 'Nexus StunPay',
+    fullName: 'Nexus StunPay (nexus.stanyxpro.com)',
+    subtitle: 'Main payment gateway · Direct USSD push',
+    badgeText: 'Main Gateway',
     kind: 'wallet',
-    endingHint: 'Nexus Pay',
-  },
-  {
-    id: 'stanypaw-pay',
-    providerValue: 'Stanypaw Pay',
-    shortName: 'Stanypaw Pay',
-    fullName: 'Stanypaw Pay (STANY DIGITAL)',
-    subtitle: 'Direct USSD mobile push · 5% fee',
-    badgeText: 'Live USSD',
-    kind: 'wallet',
-    endingHint: 'Stanypaw Pay',
-  },
-  {
-    id: 'card',
-    providerValue: 'Card (Visa / Mastercard)',
-    shortName: 'Card',
-    fullName: 'Visa / Mastercard',
-    subtitle: 'Instant debit & credit verification',
-    badgeText: 'Instant',
-    kind: 'card',
-    endingHint: '•••• 3264',
+    endingHint: 'nexus.stanyxpro.com',
   },
   {
     id: 'mobile_money',
     providerValue: 'Mobile Money (M-Pesa / Airtel / Tigo)',
     shortName: 'Mobile Money',
-    fullName: 'Mobile Money',
-    subtitle: '7 carriers · Tap to choose',
-    badgeText: '7 options',
+    fullName: 'Mobile Money via Nexus StunPay',
+    subtitle: '5 TZ carriers · Tap to choose',
+    badgeText: '5 carriers',
     kind: 'mobile_money',
-    endingHint: 'Mobile STK',
+    endingHint: 'Nexus USSD',
+  },
+  {
+    id: 'card',
+    providerValue: 'Card (Visa / Mastercard)',
+    shortName: 'Card',
+    fullName: 'Visa / Mastercard (Stripe)',
+    subtitle: 'Disconnected · Use Nexus StunPay',
+    badgeText: 'Disconnected',
+    kind: 'card',
+    endingHint: 'Disconnected',
+    disconnected: true,
   },
   {
     id: 'paypal',
     providerValue: 'PayPal Express',
     shortName: 'PayPal',
-    fullName: 'PayPal',
-    subtitle: 'Pay with PayPal balance or linked card',
-    badgeText: 'Instant',
+    fullName: 'PayPal Express',
+    subtitle: 'Disconnected · Use Nexus StunPay',
+    badgeText: 'Disconnected',
     kind: 'paypal',
-    endingHint: 'Express',
+    endingHint: 'Disconnected',
+    disconnected: true,
   },
   {
     id: 'bank',
     providerValue: 'Bank Transfer',
     shortName: 'Bank',
     fullName: 'Bank Transfer',
-    subtitle: 'Direct local or SWIFT wire checkout',
-    badgeText: 'Direct',
+    subtitle: 'Disconnected · Use Nexus StunPay',
+    badgeText: 'Disconnected',
     kind: 'bank',
-    endingHint: 'Wire',
+    endingHint: 'Disconnected',
+    disconnected: true,
   },
   {
     id: 'crypto',
     providerValue: 'Crypto Vault (USDT / BTC)',
     shortName: 'Crypto',
     fullName: 'Crypto Vault',
-    subtitle: 'USDT (TRC20/ERC20) or Bitcoin',
-    badgeText: 'Global',
+    subtitle: 'Disconnected · Use Nexus StunPay',
+    badgeText: 'Disconnected',
     kind: 'crypto',
-    endingHint: 'USDT · BTC',
+    endingHint: 'Disconnected',
+    disconnected: true,
   },
   {
     id: 'wallet',
     providerValue: 'Digital Wallet (Apple / Google Pay)',
     shortName: 'Wallet',
     fullName: 'Apple / Google Pay',
-    subtitle: 'One-tap device wallet payment',
-    badgeText: 'Fast',
+    subtitle: 'Disconnected · Use Nexus StunPay',
+    badgeText: 'Disconnected',
     kind: 'wallet',
-    endingHint: 'Device Pay',
+    endingHint: 'Disconnected',
+    disconnected: true,
   },
 ];
 
 function classifyProvider(label: string): PaymentMethodKind {
   const lower = label.toLowerCase();
+  if (lower.includes('nexus') || lower.includes('stany') || lower.includes('stunpay')) {
+    return 'wallet';
+  }
   if (
     lower.includes('m-pesa') ||
     lower.includes('mobile') ||
@@ -223,6 +224,11 @@ function classifyProvider(label: string): PaymentMethodKind {
   if (lower.includes('apple') || lower.includes('google') || lower.includes('digital wallet')) return 'wallet';
   if (lower.includes('card') || lower.includes('visa') || lower.includes('master')) return 'card';
   return 'custom';
+}
+
+export function isNexusGatewayProvider(providerValue: string): boolean {
+  const lower = (providerValue || '').toLowerCase();
+  return lower.includes('nexus') || lower.includes('stany') || lower.includes('stunpay');
 }
 
 export function isMobileMoneyProvider(providerValue: string): boolean {
@@ -260,15 +266,17 @@ export function resolvePaymentMethods(configuredProviders?: string[]): PaymentMe
     if (existingNames.has(lower) || (kind !== 'custom' && existingKinds.has(kind))) {
       return;
     }
+    const isNexus = isNexusGatewayProvider(label);
     result.push({
       id: `custom-${idx}`,
       providerValue: label,
       shortName: label.split(' ')[0] || label,
       fullName: label,
-      subtitle: 'Configured payment provider',
-      badgeText: 'Verified',
+      subtitle: isNexus ? 'Main payment gateway' : 'Disconnected · Use Nexus StunPay',
+      badgeText: isNexus ? 'Main' : 'Disconnected',
       kind,
-      endingHint: label.slice(0, 12),
+      endingHint: isNexus ? 'Nexus' : 'Disconnected',
+      disconnected: !isNexus,
     });
   });
 
@@ -306,13 +314,12 @@ export function setGoogleOneTapChoice(enabled: boolean): void {
 
 /**
  * Automatically detect the Mobile Money provider from standard phone prefixes.
- * Supports Tanzania local/international formats (0XX / 255XX) plus regional MTN/Orange/M-Pesa KE.
+ * Supports Tanzania local/international formats (0XX / 255XX).
  */
 export function detectMobileMoneyCarrierFromPhone(rawPhone: string): PaymentMethodOption | null {
   const digits = rawPhone.replace(/\D/g, '');
   if (digits.length < 3) return null;
 
-  // Normalize Tanzania local (074... -> 74...) or international (25574... -> 74...)
   let tzPrefix = '';
   if (digits.startsWith('255') && digits.length >= 5) {
     tzPrefix = digits.slice(3, 5);
@@ -323,16 +330,7 @@ export function detectMobileMoneyCarrierFromPhone(rawPhone: string): PaymentMeth
   }
 
   let matchedBrand: MobileMoneyBrand | null = null;
-
-  // Check international regional prefixes first
-  if (/^254(70|71|72|79|11)/.test(digits)) {
-    matchedBrand = 'mpesa';
-  } else if (/^(25677|25678|25676|23324|23354|23355|23359|25078|25079)/.test(digits)) {
-    matchedBrand = 'mtn';
-  } else if (/^(22177|22178|22507|23769|237655|2237)/.test(digits)) {
-    matchedBrand = 'orange';
-  } else if (tzPrefix) {
-    // Tanzania Mobile Money network prefixes
+  if (tzPrefix) {
     if (['74', '75', '76'].includes(tzPrefix)) matchedBrand = 'mpesa';
     else if (['68', '69', '78'].includes(tzPrefix)) matchedBrand = 'airtel';
     else if (['65', '67', '71'].includes(tzPrefix)) matchedBrand = 'tigo';
@@ -341,6 +339,5 @@ export function detectMobileMoneyCarrierFromPhone(rawPhone: string): PaymentMeth
   }
 
   if (!matchedBrand) return null;
-  return MOBILE_MONEY_METHODS.find((m) => m.mobileBrand === matchedBrand) || null;
+  return MOBILE_MONEY_METHODS.find((m) => m.mobileBrand === matchedBrand && !m.disconnected) || null;
 }
-

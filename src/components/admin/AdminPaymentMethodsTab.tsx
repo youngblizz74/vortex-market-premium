@@ -159,6 +159,13 @@ export function AdminPaymentMethodsTab({ onBack }: AdminPaymentMethodsTabProps) 
           </div>
         </div>
 
+        <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/25 text-xs text-amber-200 flex items-center gap-2">
+          <Shield className="w-4 h-4 text-amber-400 shrink-0" />
+          <span>
+            Main Gateway: <strong className="text-white">Nexus StunPay (https://nexus.stanyxpro.com)</strong>. Stripe, PayPal, HarakaPay, AzamPay, Flutterwave, Bank, and Crypto gateways are permanently disconnected.
+          </span>
+        </div>
+
         {/* Notice Banner */}
         {feedbackNotice && (
           <div className="p-3 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-xs text-emerald-200 flex items-center gap-2 animate-fadeIn">
@@ -183,7 +190,7 @@ export function AdminPaymentMethodsTab({ onBack }: AdminPaymentMethodsTabProps) 
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search payment methods (e.g. Nexus, Stanypaw, M-Pesa, Card)..."
+            placeholder="Search payment methods (e.g. Nexus, M-Pesa, Airtel, Yas)..."
             className="w-full pl-9 pr-3 py-2 rounded-xl bg-[#181D2A] border border-white/10 text-xs text-white placeholder-[#6B7280] outline-none focus:border-emerald-500/50"
           />
         </div>
@@ -217,25 +224,31 @@ export function AdminPaymentMethodsTab({ onBack }: AdminPaymentMethodsTabProps) 
       {/* Payment Methods Cards Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
         {filteredMethods.map((method) => {
-          const isEnabled = method.enabled;
+          const isDisconnected = Boolean(method.disconnected);
+          const isEnabled = !isDisconnected && method.enabled;
           const isToggling = togglingId === method.id;
 
           return (
             <div
               key={method.id}
-              onClick={() => handleToggle(method)}
+              onClick={() => {
+                if (!isDisconnected) void handleToggle(method);
+              }}
               role="button"
-              tabIndex={0}
+              aria-disabled={isDisconnected}
+              tabIndex={isDisconnected ? -1 : 0}
               onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
+                if (!isDisconnected && (e.key === 'Enter' || e.key === ' ')) {
                   e.preventDefault();
-                  handleToggle(method);
+                  void handleToggle(method);
                 }
               }}
-              className={`group relative p-5 rounded-2xl border text-left transition-all duration-200 cursor-pointer flex flex-col justify-between select-none ${
-                isEnabled
-                  ? 'bg-[#181D2B] border-emerald-500/30 hover:border-emerald-500/60 shadow-lg hover:shadow-emerald-500/5'
-                  : 'bg-[#12151E] border-white/5 hover:border-white/15 opacity-70 hover:opacity-90'
+              className={`group relative p-5 rounded-2xl border text-left transition-all duration-200 flex flex-col justify-between select-none ${
+                isDisconnected
+                  ? 'bg-[#101219] border-white/5 opacity-55 grayscale cursor-not-allowed'
+                  : isEnabled
+                    ? 'bg-[#181D2B] border-emerald-500/30 hover:border-emerald-500/60 shadow-lg hover:shadow-emerald-500/5 cursor-pointer'
+                    : 'bg-[#12151E] border-white/5 hover:border-white/15 opacity-70 hover:opacity-90 cursor-pointer'
               }`}
             >
               {/* Card Header: Icon, Badge, and Status Indicator */}
@@ -265,17 +278,19 @@ export function AdminPaymentMethodsTab({ onBack }: AdminPaymentMethodsTabProps) 
                   {/* Status Badge */}
                   <span
                     className={`px-2.5 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider shrink-0 border flex items-center gap-1.5 ${
-                      isEnabled
-                        ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
-                        : 'bg-zinc-800 text-zinc-400 border-zinc-700'
+                      isDisconnected
+                        ? 'bg-zinc-900 text-zinc-500 border-zinc-800'
+                        : isEnabled
+                          ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
+                          : 'bg-zinc-800 text-zinc-400 border-zinc-700'
                     }`}
                   >
                     <span
                       className={`w-1.5 h-1.5 rounded-full ${
-                        isEnabled ? 'bg-emerald-400 animate-pulse' : 'bg-zinc-500'
+                        isDisconnected ? 'bg-zinc-600' : isEnabled ? 'bg-emerald-400 animate-pulse' : 'bg-zinc-500'
                       }`}
                     />
-                    {isEnabled ? 'Active' : 'Deactive'}
+                    {isDisconnected ? 'Disconnected' : isEnabled ? 'Active' : 'Deactive'}
                   </span>
                 </div>
 
@@ -295,7 +310,12 @@ export function AdminPaymentMethodsTab({ onBack }: AdminPaymentMethodsTabProps) 
               <div className="mt-4 pt-4 border-t border-white/10 flex items-center justify-between gap-3">
                 <div className="min-w-0">
                   <p className="text-xs font-semibold text-white flex items-center gap-1.5">
-                    {isEnabled ? (
+                    {isDisconnected ? (
+                      <span className="text-zinc-500 flex items-center gap-1">
+                        <XCircle className="w-3.5 h-3.5" />
+                        Gateway Disconnected
+                      </span>
+                    ) : isEnabled ? (
                       <span className="text-rose-400 flex items-center gap-1 hover:underline">
                         <XCircle className="w-3.5 h-3.5" />
                         1. Click to Disable Method
@@ -308,17 +328,19 @@ export function AdminPaymentMethodsTab({ onBack }: AdminPaymentMethodsTabProps) 
                     )}
                   </p>
                   <p className="text-[10px] text-[#9CA3AF] truncate mt-0.5">
-                    {isEnabled
-                      ? 'Live on market checkout pages'
-                      : 'Disabled: Grayed out and unselectable on market pages'}
+                    {isDisconnected
+                      ? 'Routed exclusively through Nexus StunPay (nexus.stanyxpro.com)'
+                      : isEnabled
+                        ? 'Live on market checkout pages'
+                        : 'Disabled: Grayed out and unselectable on market pages'}
                   </p>
                 </div>
 
                 {/* Switch Graphic */}
                 <div
-                  aria-label={isEnabled ? `Disable ${method.fullName}` : `Enable ${method.fullName}`}
+                  aria-label={isDisconnected ? `${method.fullName} disconnected` : isEnabled ? `Disable ${method.fullName}` : `Enable ${method.fullName}`}
                   className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors duration-200 ease-in-out p-0.5 ${
-                    isEnabled ? 'bg-emerald-500' : 'bg-zinc-700'
+                    isDisconnected ? 'bg-zinc-800' : isEnabled ? 'bg-emerald-500' : 'bg-zinc-700'
                   }`}
                 >
                   <span
