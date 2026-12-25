@@ -1000,7 +1000,8 @@ export default function AdminApp() {
                     );
                   }}
                   onDeleteUser={async (uid) => {
-                    await adminDeleteUser(uid);
+                    await adminDeleteUser(uid, userProfile || undefined);
+                    setUsers((prev) => prev.filter((u) => u.uid !== uid));
                     await loadAdminData();
                   }}
                 />
@@ -1270,7 +1271,7 @@ export default function AdminApp() {
                 await loadAdminData();
               }}
               onDeleteUser={async (uid) => {
-                await adminDeleteUser(uid);
+                await adminDeleteUser(uid, userProfile || undefined);
                 setUsers((prev) => prev.filter((u) => u.uid !== uid));
                 setSelectedUser(null);
                 await loadAdminData();

@@ -111,9 +111,11 @@ export function AdminHomeTab({
                 <h2 className="text-2xl sm:text-4xl font-extrabold text-white font-mono-nums break-words">
                   {loadingWallet && !nexusWallet
                     ? 'Loading…'
-                    : `TZS ${(nexusWallet?.walletBalanceTzs ?? 0).toLocaleString()}`}
+                    : nexusWallet?.success
+                      ? `TZS ${(nexusWallet.walletBalanceTzs ?? 0).toLocaleString()}`
+                      : 'TZS —'}
                 </h2>
-                {nexusWallet && (
+                {nexusWallet?.success && (
                   <span className="text-xs font-mono font-semibold text-emerald-300/90">
                     ({currencyCode === 'TZS'
                       ? `$${nexusWallet.walletBalanceUsd.toFixed(2)} USD`
@@ -148,7 +150,8 @@ export function AdminHomeTab({
                 className={`px-2.5 py-1 rounded-lg border text-[10px] font-bold uppercase tracking-wider ${
                   nexusWallet?.success
                     ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
-                    : nexusWallet?.configured === false
+                    : nexusWallet?.configured === false ||
+                        (nexusWallet?.error || '').toLowerCase().includes('api key')
                       ? 'bg-amber-500/15 border-amber-500/35 text-amber-300'
                       : 'bg-white/5 border-white/10 text-[#9CA3AF]'
                 }`}
@@ -157,9 +160,11 @@ export function AdminHomeTab({
                   ? 'Main Gateway Live'
                   : nexusWallet?.configured === false
                     ? 'Key Needed'
-                    : loadingWallet
-                      ? 'Checking'
-                      : 'Offline'}
+                    : (nexusWallet?.error || '').toLowerCase().includes('api key')
+                      ? 'Key Error'
+                      : loadingWallet
+                        ? 'Checking'
+                        : 'Offline'}
               </span>
               <button
                 type="button"

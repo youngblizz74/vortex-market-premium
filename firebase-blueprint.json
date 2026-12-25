@@ -11,6 +11,18 @@
       },
       "required": ["uid", "email", "createdAt"]
     },
+    "DeletedUser": {
+      "title": "DeletedUser",
+      "description": "Permanent non-PII tombstone record blocking deleted accounts from recreating profiles or accessing protected data.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "deletedBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reason": { "type": "string", "maxLength": 300 },
+        "deletedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "deletedBy", "deletedAt"]
+    },
     "PaymentMethodsConfigRecord": {
       "title": "PaymentMethodsConfigRecord",
       "description": "Platform payment methods active/deactivated status configuration.",
@@ -743,6 +755,7 @@
   },
   "firestore": {
     "/admins/{uid}": { "schema": { "$ref": "#/entities/AdminRecord" }, "description": "Administrator RBAC marker documents." },
+    "/deletedUsers/{uid}": { "schema": { "$ref": "#/entities/DeletedUser" }, "description": "Permanent tombstone records blocking deleted user accounts." },
     "/publicProfiles/{uid}": { "schema": { "$ref": "#/entities/PublicProfile" }, "description": "Non-PII public profile info." },
     "/users/{uid}": { "schema": { "$ref": "#/entities/UserPrivate" }, "description": "Private user account data and settings." },
     "/users/{uid}/saved/{appId}": { "schema": { "$ref": "#/entities/SavedItem" }, "description": "User saved apps and favorite games." },

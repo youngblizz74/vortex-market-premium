@@ -5,9 +5,12 @@ import '../index.css';
 
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch((error) => {
-      console.error('Vortex admin service worker registration failed:', error);
-    });
+    navigator.serviceWorker
+      .register('/sw.js', { scope: '/', updateViaCache: 'none' })
+      .then((reg) => reg.update())
+      .catch((error) => {
+        console.error('Vortex admin service worker registration failed:', error);
+      });
   });
 }
 

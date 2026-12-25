@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { onAuthStateChanged } from 'firebase/auth';
+import { onAuthStateChanged, signOut } from 'firebase/auth';
 import {
   Bell,
   Bookmark,
@@ -36,11 +36,14 @@ import {
   fetchNotificationsForUser,
   fetchUserLibrary,
   fetchUserRefundRequests,
+  isAccountDeletedError,
+  isUserAccountDeleted,
   markAllNotificationsRead,
   markNotificationRead,
   recordRecentView,
   subscribeApprovedApps,
   subscribeToNotificationsForUser,
+  subscribeToUserAccessState,
   toggleFollowDeveloper,
   toggleSavedApp,
   touchUserPresence,
@@ -239,6 +242,7 @@ export default function App() {
     }) => void;
   } | null>(null);
   const [showAuthModal, setShowAuthModal] = useState(false);
+  const [accountDeletedNotice, setAccountDeletedNotice] = useState<string | null>(null);
   const [searchActive, setSearchActive] = useState(false);
   const [showNotifPanel, setShowNotifPanel] = useState(false);
   const [showSidePanel, setShowSidePanel] = useState(false);
@@ -458,26 +462,30 @@ export default function App() {
     []
   );
 
+  const clearUserSessionState = useCallback(() => {
+    setUserProfile(null);
+    setSellerSubscription(null);
+    setSaved([]);
+    setDownloads([]);
+    setRecent([]);
+    setFollowing([]);
+    setRewards(null);
+    setUnlockedApps([]);
+    setUserReviewCount(0);
+    setVipMembership(null);
+    setVipPayments([]);
+    setVipEvents([]);
+    setVipOrders([]);
+    setVipRedemptions([]);
+    setVipSupportTickets([]);
+    setRefundRequests([]);
+    seenNotifIdsRef.current.clear();
+  }, []);
+
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (fbUser) => {
       if (!fbUser) {
-        setUserProfile(null);
-        setSellerSubscription(null);
-        setSaved([]);
-        setDownloads([]);
-        setRecent([]);
-        setFollowing([]);
-        setRewards(null);
-        setUnlockedApps([]);
-        setUserReviewCount(0);
-        setVipMembership(null);
-        setVipPayments([]);
-        setVipEvents([]);
-        setVipOrders([]);
-        setVipRedemptions([]);
-        setVipSupportTickets([]);
-        setRefundRequests([]);
-        seenNotifIdsRef.current.clear();
+        clearUserSessionState();
         setAuthReady(true);
         return;
       }
@@ -487,6 +495,18 @@ export default function App() {
         try {
           profile = await ensureUserDocuments(fbUser);
         } catch (docErr) {
+          const deleted = isAccountDeletedError(docErr) || (await isUserAccountDeleted(fbUser.uid));
+          if (deleted) {
+            clearUserSessionState();
+            setAccountDeletedNotice(
+              'Akaunti yako imefutwa na msimamizi. Huna ruhusa ya kuingia tena.'
+            );
+            setShowAuthModal(false);
+            setShowChatModal(false);
+            setDownloadTarget(null);
+            await signOut(auth).catch(() => {});
+            return;
+          }
           console.error('ensureUserDocuments fallback:', docErr);
           const fallbackEmail = fbUser.email || `${fbUser.uid}@local.user`;
           const fallbackName = fbUser.displayName || fallbackEmail.split('@')[0] || 'Member';
@@ -504,6 +524,7 @@ export default function App() {
             notifAnnouncements: true,
           };
         }
+        setAccountDeletedNotice(null);
         setUserProfile(profile);
 
         const catalogOrNotifsPromise = catalogLoadedOnceRef.current
@@ -533,7 +554,27 @@ export default function App() {
       }
     });
     return () => unsub();
-  }, [loadCatalog, loadLibrary, loadRewards, loadUserVip]);
+  }, [clearUserSessionState, loadCatalog, loadLibrary, loadRewards, loadUserVip]);
+
+  useEffect(() => {
+    if (!userProfile?.uid || isAdminAccount(userProfile)) return;
+    const unsub = subscribeToUserAccessState(userProfile.uid, {
+      onDeleted: () => {
+        clearUserSessionState();
+        setAccountDeletedNotice(
+          'Akaunti yako imefutwa na msimamizi. Umetolewa kwenye mfumo mara moja.'
+        );
+        setShowAuthModal(false);
+        setShowChatModal(false);
+        setDownloadTarget(null);
+        void signOut(auth).catch(() => {});
+      },
+      onProfileUpdate: (updated) => {
+        setUserProfile((prev) => (prev && prev.uid === updated.uid ? { ...prev, ...updated } : prev));
+      },
+    });
+    return () => unsub();
+  }, [clearUserSessionState, userProfile?.uid, userProfile?.role, userProfile?.email]);
 
   useEffect(() => {
     if (!userProfile || apps.length === 0) return;
@@ -1271,6 +1312,23 @@ export default function App() {
 
         {/* Main Content Viewport */}
         <main className="flex-1 w-full max-w-[1320px] mx-auto px-5 sm:px-8 pt-24 pb-24">
+          {accountDeletedNotice && (
+            <div className="mb-5 flex items-start justify-between gap-3 rounded-2xl border border-red-500/40 bg-red-500/10 px-4 py-3.5 text-sm text-red-200 shadow-lg">
+              <div className="space-y-0.5">
+                <p className="font-semibold text-red-100">Akaunti Imeondolewa</p>
+                <p className="text-xs text-red-200/90">{accountDeletedNotice}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAccountDeletedNotice(null)}
+                className="p-1 rounded-lg text-red-200 hover:bg-red-500/20 transition-colors shrink-0"
+                aria-label="Funga ujumbe"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          )}
+
           {view !== 'rewards' && (
             <AchievementBar
               items={achievementItems}

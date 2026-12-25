@@ -41,9 +41,14 @@ export function AdminPaymentMethodsTab({ onBack }: AdminPaymentMethodsTabProps) 
   } = usePaymentMethodsManager();
 
   const [searchQuery, setSearchQuery] = useState('');
-  const [filterType, setFilterType] = useState<'all' | 'gateways' | 'carriers' | 'active' | 'deactivated'>('all');
+  const [filterType, setFilterType] = useState<'all' | 'gateways' | 'cards' | 'carriers' | 'active' | 'deactivated'>('all');
   const [togglingId, setTogglingId] = useState<string | null>(null);
   const [feedbackNotice, setFeedbackNotice] = useState<string>('');
+
+  const toggleableDisabledCount = useMemo(
+    () => allMethods.filter((m) => !m.disconnected && disabledSet.has(m.id)).length,
+    [allMethods, disabledSet]
+  );
 
   // Handle card click to toggle
   const handleToggle = async (method: PaymentMethodOption & { isCarrier?: boolean; enabled: boolean }) => {
@@ -68,6 +73,7 @@ export function AdminPaymentMethodsTab({ onBack }: AdminPaymentMethodsTabProps) 
     return allMethods.filter((method) => {
       // Filter by type
       if (filterType === 'gateways' && method.isCarrier) return false;
+      if (filterType === 'cards' && method.kind !== 'card') return false;
       if (filterType === 'carriers' && !method.isCarrier) return false;
       if (filterType === 'active' && method.disabled) return false;
       if (filterType === 'deactivated' && !method.disabled) return false;
@@ -123,12 +129,12 @@ export function AdminPaymentMethodsTab({ onBack }: AdminPaymentMethodsTabProps) 
             <button
               type="button"
               onClick={enableAll}
-              disabled={isSyncing || counts.disabled === 0}
+              disabled={isSyncing || toggleableDisabledCount === 0}
               className="px-3.5 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-xs font-semibold text-white border border-white/10 disabled:opacity-40 disabled:cursor-not-allowed transition-colors flex items-center gap-2"
-              title="Enable all methods"
+              title="Enable all toggleable methods"
             >
               <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-              <span>Enable All ({counts.total})</span>
+              <span>Enable All ({allMethods.filter((m) => !m.disconnected).length})</span>
             </button>
           </div>
         </div>
@@ -162,7 +168,7 @@ export function AdminPaymentMethodsTab({ onBack }: AdminPaymentMethodsTabProps) 
         <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/25 text-xs text-amber-200 flex items-center gap-2">
           <Shield className="w-4 h-4 text-amber-400 shrink-0" />
           <span>
-            Main Gateway: <strong className="text-white">Nexus StunPay (https://nexus.stanyxpro.com)</strong>. Stripe, PayPal, HarakaPay, AzamPay, Flutterwave, Bank, and Crypto gateways are permanently disconnected.
+            Main Live Gateway: <strong className="text-white">Nexus StunPay (https://nexus.stanyxpro.com)</strong>. Toggle <strong className="text-white">Visa / Mastercard</strong> and mobile carriers on/off below — changes sync immediately across checkout modals. Live card settlement still requires a connected card processor API key.
           </span>
         </div>
 
@@ -200,6 +206,7 @@ export function AdminPaymentMethodsTab({ onBack }: AdminPaymentMethodsTabProps) 
             [
               { id: 'all', label: 'All Methods' },
               { id: 'gateways', label: 'Main Gateways' },
+              { id: 'cards', label: 'Cards' },
               { id: 'carriers', label: 'Mobile Money STK' },
               { id: 'active', label: `Active (${counts.active})` },
               { id: 'deactivated', label: `Deactivated (${counts.disabled})` },
@@ -318,12 +325,12 @@ export function AdminPaymentMethodsTab({ onBack }: AdminPaymentMethodsTabProps) 
                     ) : isEnabled ? (
                       <span className="text-rose-400 flex items-center gap-1 hover:underline">
                         <XCircle className="w-3.5 h-3.5" />
-                        1. Click to Disable Method
+                        Click to Disable
                       </span>
                     ) : (
                       <span className="text-emerald-400 flex items-center gap-1 hover:underline">
                         <CheckCircle2 className="w-3.5 h-3.5" />
-                        2. Click to Enable Method
+                        Click to Enable
                       </span>
                     )}
                   </p>

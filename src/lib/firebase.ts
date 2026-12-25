@@ -1,4 +1,4 @@
-import { initializeApp, getApps, getApp, deleteApp } from 'firebase/app';
+import { initializeApp, getApps, deleteApp } from 'firebase/app';
 import {
   getAuth,
   GoogleAuthProvider,
@@ -11,11 +11,27 @@ import {
   signOut,
   type UserCredential,
 } from 'firebase/auth';
-import { getFirestore, doc, getDocFromServer } from 'firebase/firestore';
+import { getFirestore, initializeFirestore, doc, getDocFromServer } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
-const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+const app = getApps().find((a) => a.name === '[DEFAULT]') || initializeApp(firebaseConfig);
+export const db = (() => {
+  if (typeof window !== 'undefined') {
+    try {
+      return initializeFirestore(
+        app,
+        {
+          experimentalForceLongPolling: true,
+          experimentalLongPollingOptions: { timeoutSeconds: 30 },
+        },
+        firebaseConfig.firestoreDatabaseId
+      );
+    } catch {
+      return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+    }
+  }
+  return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+})();
 export const auth = getAuth(app);
 
 const adminAppName = 'vortex_admin_isolated_app';
@@ -128,13 +144,32 @@ export function handleFirestoreError(
 }
 
 export async function testFirestoreConnection(): Promise<boolean> {
-  try {
+  const probe = async () => {
     await getDocFromServer(doc(db, 'system', 'seed_v1'));
     return true;
+  };
+  try {
+    return await probe();
   } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
-      return false;
+    const msg = error instanceof Error ? error.message : String(error);
+    const isOffline =
+      msg.includes('the client is offline') ||
+      msg.includes('Could not reach Cloud Firestore backend') ||
+      msg.includes('unavailable');
+    if (isOffline) {
+      // Retry once after a brief delay to absorb cold-start / iframe proxy latency
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      try {
+        return await probe();
+      } catch (retryErr) {
+        const retryMsg = retryErr instanceof Error ? retryErr.message : String(retryErr);
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          console.warn('Firestore unavailable: browser appears to be offline.');
+        } else {
+          console.warn('Firestore connectivity check delayed:', retryMsg);
+        }
+        return false;
+      }
     }
     return true;
   }

@@ -40,6 +40,19 @@ service cloud.firestore {
       );
     }
 
+    function isNotDeleted() {
+      return isSignedIn() && !exists(/databases/$(database)/documents/deletedUsers/$(request.auth.uid));
+    }
+
+    function isValidDeletedUser(data, uid) {
+      return data.keys().hasAll(['uid', 'deletedBy', 'deletedAt'])
+        && data.keys().hasOnly(['uid', 'deletedBy', 'reason', 'deletedAt'])
+        && data.uid == uid
+        && isValidId(data.deletedBy)
+        && isOptStr(data, 'reason', 300)
+        && data.deletedAt is timestamp;
+    }
+
     function hasActiveSellerSub() {
       return isSignedIn()
         && exists(/databases/$(database)/documents/sellerSubscriptions/$(request.auth.uid))
@@ -666,10 +679,20 @@ service cloud.firestore {
       allow create, update, delete: if isAdmin() && isValidId(uid);
     }
 
+    // Permanent tombstone records blocking deleted accounts from regaining access (no PII)
+    match /deletedUsers/{uid} {
+      allow get: if isOwner(uid) || isAdmin();
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(uid)
+        && isValidDeletedUser(incoming(), uid)
+        && incoming().deletedAt == request.time;
+      allow delete: if isAdmin();
+    }
+
     // Non-PII public profiles
     match /publicProfiles/{uid} {
       allow get, list: if true;
-      allow create: if isSignedIn() && (isOwner(uid) || isAdmin()) && isValidId(uid)
+      allow create: if isSignedIn() && (isAdmin() || (isOwner(uid) && isNotDeleted())) && isValidId(uid)
         && isValidPublicProfile(incoming(), uid)
         && (incoming().isDeveloper == false || isAdmin())
         && (!('vipSellerActive' in incoming()) || incoming().vipSellerActive == false || isAdmin())
@@ -680,6 +703,7 @@ service cloud.firestore {
           isAdmin() ||
           (
             isOwner(uid)
+            && isNotDeleted()
             && incoming().updatedAt == request.time
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'username', 'displayName', 'photoURL', 'bio', 'isDeveloper', 'developerId',
@@ -702,9 +726,9 @@ service cloud.firestore {
 
     // Private user account documents (PII isolated strictly to owner & admin)
     match /users/{uid} {
-      allow get: if isOwner(uid) || isAdmin();
+      allow get: if isAdmin() || (isOwner(uid) && isNotDeleted());
       allow list: if isAdmin();
-      allow create: if isSignedIn() && (isOwner(uid) || isAdmin()) && isValidId(uid)
+      allow create: if isSignedIn() && (isAdmin() || (isOwner(uid) && isNotDeleted())) && isValidId(uid)
         && isValidUserPrivate(incoming(), uid)
         && (incoming().role == 'user' || isAdmin());
       allow update: if isSignedIn() && isValidId(uid)
@@ -712,6 +736,7 @@ service cloud.firestore {
           isAdmin() ||
           (
             isOwner(uid)
+            && isNotDeleted()
             && incoming().uid == existing().uid
             && (
               (incoming().role == existing().role && incoming().diff(existing()).affectedKeys().hasOnly(['username', 'displayName', 'photoURL', 'bio', 'phone', 'phoneNumber', 'emailVerified', 'phoneVerified', 'country', 'lastActiveAt', 'notifReleases', 'notifUpdates', 'notifAnnouncements', 'updatedAt'])) ||
@@ -723,8 +748,8 @@ service cloud.firestore {
 
       // Saved apps & favorite games
       match /saved/{appId} {
-        allow get, list: if isOwner(uid) || isAdmin();
-        allow create: if isOwner(uid) && isValidId(appId)
+        allow get, list: if isAdmin() || (isOwner(uid) && isNotDeleted());
+        allow create: if isOwner(uid) && isNotDeleted() && isValidId(appId)
           && incoming().keys().hasAll(['appId', 'type', 'title', 'category', 'savedAt'])
           && incoming().keys().hasOnly(['appId', 'type', 'title', 'iconUrl', 'category', 'savedAt'])
           && incoming().appId == appId
@@ -733,13 +758,13 @@ service cloud.firestore {
           && isStr(incoming().category, 1, 50)
           && (!( 'iconUrl' in incoming()) || isValidUrlOrEmpty(incoming().iconUrl))
           && incoming().savedAt == request.time;
-        allow delete: if isOwner(uid) || isAdmin();
+        allow delete: if isAdmin() || (isOwner(uid) && isNotDeleted());
       }
 
       // Personal download history
       match /downloads/{downloadId} {
-        allow get, list: if isOwner(uid) || isAdmin();
-        allow create: if isOwner(uid) && isValidId(downloadId)
+        allow get, list: if isAdmin() || (isOwner(uid) && isNotDeleted());
+        allow create: if isOwner(uid) && isNotDeleted() && isValidId(downloadId)
           && incoming().keys().hasAll(['id', 'appId', 'appTitle', 'versionName', 'versionCode', 'fileSizeLabel', 'sha256', 'downloadedAt'])
           && incoming().keys().hasOnly(['id', 'appId', 'appTitle', 'iconUrl', 'versionName', 'versionCode', 'fileSizeLabel', 'sha256', 'downloadedAt'])
           && incoming().id == downloadId
@@ -751,13 +776,13 @@ service cloud.firestore {
           && isStr(incoming().sha256, 64, 64)
           && (!( 'iconUrl' in incoming()) || isValidUrlOrEmpty(incoming().iconUrl))
           && incoming().downloadedAt == request.time;
-        allow delete: if isOwner(uid) || isAdmin();
+        allow delete: if isAdmin() || (isOwner(uid) && isNotDeleted());
       }
 
       // Recently viewed apps
       match /recent/{appId} {
-        allow get, list: if isOwner(uid) || isAdmin();
-        allow create, update: if isOwner(uid) && isValidId(appId)
+        allow get, list: if isAdmin() || (isOwner(uid) && isNotDeleted());
+        allow create, update: if isOwner(uid) && isNotDeleted() && isValidId(appId)
           && incoming().keys().hasAll(['appId', 'appTitle', 'category', 'viewedAt'])
           && incoming().keys().hasOnly(['appId', 'appTitle', 'category', 'iconUrl', 'viewedAt'])
           && incoming().appId == appId
@@ -765,26 +790,26 @@ service cloud.firestore {
           && isStr(incoming().category, 1, 50)
           && (!( 'iconUrl' in incoming()) || isValidUrlOrEmpty(incoming().iconUrl))
           && incoming().viewedAt == request.time;
-        allow delete: if isOwner(uid) || isAdmin();
+        allow delete: if isAdmin() || (isOwner(uid) && isNotDeleted());
       }
 
       // Followed developers
       match /following/{developerId} {
-        allow get, list: if isOwner(uid) || isAdmin();
-        allow create: if isOwner(uid) && isValidId(developerId)
+        allow get, list: if isAdmin() || (isOwner(uid) && isNotDeleted());
+        allow create: if isOwner(uid) && isNotDeleted() && isValidId(developerId)
           && incoming().keys().hasAll(['developerId', 'studioName', 'followedAt'])
           && incoming().keys().hasOnly(['developerId', 'studioName', 'followedAt'])
           && incoming().developerId == developerId
           && isStr(incoming().studioName, 1, 80)
           && incoming().followedAt == request.time;
-        allow delete: if isOwner(uid) || isAdmin();
+        allow delete: if isAdmin() || (isOwner(uid) && isNotDeleted());
       }
 
       // User rewards wallet & claimed achievements
       match /rewards/{docId} {
-        allow get: if isOwner(uid) || isAdmin();
-        allow list: if isOwner(uid) || isAdmin();
-        allow create: if isOwner(uid) && docId == 'summary'
+        allow get: if isAdmin() || (isOwner(uid) && isNotDeleted());
+        allow list: if isAdmin() || (isOwner(uid) && isNotDeleted());
+        allow create: if isOwner(uid) && isNotDeleted() && docId == 'summary'
           && incoming().keys().hasAll(['uid', 'tokenBalance', 'totalEarned', 'totalSpent', 'referralCode', 'referralCount', 'claimedAchievements', 'updatedAt'])
           && incoming().keys().hasOnly(['uid', 'tokenBalance', 'totalEarned', 'totalSpent', 'referralCode', 'referralCount', 'referredByCode', 'claimedAchievements', 'updatedAt'])
           && incoming().uid == uid
@@ -804,6 +829,7 @@ service cloud.firestore {
             isAdmin() ||
             (
               isOwner(uid)
+              && isNotDeleted()
               && incoming().tokenBalance is number && incoming().tokenBalance >= 0
               && incoming().totalEarned is number && incoming().totalEarned >= existing().totalEarned
               && incoming().totalEarned - existing().totalEarned <= 150
@@ -814,7 +840,8 @@ service cloud.firestore {
               && incoming().diff(existing()).affectedKeys().hasOnly(['tokenBalance', 'totalEarned', 'totalSpent', 'referredByCode', 'claimedAchievements', 'updatedAt'])
             ) ||
             (
-              incoming().diff(existing()).affectedKeys().hasOnly(['referralCount', 'tokenBalance', 'totalEarned', 'updatedAt'])
+              isNotDeleted()
+              && incoming().diff(existing()).affectedKeys().hasOnly(['referralCount', 'tokenBalance', 'totalEarned', 'updatedAt'])
               && incoming().referralCount == existing().referralCount + 1
               && incoming().tokenBalance == existing().tokenBalance + 30
               && incoming().totalEarned == existing().totalEarned + 30
@@ -826,8 +853,8 @@ service cloud.firestore {
 
       // Apps unlocked permanently by user via verified paid order, VIP offer, or VTX tokens
       match /unlockedApps/{appId} {
-        allow get, list: if isOwner(uid) || isAdmin();
-        allow create, update: if (isAdmin() || isOwner(uid)) && isValidId(appId)
+        allow get, list: if isAdmin() || (isOwner(uid) && isNotDeleted());
+        allow create, update: if (isAdmin() || (isOwner(uid) && isNotDeleted())) && isValidId(appId)
           && incoming().keys().hasAll(['appId', 'pricingType', 'unlockedAt'])
           && incoming().keys().hasOnly(['appId', 'pricingType', 'tokenCost', 'source', 'orderId', 'amountPaidUsd', 'vipOfferId', 'unlockedAt'])
           && incoming().appId == appId
@@ -890,7 +917,7 @@ service cloud.firestore {
       allow create: if isSignedIn() && isValidId(developerId)
         && isValidDeveloper(incoming(), developerId)
         && (
-          (incoming().ownerUid == request.auth.uid && hasActiveSellerSub() && incoming().verified == false && incoming().status == 'active' && incoming().followerCount == 0 && incoming().appCount == 0)
+          (isNotDeleted() && incoming().ownerUid == request.auth.uid && hasActiveSellerSub() && incoming().verified == false && incoming().status == 'active' && incoming().followerCount == 0 && incoming().appCount == 0)
           || isAdmin()
         )
         && incoming().createdAt == request.time
@@ -903,14 +930,16 @@ service cloud.firestore {
         && (
           isAdmin() ||
           (
-            existing().ownerUid == request.auth.uid
+            isNotDeleted()
+            && existing().ownerUid == request.auth.uid
             && incoming().verified == existing().verified
             && incoming().status == existing().status
             && incoming().updatedAt == request.time
             && incoming().diff(existing()).affectedKeys().hasOnly(['studioName', 'bio', 'website', 'logoUrl', 'updatedAt'])
           ) ||
           (
-            incoming().diff(existing()).affectedKeys().hasOnly(['followerCount'])
+            isNotDeleted()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['followerCount'])
             && (incoming().followerCount == existing().followerCount + 1 || incoming().followerCount == existing().followerCount - 1)
           )
         );
@@ -926,7 +955,7 @@ service cloud.firestore {
 
     // Applications & Games
     match /apps/{appId} {
-      allow get: if isAdmin() || (resource != null && (existing().status == 'approved' || (isSignedIn() && existing().developerOwnerUid == request.auth.uid)));
+      allow get: if isAdmin() || (resource != null && (existing().status == 'approved' || (isSignedIn() && isNotDeleted() && existing().developerOwnerUid == request.auth.uid)));
       allow list: if resource.data.status == 'approved' || isAdmin() || (isSignedIn() && resource.data.developerOwnerUid == request.auth.uid);
       allow create: if isSignedIn() && isValidId(appId)
         && isValidAppEntry(incoming(), appId)
@@ -934,7 +963,8 @@ service cloud.firestore {
         && (
           isAdmin() ||
           (
-            incoming().developerOwnerUid == request.auth.uid
+            isNotDeleted()
+            && incoming().developerOwnerUid == request.auth.uid
             && incoming().status == 'pending'
             && incoming().featured == false
             && incoming().editorsChoice == false
@@ -957,6 +987,7 @@ service cloud.firestore {
           isAdmin() ||
           (
             isSignedIn()
+            && isNotDeleted()
             && existing().developerOwnerUid == request.auth.uid
             && incoming().developerOwnerUid == existing().developerOwnerUid
             && incoming().featured == existing().featured
@@ -982,6 +1013,7 @@ service cloud.firestore {
           ) ||
           (
             isSignedIn()
+            && isNotDeleted()
             && existing().status == 'approved'
             && incoming().ratingCount is number
             && incoming().ratingCount >= existing().ratingCount
@@ -989,7 +1021,7 @@ service cloud.firestore {
             && incoming().diff(existing()).affectedKeys().hasOnly(['ratingAvg', 'ratingCount'])
           )
         );
-      allow delete: if isAdmin() || (isSignedIn() && existing().developerOwnerUid == request.auth.uid && existing().status != 'approved');
+      allow delete: if isAdmin() || (isSignedIn() && isNotDeleted() && existing().developerOwnerUid == request.auth.uid && existing().status != 'approved');
 
       match /versions/{versionId} {
         allow get, list: if true;
@@ -998,7 +1030,8 @@ service cloud.firestore {
           && (
             isAdmin() ||
             (
-              incoming().uploadedBy == request.auth.uid
+              isNotDeleted()
+              && incoming().uploadedBy == request.auth.uid
               && get(/databases/$(database)/documents/apps/$(appId)).data.developerOwnerUid == request.auth.uid
             )
           )
@@ -1009,7 +1042,7 @@ service cloud.firestore {
       match /reviews/{authorUid} {
         allow get: if isOwner(authorUid) || isAdmin() || (resource != null && resource.data.status == 'active');
         allow list: if resource.data.status == 'active' || isAdmin() || isOwner(authorUid);
-        allow create: if isOwner(authorUid) && isValidId(authorUid)
+        allow create: if isOwner(authorUid) && isNotDeleted() && isValidId(authorUid)
           && isValidReview(incoming(), appId, authorUid)
           && incoming().helpfulCount == 0
           && incoming().status == 'active'
@@ -1024,17 +1057,19 @@ service cloud.firestore {
             isAdmin() ||
             (
               isOwner(authorUid)
+              && isNotDeleted()
               && incoming().status == existing().status
               && incoming().helpfulCount == existing().helpfulCount
               && incoming().updatedAt == request.time
               && incoming().diff(existing()).affectedKeys().hasOnly(['rating', 'title', 'body', 'updatedAt'])
             ) ||
             (
-              incoming().diff(existing()).affectedKeys().hasOnly(['helpfulCount'])
+              isNotDeleted()
+              && incoming().diff(existing()).affectedKeys().hasOnly(['helpfulCount'])
               && incoming().helpfulCount == existing().helpfulCount + 1
             )
           );
-        allow delete: if isOwner(authorUid) || isAdmin();
+        allow delete: if isAdmin() || (isOwner(authorUid) && isNotDeleted());
 
         match /votes/{voterUid} {
           allow get: if isOwner(voterUid) || isAdmin();
@@ -1057,29 +1092,32 @@ service cloud.firestore {
         && incoming().createdAt == request.time
         && (
           isAdmin() ||
-          incoming().type in ['release', 'update', 'refund_request'] ||
-          (incoming().recipientUid == request.auth.uid && incoming().type in [
-            'account', 'vip_welcome', 'vip_renewal', 'vip_expiry_warning', 'vip_expired',
-            'vip_upgrade', 'vip_offer', 'vip_early_access', 'vip_payment', 'payout_update'
-          ])
+          (isNotDeleted() && (
+            incoming().type in ['release', 'update', 'refund_request'] ||
+            (incoming().recipientUid == request.auth.uid && incoming().type in [
+              'account', 'vip_welcome', 'vip_renewal', 'vip_expiry_warning', 'vip_expired',
+              'vip_upgrade', 'vip_offer', 'vip_early_access', 'vip_payment', 'payout_update'
+            ])
+          ))
         );
       allow update: if isSignedIn() && isValidId(notifId)
         && isValidNotification(incoming(), notifId)
         && (
           isAdmin() ||
           (
-            existing().recipientUid == request.auth.uid
+            isNotDeleted()
+            && existing().recipientUid == request.auth.uid
             && incoming().diff(existing()).affectedKeys().hasOnly(['read'])
           )
         );
-      allow delete: if isAdmin() || (isSignedIn() && existing().recipientUid == request.auth.uid);
+      allow delete: if isAdmin() || (isSignedIn() && isNotDeleted() && existing().recipientUid == request.auth.uid);
     }
 
     // Reports
     match /reports/{reportId} {
       allow get: if isAdmin() || (isSignedIn() && resource != null && resource.data.reporterUid == request.auth.uid);
       allow list: if isAdmin() || (isSignedIn() && resource.data.reporterUid == request.auth.uid);
-      allow create: if isSignedIn() && isValidId(reportId)
+      allow create: if isSignedIn() && (isAdmin() || isNotDeleted()) && isValidId(reportId)
         && isValidReport(incoming(), reportId)
         && incoming().reporterUid == request.auth.uid
         && incoming().status == 'open'
@@ -1133,13 +1171,14 @@ service cloud.firestore {
 
     // VIP Membership Records (keyed by uid; activation requires server verificationProof or admin)
     match /vipMemberships/{uid} {
-      allow get: if isOwner(uid) || isAdmin();
+      allow get: if isAdmin() || (isOwner(uid) && isNotDeleted());
       allow list: if isAdmin();
       allow create: if isValidId(uid) && isValidVipMembership(incoming(), uid)
         && (
           isAdmin() ||
           (
             isOwner(uid)
+            && isNotDeleted()
             && incoming().blockedFromVip != true
             && incoming().verificationProof.size() >= 32
             && incoming().createdAt == request.time
@@ -1153,6 +1192,7 @@ service cloud.firestore {
           isAdmin() ||
           (
             isOwner(uid)
+            && isNotDeleted()
             && existing().status != 'suspended'
             && existing().blockedFromVip != true
             && incoming().updatedAt == request.time
@@ -1238,7 +1278,7 @@ service cloud.firestore {
       allow list: if isAdmin() || (isSignedIn() && (resource.data.uid == request.auth.uid || resource.data.developerOwnerUid == request.auth.uid));
       allow create: if isSignedIn() && isValidId(orderId)
         && isValidVipOrder(incoming(), orderId)
-        && (isAdmin() || incoming().uid == request.auth.uid)
+        && (isAdmin() || (isNotDeleted() && incoming().uid == request.auth.uid))
         && incoming().createdAt == request.time;
       allow update: if isAdmin()
         && incoming().diff(existing()).affectedKeys().hasOnly(['status'])
@@ -1254,7 +1294,7 @@ service cloud.firestore {
         && incoming().keys().hasAll(['id', 'uid', 'offerId', 'offerTitle', 'appId', 'appTitle', 'redemptionType', 'tokensSpent', 'discountUsd', 'createdAt'])
         && incoming().keys().hasOnly(['id', 'uid', 'offerId', 'offerTitle', 'appId', 'appTitle', 'redemptionType', 'tokensSpent', 'discountUsd', 'vipTierAtRedemption', 'createdAt'])
         && incoming().id == redemptionId
-        && (isAdmin() || incoming().uid == request.auth.uid)
+        && (isAdmin() || (isNotDeleted() && incoming().uid == request.auth.uid))
         && incoming().tokensSpent is number && incoming().tokensSpent >= 0
         && incoming().discountUsd is number && incoming().discountUsd >= 0
         && incoming().createdAt == request.time;
@@ -1265,7 +1305,7 @@ service cloud.firestore {
     match /vipSupport/{ticketId} {
       allow get: if isAdmin() || (isSignedIn() && resource != null && resource.data.uid == request.auth.uid);
       allow list: if isAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid);
-      allow create: if isSignedIn() && isValidId(ticketId)
+      allow create: if isSignedIn() && (isAdmin() || isNotDeleted()) && isValidId(ticketId)
         && incoming().keys().hasAll(['id', 'uid', 'userEmail', 'displayName', 'vipTier', 'subject', 'category', 'message', 'priority', 'status', 'createdAt', 'updatedAt'])
         && incoming().keys().hasOnly(['id', 'uid', 'userEmail', 'displayName', 'vipTier', 'subject', 'category', 'message', 'priority', 'status', 'adminReply', 'createdAt', 'updatedAt'])
         && incoming().id == ticketId
@@ -1293,13 +1333,14 @@ service cloud.firestore {
 
     // Seller Subscriptions (gating Developer Portal and APK publishing)
     match /sellerSubscriptions/{uid} {
-      allow get: if isOwner(uid) || isAdmin();
+      allow get: if isAdmin() || (isOwner(uid) && isNotDeleted());
       allow list: if isAdmin();
       allow create: if isValidId(uid) && isValidSellerSubscription(incoming(), uid)
         && (
           isAdmin() ||
           (
             isOwner(uid)
+            && isNotDeleted()
             && incoming().status == 'active'
             && incoming().verificationProof.size() >= 32
             && incoming().createdAt == request.time
@@ -1313,6 +1354,7 @@ service cloud.firestore {
           isAdmin() ||
           (
             isOwner(uid)
+            && isNotDeleted()
             && existing().status != 'suspended'
             && incoming().updatedAt == request.time
             && (
@@ -1381,7 +1423,7 @@ service cloud.firestore {
     // Seller Payout Requests (M-Pesa, Airtel Money, Bank)
     match /sellerPayouts/{payoutId} {
       allow get, list: if isSignedIn() && (isAdmin() || (resource != null && resource.data.sellerUid == request.auth.uid));
-      allow create: if isSignedIn() && isValidId(payoutId)
+      allow create: if isSignedIn() && isNotDeleted() && isValidId(payoutId)
         && incoming().sellerUid == request.auth.uid
         && isValidSellerPayout(incoming(), payoutId)
         && incoming().createdAt == request.time
@@ -1413,14 +1455,14 @@ service cloud.firestore {
         resource.data.recipientUid == request.auth.uid ||
         resource.data.recipientUid == 'all'
       );
-      allow create: if isSignedIn() && isValidId(messageId)
+      allow create: if isSignedIn() && (isAdmin() || isNotDeleted()) && isValidId(messageId)
         && incoming().senderUid == request.auth.uid
         && isStr(incoming().text, 1, 2000)
         && incoming().read == false
         && (isAdmin() || (incoming().recipientUid != 'all' && incoming().senderRole != 'admin'));
       allow update: if isSignedIn() && (
         isAdmin() ||
-        (resource.data.recipientUid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['read']))
+        (isNotDeleted() && resource.data.recipientUid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['read']))
       );
       allow delete: if isAdmin();
     }
@@ -1431,7 +1473,7 @@ service cloud.firestore {
         isAdmin() ||
         (resource != null && (resource.data.buyerUid == request.auth.uid || resource.data.developerOwnerUid == request.auth.uid))
       );
-      allow create: if isSignedIn() && isValidId(orderId)
+      allow create: if isSignedIn() && (isAdmin() || isNotDeleted()) && isValidId(orderId)
         && incoming().buyerUid == request.auth.uid
         && (!('id' in incoming()) || incoming().id == orderId)
         && (!('status' in incoming()) || incoming().status in ['pending', 'processing', 'completed', 'paid', 'failed', 'cancelled'])
@@ -1482,7 +1524,7 @@ service cloud.firestore {
     match /refundRequests/{refundId} {
       allow get: if isAdmin() || (isSignedIn() && resource != null && (resource.data.buyerUid == request.auth.uid || resource.data.developerOwnerUid == request.auth.uid));
       allow list: if isAdmin() || (isSignedIn() && (resource.data.buyerUid == request.auth.uid || resource.data.developerOwnerUid == request.auth.uid));
-      allow create: if isSignedIn() && isValidId(refundId)
+      allow create: if isSignedIn() && (isAdmin() || isNotDeleted()) && isValidId(refundId)
         && isValidRefundRequest(incoming(), refundId)
         && incoming().buyerUid == request.auth.uid
         && incoming().status == 'pending'

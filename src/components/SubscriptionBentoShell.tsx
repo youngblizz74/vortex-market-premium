@@ -238,7 +238,12 @@ export function SubscriptionBentoShell({
   const [bankRef, setBankRef] = useState('');
   const [cryptoNetwork, setCryptoNetwork] = useState<'USDT-TRC20' | 'USDT-ERC20' | 'BTC'>('USDT-TRC20');
   const pinVerifiedRef = useRef(false);
+  const completedTxRef = useRef<string | null>(null);
+  const onSubmitRef = useRef(onSubmit);
+  onSubmitRef.current = onSubmit;
   const pollTimerRef = useRef<number | null>(null);
+  const [livePollWarning, setLivePollWarning] = useState('');
+  const [checkingLiveStatus, setCheckingLiveStatus] = useState(false);
 
   const detectedCardBrand = detectCardBrand(cardNumber);
 
@@ -350,14 +355,48 @@ export function SubscriptionBentoShell({
     setShowOneTapPrompt(false);
   };
 
-  const proceedAfterPinConfirmed = () => {
+  const proceedAfterPinConfirmed = (txId?: string) => {
+    if (txId && completedTxRef.current === txId) return;
+    if (txId) completedTxRef.current = txId;
     stopPolling();
     setMmPush(null);
     setMmPin('');
     setMmBusy(false);
     setMmError('');
+    setLivePollWarning('');
+    setCheckingLiveStatus(false);
     pinVerifiedRef.current = true;
-    onSubmit({ preventDefault: () => {} } as React.FormEvent);
+    onSubmitRef.current({ preventDefault: () => {} } as React.FormEvent);
+  };
+
+  const checkLivePushStatusNow = async (txId: string, carrierName: string, isManual = false) => {
+    if (isManual) {
+      setCheckingLiveStatus(true);
+      setLivePollWarning('');
+    }
+    try {
+      const st = await pollMobileMoneyStatus(txId);
+      if (st.status === 'succeeded') {
+        proceedAfterPinConfirmed(txId);
+      } else if (st.status === 'failed' || st.status === 'expired') {
+        stopPolling();
+        setMmPush(null);
+        setLivePollWarning('');
+        setMmError(st.failureReason || `${carrierName} payment was declined or timed out.`);
+      } else if (st.pollError) {
+        setLivePollWarning(st.pollError);
+      } else if (isManual) {
+        setLivePollWarning(`Still waiting for ${carrierName} confirmation on your phone.`);
+      } else {
+        setLivePollWarning('');
+      }
+    } catch (err) {
+      setLivePollWarning(
+        err instanceof Error ? err.message : 'Unable to reach server to check payment status.'
+      );
+    } finally {
+      if (isManual) setCheckingLiveStatus(false);
+    }
   };
 
   const handleCancelMmPush = async () => {
@@ -390,7 +429,7 @@ export function SubscriptionBentoShell({
         pin: mmPin,
       });
       if (res.status === 'succeeded') {
-        proceedAfterPinConfirmed();
+        proceedAfterPinConfirmed(mmPush.txId);
       } else {
         setMmError(res.failureReason || 'PIN confirmation failed.');
         setMmBusy(false);
@@ -421,8 +460,10 @@ export function SubscriptionBentoShell({
       return;
     }
 
+    const isFreeOrder = (selectedOption?.priceUsd ?? 0) <= 0;
+
     // 1. Nexus StunPay & Mobile Money (M-Pesa, Airtel, Yas, HaloPesa, T-Pesa via nexus.stanyxpro.com)
-    if (usesNexusPush && !pinVerifiedRef.current) {
+    if (usesNexusPush && !isFreeOrder && !pinVerifiedRef.current) {
       const digits = localPhone.replace(/\D/g, '');
       if (digits.length < 9) {
         setMmError(`Enter your Tanzania mobile money number for ${activeMethod?.shortName || 'Nexus StunPay'} first.`);
@@ -432,7 +473,9 @@ export function SubscriptionBentoShell({
 
       setMmBusy(true);
       setMmError('');
+      setLivePollWarning('');
       setGatewayCanFallback(false);
+      completedTxRef.current = null;
       try {
         const push = await initiateMobileMoneyPush({
           provider: selectedProvider,
@@ -448,19 +491,8 @@ export function SubscriptionBentoShell({
 
         if (push.mode === 'live') {
           stopPolling();
-          pollTimerRef.current = window.setInterval(async () => {
-            try {
-              const st = await pollMobileMoneyStatus(push.txId);
-              if (st.status === 'succeeded') {
-                proceedAfterPinConfirmed();
-              } else if (st.status === 'failed' || st.status === 'expired') {
-                stopPolling();
-                setMmPush(null);
-                setMmError(st.failureReason || `${push.carrierName} payment was declined or timed out.`);
-              }
-            } catch {
-              // Keep polling transiently until TTL expires
-            }
+          pollTimerRef.current = window.setInterval(() => {
+            void checkLivePushStatusNow(push.txId, push.carrierName, false);
           }, 2500);
         }
       } catch (err) {
@@ -703,6 +735,20 @@ export function SubscriptionBentoShell({
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />
                       <span>Waiting for {mmPush.carrierName} confirmation…</span>
                     </div>
+                    {livePollWarning && (
+                      <p className="text-[11px] text-amber-300 leading-snug break-words">
+                        {livePollWarning}
+                      </p>
+                    )}
+                    <button
+                      type="button"
+                      disabled={checkingLiveStatus}
+                      onClick={() => void checkLivePushStatusNow(mmPush.txId, mmPush.carrierName, true)}
+                      className="w-full h-9 rounded-full bg-[#10B981]/20 hover:bg-[#10B981]/30 border border-[#10B981]/40 text-[#4ADE80] text-[11px] font-semibold transition-colors disabled:opacity-50 inline-flex items-center justify-center gap-1.5"
+                    >
+                      {checkingLiveStatus && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                      <span>{checkingLiveStatus ? 'Checking…' : "I've Paid · Check Status"}</span>
+                    </button>
                   </div>
                 ) : (
                   <div className="space-y-3">
@@ -1034,7 +1080,8 @@ export function SubscriptionBentoShell({
                             <span className="text-zinc-500">Disconnected · Use Nexus StunPay</span>
                           ) : isMethodDeactivated ? (
                             <span className="text-zinc-500">Deactivated by administrator</span>
-                          ) : gatewayStatus?.gateways?.nexus?.live ? (
+                          ) : (isNexusGatewayProvider(method.providerValue) || method.kind === 'mobile_money') &&
+                            gatewayStatus?.gateways?.nexus?.live ? (
                             'Nexus StunPay Live'
                           ) : (
                             method.subtitle
@@ -1498,10 +1545,10 @@ export function SubscriptionBentoShell({
                       </span>
                     </label>
                     {inlineNotice && (
-                      <div className="flex items-center justify-between gap-2 text-[11px] text-red-400">
-                        <p className="flex items-center gap-1 min-w-0">
-                          <AlertCircle className="w-3 h-3 shrink-0" />
-                          <span className="truncate" title={inlineNotice}>{inlineNotice}</span>
+                      <div className="flex items-start justify-between gap-2 text-[11px] text-red-400">
+                        <p className="flex items-start gap-1 min-w-0">
+                          <AlertCircle className="w-3 h-3 shrink-0 mt-0.5" />
+                          <span className="break-words leading-snug">{inlineNotice}</span>
                         </p>
                         {gatewayCanFallback && (
                           <button
@@ -1710,7 +1757,18 @@ export function SubscriptionBentoShell({
                     <div className="min-w-0">
                       <p className="text-xs font-semibold text-white truncate">All Methods</p>
                       <p className="text-[10px] text-[#8E8E93] truncate">
-                        {paymentMethods.filter((m) => !m.disconnected).length + MOBILE_MONEY_METHODS.filter((c) => !c.disconnected).length - 1} active
+                        {(() => {
+                          const activeTop = paymentMethods.filter(
+                            (m) => !m.disconnected && !isMethodDisabled(m.id) && !isMethodDisabled(m.providerValue)
+                          ).length;
+                          const activeCarriers = MOBILE_MONEY_METHODS.filter(
+                            (c) => !c.disconnected && !disabledSet.has(c.id)
+                          ).length;
+                          const hasMobileRow = paymentMethods.some(
+                            (m) => m.id === 'mobile_money' && !m.disconnected && !isMethodDisabled(m.id)
+                          );
+                          return `${Math.max(0, activeTop - (hasMobileRow ? 1 : 0) + activeCarriers)} active`;
+                        })()}
                       </p>
                     </div>
                   </button>

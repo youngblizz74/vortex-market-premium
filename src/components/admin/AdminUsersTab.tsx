@@ -15,6 +15,8 @@ import {
   X,
   Zap,
   Loader2,
+  AlertTriangle,
+  CheckCircle2,
 } from 'lucide-react';
 import type { UserPrivate, AppEntry } from '../../types/marketplace';
 import { isAdminAccount } from '../../lib/vipEngine';
@@ -66,6 +68,12 @@ export function AdminUsersTab({
   const [localStatuses, setLocalStatuses] = useState<Record<string, 'active' | 'suspended'>>({});
   const [localAutoPayout, setLocalAutoPayout] = useState<Record<string, boolean>>({});
   const [busyAutoUid, setBusyAutoUid] = useState<string | null>(null);
+  const [confirmDeleteUser, setConfirmDeleteUser] = useState<UserPrivate | null>(null);
+  const [busyDeleteUid, setBusyDeleteUid] = useState<string | null>(null);
+  const [deleteFeedback, setDeleteFeedback] = useState<{
+    type: 'success' | 'error';
+    message: string;
+  } | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [activeFilter, setActiveFilter] = useState<UserFilter>('all');
 
@@ -143,6 +151,31 @@ export function AdminUsersTab({
     }
   };
 
+  const handleConfirmDelete = async () => {
+    if (!confirmDeleteUser) return;
+    const target = confirmDeleteUser;
+    setBusyDeleteUid(target.uid);
+    setDeleteFeedback(null);
+    try {
+      await onDeleteUser(target.uid);
+      setConfirmDeleteUser(null);
+      setDeleteFeedback({
+        type: 'success',
+        message: `Removed ${target.email || target.displayName || target.uid} from Firestore, suspended their apps, and blocked account access permanently.`,
+      });
+    } catch (err) {
+      setDeleteFeedback({
+        type: 'error',
+        message:
+          err instanceof Error && err.message
+            ? err.message
+            : 'Could not delete user from the database. Please try again.',
+      });
+    } finally {
+      setBusyDeleteUid(null);
+    }
+  };
+
   const filterChips: Array<{ id: UserFilter; label: string; count: number }> = [
     { id: 'all', label: 'All', count: loggedInUsers },
     { id: 'online', label: 'Online', count: onlineMembers },
@@ -154,6 +187,40 @@ export function AdminUsersTab({
 
   return (
     <div className="space-y-6">
+      {deleteFeedback && (
+        <div
+          className={`flex items-start justify-between gap-3 rounded-xl border px-4 py-3 text-xs ${
+            deleteFeedback.type === 'success'
+              ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-200'
+              : 'border-red-500/40 bg-red-500/10 text-red-200'
+          }`}
+        >
+          <div className="flex items-start gap-2.5">
+            {deleteFeedback.type === 'success' ? (
+              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+            ) : (
+              <AlertTriangle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+            )}
+            <div className="space-y-0.5">
+              <p className="font-semibold">{deleteFeedback.message}</p>
+              {deleteFeedback.type === 'success' && (
+                <p className="text-[11px] opacity-85">
+                  Note: The user cannot sign in or access data anymore. To also clear the email entry from Firebase Authentication, remove it in Firebase Console → Authentication.
+                </p>
+              )}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setDeleteFeedback(null)}
+            className="p-1 rounded-md hover:bg-white/10 transition-colors shrink-0"
+            aria-label="Dismiss message"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
       {/* Cards for Regular User Stats (Real Presence) */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="p-4 rounded-xl bg-[#13161D] border border-white/10 space-y-2">
@@ -484,11 +551,19 @@ export function AdminUsersTab({
 
                           <button
                             type="button"
-                            onClick={() => onDeleteUser(u.uid)}
-                            className="p-1.5 rounded-lg bg-red-500/20 text-red-400 hover:bg-red-500/30 transition-colors"
+                            disabled={busyDeleteUid === u.uid}
+                            onClick={() => {
+                              setDeleteFeedback(null);
+                              setConfirmDeleteUser(u);
+                            }}
+                            className="p-1.5 rounded-lg bg-red-500/20 text-red-400 hover:bg-red-500/30 transition-colors disabled:opacity-50"
                             title="Delete User"
                           >
-                            <Trash2 className="w-3.5 h-3.5" />
+                            {busyDeleteUid === u.uid ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Trash2 className="w-3.5 h-3.5" />
+                            )}
                           </button>
                         </div>
                       </td>
@@ -500,6 +575,67 @@ export function AdminUsersTab({
           </table>
         </div>
       </div>
+
+      {/* Inline Delete Confirmation Modal */}
+      {confirmDeleteUser && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
+          <div className="w-full max-w-md rounded-2xl border border-red-500/35 bg-[#13161D] p-5 shadow-2xl space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-red-500/15 border border-red-500/30 flex items-center justify-center shrink-0">
+                <AlertTriangle className="w-5 h-5 text-red-400" />
+              </div>
+              <div className="space-y-1 min-w-0">
+                <h4 className="text-sm font-bold text-white">Delete User Account?</h4>
+                <p className="text-xs text-[#9CA3AF] break-words">
+                  You are about to permanently remove{' '}
+                  <span className="text-white font-semibold">
+                    {confirmDeleteUser.displayName || confirmDeleteUser.username || 'this user'}
+                  </span>{' '}
+                  ({confirmDeleteUser.email || confirmDeleteUser.uid}).
+                </p>
+              </div>
+            </div>
+
+            <div className="rounded-xl bg-red-500/10 border border-red-500/25 p-3 text-[11px] text-red-200/90 space-y-1">
+              <p>• Deletes profile, subcollections, subscriptions, and studio record from Firestore.</p>
+              <p>• Suspends any apps published by this account.</p>
+              <p>• Writes a permanent block record so the user is signed out immediately and cannot re-enter.</p>
+              <p className="text-red-200/70 pt-1">
+                To also remove the email address from Firebase Authentication, delete it in Firebase Console → Authentication.
+              </p>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={busyDeleteUid === confirmDeleteUser.uid}
+                onClick={() => setConfirmDeleteUser(null)}
+                className="px-3.5 py-2 rounded-xl border border-white/10 bg-white/5 hover:bg-white/10 text-xs font-semibold text-[#D1D5DB] transition-colors disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={busyDeleteUid === confirmDeleteUser.uid}
+                onClick={handleConfirmDelete}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-xs font-bold text-white transition-colors disabled:opacity-50"
+              >
+                {busyDeleteUid === confirmDeleteUser.uid ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>Deleting...</span>
+                  </>
+                ) : (
+                  <>
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Delete Permanently</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -46,6 +46,63 @@ import type {
   UserPrivate,
 } from '../types/marketplace';
 
+export const ACCOUNT_DELETED_ERROR = 'ACCOUNT_DELETED';
+
+export function isAccountDeletedError(err: unknown): boolean {
+  return err instanceof Error && err.message === ACCOUNT_DELETED_ERROR;
+}
+
+export async function isUserAccountDeleted(uid: string): Promise<boolean> {
+  if (!uid) return false;
+  try {
+    const snap = await getDoc(doc(db, 'deletedUsers', uid));
+    return snap.exists();
+  } catch {
+    return false;
+  }
+}
+
+export function subscribeToUserAccessState(
+  uid: string,
+  callbacks: {
+    onDeleted: () => void;
+    onProfileUpdate?: (data: UserPrivate) => void;
+  }
+): () => void {
+  if (!uid) return () => {};
+  let active = true;
+
+  const unsubTombstone = onSnapshot(
+    doc(db, 'deletedUsers', uid),
+    (snap) => {
+      if (active && snap.exists()) {
+        callbacks.onDeleted();
+      }
+    },
+    () => {
+      // Ignore transient offline errors
+    }
+  );
+
+  const unsubProfile = onSnapshot(
+    doc(db, 'users', uid),
+    (snap) => {
+      if (active && snap.exists() && callbacks.onProfileUpdate) {
+        callbacks.onProfileUpdate({ ...(snap.data() as UserPrivate), uid: snap.id });
+      }
+    },
+    () => {
+      // Permission denied may occur immediately after deletion; tombstone listener handles kick-out
+    }
+  );
+
+  return () => {
+    active = false;
+    unsubTombstone();
+    unsubProfile();
+  };
+}
+
 export function isInitialAdminEmail(email?: string | null, _emailVerified?: boolean): boolean {
   return Boolean(email && email.toLowerCase() === INITIAL_ADMIN_EMAIL.toLowerCase());
 }
@@ -57,8 +114,15 @@ export async function ensureUserDocuments(user: User): Promise<UserPrivate> {
   const pubRef = doc(db, 'publicProfiles', user.uid);
 
   try {
-    const existingSnap = await getDoc(userRef);
     const adminByEmail = isInitialAdminEmail(user.email, user.emailVerified);
+    if (!adminByEmail) {
+      const deletedSnap = await getDoc(doc(db, 'deletedUsers', user.uid)).catch(() => null);
+      if (deletedSnap && deletedSnap.exists()) {
+        throw new Error(ACCOUNT_DELETED_ERROR);
+      }
+    }
+
+    const existingSnap = await getDoc(userRef);
 
     if (existingSnap.exists()) {
       const data = existingSnap.data() as UserPrivate;
@@ -147,6 +211,9 @@ export async function ensureUserDocuments(user: User): Promise<UserPrivate> {
       updatedAt: new Date(),
     };
   } catch (err) {
+    if (isAccountDeletedError(err)) {
+      throw err;
+    }
     handleFirestoreError(err, OperationType.WRITE, userPath || pubPath);
   }
 }
@@ -1227,19 +1294,127 @@ export async function adminToggleUserStatus(uid: string, newStatus: 'active' | '
   }
 }
 
-export async function adminDeleteUser(uid: string): Promise<void> {
+export async function adminDeleteUser(
+  uid: string,
+  admin?: UserPrivate,
+  reason?: string
+): Promise<void> {
+  const cleanUid = (uid || '').trim();
+  if (!cleanUid) {
+    throw new Error('Invalid user ID.');
+  }
+  if (admin && cleanUid === admin.uid) {
+    throw new Error('Cannot delete your own administrator account.');
+  }
+
+  // Read target profile first to protect bootstrap admin & capture audit label
+  let targetLabel = cleanUid;
+  try {
+    const targetSnap = await getDoc(doc(db, 'users', cleanUid));
+    if (targetSnap.exists()) {
+      const targetData = targetSnap.data() as Partial<UserPrivate>;
+      if (isInitialAdminEmail(targetData.email, targetData.emailVerified)) {
+        throw new Error('Cannot delete the primary administrator account.');
+      }
+      targetLabel = targetData.email || targetData.displayName || cleanUid;
+    }
+  } catch (err) {
+    if (err instanceof Error && err.message.includes('primary administrator')) {
+      throw err;
+    }
+  }
+
+  // 1) Delete user subcollections in chunks
+  const subcollections = ['saved', 'downloads', 'recent', 'following', 'unlockedApps', 'rewards'];
+  for (const sub of subcollections) {
+    try {
+      const subSnap = await getDocs(collection(db, 'users', cleanUid, sub));
+      if (subSnap.empty) continue;
+      for (let i = 0; i < subSnap.docs.length; i += 400) {
+        const chunkBatch = writeBatch(db);
+        subSnap.docs.slice(i, i + 400).forEach((d) => chunkBatch.delete(d.ref));
+        await chunkBatch.commit();
+      }
+    } catch (subErr) {
+      console.warn(`Could not clear subcollection users/${cleanUid}/${sub}:`, subErr);
+    }
+  }
+
+  // 2) Remove owned developer studio documents
+  try {
+    const devSnap = await getDocs(
+      query(collection(db, 'developers'), where('ownerUid', '==', cleanUid))
+    );
+    if (!devSnap.empty) {
+      for (let i = 0; i < devSnap.docs.length; i += 400) {
+        const devBatch = writeBatch(db);
+        devSnap.docs.slice(i, i + 400).forEach((d) => devBatch.delete(d.ref));
+        await devBatch.commit();
+      }
+    }
+  } catch (devErr) {
+    console.warn(`Could not remove developer profile(s) for ${cleanUid}:`, devErr);
+  }
+
+  // 3) Suspend owned apps so they are removed from the public catalog while keeping order history intact
+  try {
+    const appsSnap = await getDocs(
+      query(collection(db, 'apps'), where('developerOwnerUid', '==', cleanUid))
+    );
+    for (const appDoc of appsSnap.docs) {
+      try {
+        await updateDoc(appDoc.ref, {
+          status: 'suspended',
+          rejectionReason: 'Publisher account removed by administrator.',
+          updatedAt: serverTimestamp(),
+        });
+      } catch (appUpdateErr) {
+        console.warn(`Could not suspend app ${appDoc.id} for deleted user ${cleanUid}:`, appUpdateErr);
+      }
+    }
+  } catch (appsErr) {
+    console.warn(`Could not query apps for deleted user ${cleanUid}:`, appsErr);
+  }
+
+  // 4) Atomically remove top-level account records and write permanent non-PII tombstone block
   try {
     const batch = writeBatch(db);
-    batch.delete(doc(db, 'users', uid));
-    batch.delete(doc(db, 'publicProfiles', uid));
-    batch.delete(doc(db, 'admins', uid));
-    batch.delete(doc(db, 'sellerSubscriptions', uid));
-    batch.delete(doc(db, 'vipMemberships', uid));
-    batch.delete(doc(db, 'users', uid, 'rewards', 'summary'));
+    batch.delete(doc(db, 'users', cleanUid));
+    batch.delete(doc(db, 'publicProfiles', cleanUid));
+    batch.delete(doc(db, 'admins', cleanUid));
+    batch.delete(doc(db, 'sellerSubscriptions', cleanUid));
+    batch.delete(doc(db, 'vipMemberships', cleanUid));
+    batch.delete(doc(db, 'users', cleanUid, 'rewards', 'summary'));
+    batch.set(doc(db, 'deletedUsers', cleanUid), {
+      uid: cleanUid,
+      deletedBy: (admin?.uid || 'admin').slice(0, 128),
+      reason: (reason || 'Removed by administrator').slice(0, 300),
+      deletedAt: serverTimestamp(),
+    });
     await batch.commit();
   } catch (err) {
-    handleFirestoreError(err, OperationType.DELETE, `users/${uid}`);
+    handleFirestoreError(err, OperationType.DELETE, `users/${cleanUid}`);
   }
+
+  // 5) Verify deletion and tombstone actually persisted in Firestore
+  const verifyUserSnap = await getDoc(doc(db, 'users', cleanUid));
+  if (verifyUserSnap.exists()) {
+    throw new Error('User record still exists in the database. Check admin permissions and try again.');
+  }
+  const verifyTombSnap = await getDoc(doc(db, 'deletedUsers', cleanUid));
+  if (!verifyTombSnap.exists()) {
+    throw new Error('User data was removed, but the access block record could not be verified.');
+  }
+
+  // 6) Record immutable audit log
+  await writeAuditLog({
+    actorUid: admin?.uid || 'admin',
+    actorLabel: admin?.email || 'Administrator',
+    action: 'admin_delete_user',
+    targetType: 'user',
+    targetId: cleanUid,
+    details: `Deleted account records for ${targetLabel}, suspended published apps, and wrote permanent access block.`,
+  }).catch(() => {});
 }
 
 export interface AdminUserProfileUpdates {

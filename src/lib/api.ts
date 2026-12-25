@@ -545,6 +545,7 @@ export interface MobileMoneyPushResponse {
   feeTzs?: number;
   message?: string;
   failureReason?: string;
+  pollError?: string;
 }
 
 export interface NexusWalletBalanceResponse {

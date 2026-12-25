@@ -1066,15 +1066,20 @@ function getNexusBaseUrl(): string {
   return NEXUS_DEFAULT_BASE_URL;
 }
 
+function getNexusApiKeys(): string[] {
+  const candidates = [
+    cleanEnvValue(process.env.NEXUS_API_KEY),
+    cleanEnvValue(process.env.STANYPAW_PAY_API_KEY),
+  ].filter((k) => isRealEnvValue(k));
+  return Array.from(new Set(candidates));
+}
+
 function getNexusApiKey(): string {
-  const key =
-    cleanEnvValue(process.env.STANYPAW_PAY_API_KEY) ||
-    cleanEnvValue(process.env.NEXUS_API_KEY);
-  return isRealEnvValue(key) ? key : '';
+  return getNexusApiKeys()[0] || '';
 }
 
 function isNexusConfigured(): boolean {
-  return Boolean(getNexusApiKey());
+  return getNexusApiKeys().length > 0;
 }
 
 function isHarakaPayConfigured(): boolean {
@@ -1120,8 +1125,8 @@ async function nexusRequest(
   path: string,
   options: { method: 'GET' | 'POST'; body?: Record<string, unknown> }
 ): Promise<{ ok: boolean; status: number; json: Record<string, unknown>; text: string }> {
-  const apiKey = getNexusApiKey();
-  if (!apiKey) {
+  const apiKeys = getNexusApiKeys();
+  if (apiKeys.length === 0) {
     throw new Error('Nexus StunPay API key not configured. Set STANYPAW_PAY_API_KEY or NEXUS_API_KEY in Secrets.');
   }
   const baseUrl = getNexusBaseUrl();
@@ -1131,36 +1136,47 @@ async function nexusRequest(
   }
   const safeUrl = await assertSafeExternalUrl(targetUrl.toString());
 
-  const headers: Record<string, string> = {
-    Accept: 'application/json',
-    'x-api-key': apiKey,
-    'X-API-Key': apiKey,
-    Authorization: `Bearer ${apiKey}`,
-  };
-  if (options.body) {
-    headers['Content-Type'] = 'application/json';
-  }
-
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 15_000);
-  try {
-    const upstreamRes = await fetch(safeUrl.toString(), {
-      method: options.method,
-      headers,
-      body: options.body ? JSON.stringify(options.body) : undefined,
-      signal: controller.signal,
-    });
-    const text = await upstreamRes.text();
-    let json: Record<string, unknown> = {};
-    try {
-      json = text ? (JSON.parse(text) as Record<string, unknown>) : {};
-    } catch {
-      json = {};
+  let lastResult: { ok: boolean; status: number; json: Record<string, unknown>; text: string } | null = null;
+  for (let i = 0; i < apiKeys.length; i += 1) {
+    const apiKey = apiKeys[i];
+    const headers: Record<string, string> = {
+      Accept: 'application/json',
+      'x-api-key': apiKey,
+      Authorization: `Bearer ${apiKey}`,
+    };
+    if (options.body) {
+      headers['Content-Type'] = 'application/json';
     }
-    return { ok: upstreamRes.ok, status: upstreamRes.status, json, text };
-  } finally {
-    clearTimeout(timer);
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 15_000);
+    try {
+      const upstreamRes = await fetch(safeUrl.toString(), {
+        method: options.method,
+        headers,
+        body: options.body ? JSON.stringify(options.body) : undefined,
+        signal: controller.signal,
+      });
+      const text = await upstreamRes.text();
+      let json: Record<string, unknown> = {};
+      try {
+        json = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+      } catch {
+        json = {};
+      }
+      lastResult = { ok: upstreamRes.ok, status: upstreamRes.status, json, text };
+      const errStr = String(json.error || json.message || '').toLowerCase();
+      const shouldTryNextKey =
+        i < apiKeys.length - 1 &&
+        (upstreamRes.status === 401 || errStr.includes('unknown api key'));
+      if (!shouldTryNextKey) {
+        return lastResult;
+      }
+    } finally {
+      clearTimeout(timer);
+    }
   }
+  return lastResult!;
 }
 
 // Legacy HarakaPay endpoints are permanently disconnected in favor of https://nexus.stanyxpro.com
@@ -1233,14 +1249,45 @@ async function fetchLiveNexusWalletSummary(): Promise<{
   }
 
   try {
+    const toFiniteNum = (value: unknown): number | null => {
+      if (typeof value === 'number' && Number.isFinite(value)) return value;
+      if (typeof value === 'string') {
+        const cleaned = value.replace(/[,\s]/g, '').trim();
+        if (cleaned !== '' && /^-?\d+(\.\d+)?$/.test(cleaned)) {
+          const parsed = Number(cleaned);
+          return Number.isFinite(parsed) ? parsed : null;
+        }
+      }
+      return null;
+    };
+
+    const pickFirstNumber = (
+      containers: Array<Record<string, unknown> | null>,
+      keys: string[]
+    ): number | null => {
+      for (const c of containers) {
+        if (!c) continue;
+        for (const k of keys) {
+          const num = toFiniteNum(c[k]);
+          if (num !== null) return num;
+        }
+      }
+      return null;
+    };
+
     const upstream = await nexusRequest('/api/v1/pay/payouts', { method: 'GET' });
     if (!upstream.ok || upstream.json.success === false) {
-      const msg =
+      const rawMsg =
         typeof upstream.json.error === 'string'
           ? upstream.json.error
           : typeof upstream.json.message === 'string'
             ? upstream.json.message
             : `Nexus StunPay returned HTTP ${upstream.status}`;
+      const isBadKey =
+        upstream.status === 401 || rawMsg.toLowerCase().includes('unknown api key');
+      const msg = isBadKey
+        ? 'Nexus StunPay rejected the API key (Unknown API key). Verify NEXUS_API_KEY / STANYPAW_PAY_API_KEY in AI Studio Settings → Secrets.'
+        : rawMsg;
       return {
         ok: false,
         status: 502,
@@ -1264,27 +1311,83 @@ async function fetchLiveNexusWalletSummary(): Promise<{
       upstream.json.data && !Array.isArray(upstream.json.data) && typeof upstream.json.data === 'object'
         ? (upstream.json.data as Record<string, unknown>)
         : null;
-    const rawBalance =
-      typeof upstream.json.balance_tzs === 'number'
-        ? upstream.json.balance_tzs
-        : typeof nestedData?.balance_tzs === 'number'
-          ? nestedData.balance_tzs
-          : 0;
-    const rawEarned =
-      typeof upstream.json.total_earned_tzs === 'number'
-        ? upstream.json.total_earned_tzs
-        : typeof nestedData?.total_earned_tzs === 'number'
-          ? nestedData.total_earned_tzs
-          : 0;
-    const minPayoutTzs =
-      typeof upstream.json.min_payout_tzs === 'number' ? upstream.json.min_payout_tzs : 3500;
-    const payoutFeeTzs =
-      typeof upstream.json.payout_fee_tzs === 'number' ? upstream.json.payout_fee_tzs : 3000;
+    const nestedWallet =
+      upstream.json.wallet && typeof upstream.json.wallet === 'object'
+        ? (upstream.json.wallet as Record<string, unknown>)
+        : nestedData?.wallet && typeof nestedData.wallet === 'object'
+          ? (nestedData.wallet as Record<string, unknown>)
+          : null;
+    const nestedSummary =
+      upstream.json.summary && typeof upstream.json.summary === 'object'
+        ? (upstream.json.summary as Record<string, unknown>)
+        : nestedData?.summary && typeof nestedData.summary === 'object'
+          ? (nestedData.summary as Record<string, unknown>)
+          : null;
+
+    const containers = [upstream.json, nestedData, nestedWallet, nestedSummary];
+    const balanceKeys = [
+      'balance_tzs',
+      'wallet_balance_tzs',
+      'available_balance_tzs',
+      'current_balance_tzs',
+      'net_balance_tzs',
+      'walletBalanceTzs',
+      'wallet_balance',
+      'available_balance',
+      'current_balance',
+      'balance',
+    ];
+    const earnedKeys = [
+      'total_earned_tzs',
+      'earned_tzs',
+      'total_collected_tzs',
+      'total_revenue_tzs',
+      'totalEarnedTzs',
+      'total_earned',
+      'total_sales_tzs',
+      'earned',
+    ];
+
+    let parsedBalance = pickFirstNumber(containers, balanceKeys);
+    let parsedEarned = pickFirstNumber(containers, earnedKeys);
+
+    // If /api/v1/pay/payouts succeeded without balance fields, probe /api/v1/pay/balance once
+    if (parsedBalance === null) {
+      try {
+        const balRes = await nexusRequest('/api/v1/pay/balance', { method: 'GET' });
+        if (balRes.ok && balRes.json.success !== false) {
+          const balData =
+            balRes.json.data && !Array.isArray(balRes.json.data) && typeof balRes.json.data === 'object'
+              ? (balRes.json.data as Record<string, unknown>)
+              : null;
+          const balWallet =
+            balRes.json.wallet && typeof balRes.json.wallet === 'object'
+              ? (balRes.json.wallet as Record<string, unknown>)
+              : balData?.wallet && typeof balData.wallet === 'object'
+                ? (balData.wallet as Record<string, unknown>)
+                : null;
+          const balContainers = [balRes.json, balData, balWallet];
+          parsedBalance = pickFirstNumber(balContainers, balanceKeys);
+          if (parsedEarned === null) {
+            parsedEarned = pickFirstNumber(balContainers, earnedKeys);
+          }
+        }
+      } catch {
+        // Optional fallback endpoint — ignore if unsupported
+      }
+    }
+
+    const rawBalance = parsedBalance ?? 0;
+    const rawEarned = parsedEarned ?? 0;
+    const minPayoutTzs = pickFirstNumber(containers, ['min_payout_tzs', 'minPayoutTzs']) ?? 3500;
+    const payoutFeeTzs = pickFirstNumber(containers, ['payout_fee_tzs', 'payoutFeeTzs']) ?? 3000;
     const payouts = Array.isArray(upstream.json.data)
       ? upstream.json.data
       : Array.isArray(nestedData?.payouts)
         ? nestedData.payouts
-        : [];
+        : Array.isArray(upstream.json.payouts)
+          ? upstream.json.payouts
+          : [];
     const provider =
       typeof upstream.json.provider === 'string' && upstream.json.provider
         ? upstream.json.provider
@@ -4020,7 +4123,14 @@ app.post(
       }
 
       try {
-        const appUrlBase = cleanEnvValue(process.env.APP_URL).replace(/\/$/, '');
+        let appUrlBase = cleanEnvValue(process.env.APP_URL).replace(/\/$/, '');
+        if (!appUrlBase) {
+          const fwdHost = String(req.headers['x-forwarded-host'] || req.get('host') || '').split(',')[0].trim();
+          const fwdProto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
+          if (fwdProto === 'https' && fwdHost && /^[a-z0-9.-]+\.run\.app$/i.test(fwdHost)) {
+            appUrlBase = `https://${fwdHost}`;
+          }
+        }
         const webhookSecret = cleanEnvValue(process.env.NEXUS_WEBHOOK_SECRET);
         const callbackUrl = appUrlBase
           ? `${appUrlBase}/api/payments/nexus/webhook${webhookSecret ? `?token=${encodeURIComponent(webhookSecret)}` : ''}`
@@ -4042,12 +4152,16 @@ app.post(
         });
 
         if (!upstream.ok || upstream.json.success === false) {
-          const msg =
+          const rawMsg =
             typeof upstream.json.error === 'string'
               ? upstream.json.error
               : typeof upstream.json.message === 'string'
                 ? upstream.json.message
                 : `Imeshindwa kutuma ombi la ${carrier.name} kupitia Nexus StunPay (HTTP ${upstream.status}).`;
+          const msg =
+            upstream.status === 401 || rawMsg.toLowerCase().includes('unknown api key')
+              ? 'Nexus StunPay rejected the API key (Unknown API key). Check NEXUS_API_KEY / STANYPAW_PAY_API_KEY in Secrets.'
+              : rawMsg;
           res.status(upstream.ok ? 400 : 502).json({
             error: msg,
             canUseSandboxFallback: !strictLive,
@@ -4061,7 +4175,13 @@ app.post(
             ? (upstream.json.data as Record<string, unknown>)
             : {};
         const orderRef = String(
-          upstreamData.order_ref || upstream.json.order_ref || upstream.json.order_id || externalId
+          upstreamData.order_ref ||
+            upstreamData.reference ||
+            upstreamData.order_id ||
+            upstream.json.order_ref ||
+            upstream.json.reference ||
+            upstream.json.order_id ||
+            externalId
         );
         const netAmountTzs =
           typeof upstreamData.net_merchant_tzs === 'number'
@@ -4202,8 +4322,35 @@ app.post(
     const { methodKind, provider, amountUsd, forceSandbox } = parsed.data;
     const isNexusProvider =
       provider.toLowerCase().includes('nexus') || provider.toLowerCase().includes('stany');
+    const strictLive = cleanEnvValue(process.env.STRICT_LIVE_PAYMENTS).toLowerCase() === 'true';
 
-    if (!isNexusProvider && amountUsd > 0 && !forceSandbox) {
+    // Honor admin enable/disable toggle for Visa / Mastercard in platformSettings/paymentMethods
+    if (methodKind === 'card') {
+      const pmDoc = await fetchFirestoreDocRest('platformSettings/paymentMethods', undefined, 10_000).catch(
+        () => null
+      );
+      const disabledIds = Array.isArray(pmDoc?.disabledMethodIds)
+        ? (pmDoc.disabledMethodIds as unknown[]).filter((x): x is string => typeof x === 'string')
+        : [];
+      if (disabledIds.includes('card')) {
+        res.status(403).json({
+          error: 'Card payments (Visa / Mastercard) are currently disabled by the administrator.',
+          disabled: true,
+          canUseSandboxFallback: false,
+          gateway: 'card',
+        });
+        return;
+      }
+      if (amountUsd > 0 && !forceSandbox) {
+        res.status(503).json({
+          error:
+            'Visa / Mastercard is enabled in Payment Method Manager, but no live card processor API key is connected yet. Pay via Nexus StunPay (Mobile Money STK) for live charges, or use Test Sandbox.',
+          canUseSandboxFallback: !strictLive,
+          gateway: 'card',
+        });
+        return;
+      }
+    } else if (!isNexusProvider && amountUsd > 0 && !forceSandbox) {
       res.status(410).json({
         error: 'Other payment gateways are disconnected. Please pay with Nexus StunPay (https://nexus.stanyxpro.com).',
         disconnected: true,
@@ -4219,7 +4366,7 @@ app.post(
       gateway: isNexusProvider ? 'nexus' : methodKind,
       reference,
       provider,
-      message: `${provider} verified.`,
+      message: `${provider} verified (sandbox mode).`,
     });
   }
 );
@@ -4240,6 +4387,7 @@ app.get('/api/payments/mobile-money/status/:txId', requireAuth, async (req: Auth
   }
 
   // Live poll Nexus StunPay /api/v1/pay/status/{order_ref} (throttled to >= 2s per tx)
+  let pollError: string | undefined;
   if (
     record.status === 'pending_pin' &&
     record.mode === 'live' &&
@@ -4260,8 +4408,21 @@ app.get('/api/payments/mobile-money/status/:txId', requireAuth, async (req: Auth
             : upstream.json.payment && typeof upstream.json.payment === 'object'
               ? (upstream.json.payment as Record<string, unknown>)
               : upstream.json;
-        const rawStatus = String(paymentObj.status || '').toLowerCase();
-        if (['completed', 'succeeded', 'paid', 'success'].includes(rawStatus)) {
+        const rawStatus = String(
+          paymentObj.status ||
+            paymentObj.payment_status ||
+            paymentObj.transaction_status ||
+            paymentObj.state ||
+            upstream.json.status ||
+            ''
+        )
+          .trim()
+          .toLowerCase();
+        if (
+          ['completed', 'succeeded', 'paid', 'success', 'settled', 'confirmed', 'complete', 'approved'].includes(
+            rawStatus
+          )
+        ) {
           record.status = 'succeeded';
           saveMobileMoneyTx(record.txId, record);
           void sendWhatsAppPaymentAlert({
@@ -4278,15 +4439,23 @@ app.get('/api/payments/mobile-money/status/:txId', requireAuth, async (req: Auth
           record.failureReason = `Malipo ya ${record.carrierName} yamekataliwa au yameghairiwa.`;
           saveMobileMoneyTx(record.txId, record);
         }
+      } else {
+        pollError =
+          typeof upstream.json.error === 'string'
+            ? upstream.json.error
+            : typeof upstream.json.message === 'string'
+              ? upstream.json.message
+              : `Nexus status check returned HTTP ${upstream.status}`;
       }
-    } catch {
-      // Transient upstream poll error — keep pending until next poll or TTL expiry
+    } catch (err) {
+      pollError = err instanceof Error ? err.message : 'Unable to reach Nexus status API.';
     }
   }
 
   if (record.status === 'pending_pin' && Date.now() > record.expiresAtMs) {
     record.status = 'expired';
     record.failureReason = 'PIN confirmation timed out.';
+    saveMobileMoneyTx(record.txId, record);
   }
   res.json({
     txId: record.txId,
@@ -4300,6 +4469,7 @@ app.get('/api/payments/mobile-money/status/:txId', requireAuth, async (req: Auth
     netAmountTzs: record.netAmountTzs,
     feeTzs: record.feeTzs,
     failureReason: record.failureReason,
+    pollError,
   });
 });
 
@@ -4338,6 +4508,7 @@ app.post('/api/payments/mobile-money/sandbox-confirm', requireAuth, async (req: 
   if (parsed.data.action === 'cancel') {
     record.status = 'failed';
     record.failureReason = `Cancelled on ${record.carrierName} prompt.`;
+    saveMobileMoneyTx(record.txId, record);
     res.json({ txId: record.txId, status: record.status, reference: record.reference });
     return;
   }
@@ -4347,6 +4518,7 @@ app.post('/api/payments/mobile-money/sandbox-confirm', requireAuth, async (req: 
   }
   // PIN is verified locally for sandbox flow only and never logged or stored
   record.status = 'succeeded';
+  saveMobileMoneyTx(record.txId, record);
   const waAlert = await sendWhatsAppPaymentAlert({
     kind: 'Mobile Money Payment (Sandbox)',
     itemTitle: record.itemTitle,
@@ -4451,13 +4623,31 @@ async function handleNexusWebhook(req: Request, res: Response) {
         : verifyRes.json.payment && typeof verifyRes.json.payment === 'object'
           ? (verifyRes.json.payment as Record<string, unknown>)
           : verifyRes.json;
-    confirmedStatus = String(paymentObj.status || '').toLowerCase();
+    confirmedStatus = String(
+      paymentObj.status ||
+        paymentObj.payment_status ||
+        paymentObj.transaction_status ||
+        paymentObj.state ||
+        verifyRes.json.status ||
+        ''
+    )
+      .trim()
+      .toLowerCase();
   } catch {
     res.status(502).json({ error: 'Upstream verification with Nexus StunPay failed.' });
     return;
   }
 
-  const isSuccess = ['completed', 'succeeded', 'paid', 'success'].includes(confirmedStatus);
+  const isSuccess = [
+    'completed',
+    'succeeded',
+    'paid',
+    'success',
+    'settled',
+    'confirmed',
+    'complete',
+    'approved',
+  ].includes(confirmedStatus);
   const isFail = ['failed', 'cancelled', 'canceled', 'declined', 'rejected', 'expired'].includes(confirmedStatus);
 
   for (const tx of mobileMoneyTxMap.values()) {
@@ -5141,10 +5331,10 @@ async function startServer(): Promise<void> {
     const stripViteClient = (html: string) =>
       html.replace(/<script\s+type="module"\s+src="\/@vite\/client"><\/script>\s*/gi, '');
 
-    // Keep the legacy Admin URLs closed and expose the console only at its
-    // non-obvious route. AdminApp still requires an authorized Firebase admin.
-    app.get(/^\/admin(?:\/.*|\.html)?$/, (_req, res) => {
-      res.status(404).send('Not found');
+    // Permanently disable legacy Admin and old version routes; keep only the upgraded app
+    // and the active non-obvious Admin Console route.
+    app.get(/^(?:\/admin(?:\/.*|\.html)?|\/old(?:\/.*)?|\/legacy(?:\/.*)?)$/i, (_req, res) => {
+      res.status(410).set({ 'Cache-Control': 'no-store' }).send('Gone: This legacy route has been disabled.');
     });
 
     app.get(/^\/vortex-ops-7d91c4e8b2f64a1f(?:\/.*)?$/, async (req, res, next) => {
@@ -5170,31 +5360,33 @@ async function startServer(): Promise<void> {
         const htmlPath = path.resolve(__dirname, 'index.html');
         const template = fs.readFileSync(htmlPath, 'utf-8');
         const html = stripViteClient(await vite.transformIndexHtml(req.originalUrl, template));
-        res.status(200).set({ 'Content-Type': 'text/html' }).end(html);
+        res.status(200).set({ 'Content-Type': 'text/html', 'Cache-Control': 'no-store' }).end(html);
       } catch (err) {
         next(err);
       }
     });
   } else {
     const distDir = path.resolve(__dirname, 'dist');
-    app.use(express.static(distDir, { index: false }));
 
-    // Block the old predictable route and direct HTML access before static files.
-    app.get(/^\/admin(?:\/.*|\.html)?$/, (_req, res) => {
-      res.status(404).send('Not found');
+    // Permanently disable legacy Admin, direct HTML, and old version routes BEFORE static files.
+    app.get(/^(?:\/admin(?:\/.*|\.html)?|\/old(?:\/.*)?|\/legacy(?:\/.*)?)$/i, (_req, res) => {
+      res.status(410).set({ 'Cache-Control': 'no-store' }).send('Gone: This legacy route has been disabled.');
     });
 
     // Non-obvious Admin entry point. This does not replace Firebase admin auth.
     app.get(/^\/vortex-ops-7d91c4e8b2f64a1f(?:\/.*)?$/, (_req, res) => {
-      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
       res.sendFile(path.join(distDir, 'admin.html'));
     });
+
+    app.use(express.static(distDir, { index: false }));
 
     app.get('*', (req, res, next) => {
       if (req.path.startsWith('/api/')) {
         next();
         return;
       }
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }

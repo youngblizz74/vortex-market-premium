@@ -1,4 +1,4 @@
-const CACHE_NAME = 'vortex-shell-v6';
+const CACHE_NAME = 'vortex-shell-v7';
 const APP_SHELL = [
   '/',
   '/index.html',
@@ -28,7 +28,7 @@ self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys()
       .then((keys) => Promise.all(
-        keys.filter((key) => key.startsWith('vortex-shell-') && key !== CACHE_NAME)
+        keys.filter((key) => key !== CACHE_NAME)
           .map((key) => caches.delete(key))
       ))
       .then(() => self.clients.claim())
