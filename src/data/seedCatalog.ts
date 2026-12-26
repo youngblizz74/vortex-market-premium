@@ -4,16 +4,22 @@ import type {
   MarketplaceCategory,
   ApkIntegrityMeta,
 } from '../types/marketplace';
+import gameRealmImage from '../assets/images/featured_game_realm_1797891276371.jpg';
+import audioStudioImage from '../assets/images/featured_audio_studio_1797891276961.jpg';
+import lensCameraImage from '../assets/images/featured_lens_camera_1797891276882.jpg';
+import financeVaultImage from '../assets/images/featured_finance_vault_1797891277819.jpg';
+import racingApexImage from '../assets/images/featured_racing_apex_1797891278233.jpg';
+import heroDeviceImage from '../assets/images/hero_obsidian_vault_1797891275865.jpg';
 
-export const HERO_BANNER = '/src/assets/images/hero_obsidian_vault_1797891275865.jpg';
+export const HERO_BANNER = heroDeviceImage;
 
 export const MEDIA_ASSETS = {
-  gameRealm: '/src/assets/images/featured_game_realm_1797891276371.jpg',
-  audioStudio: '/src/assets/images/featured_audio_studio_1797891276961.jpg',
-  lensCamera: '/src/assets/images/featured_lens_camera_1797891276882.jpg',
-  financeVault: '/src/assets/images/featured_finance_vault_1797891277819.jpg',
-  racingApex: '/src/assets/images/featured_racing_apex_1797891278233.jpg',
-  heroDevice: '/src/assets/images/hero_obsidian_vault_1797891275865.jpg',
+  gameRealm: gameRealmImage,
+  audioStudio: audioStudioImage,
+  lensCamera: lensCameraImage,
+  financeVault: financeVaultImage,
+  racingApex: racingApexImage,
+  heroDevice: heroDeviceImage,
 };
 
 export const INITIAL_CATEGORIES: MarketplaceCategory[] = [
