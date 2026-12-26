@@ -1,25 +1,30 @@
-const CACHE_NAME = 'vortex-shell-v7';
+const CACHE_NAME = 'vortex-shell-v8';
+const BASE_PATH = new URL(self.registration.scope).pathname.replace(/\/$/, '') + '/';
+const withBase = (path) => BASE_PATH + path.replace(/^\//, '');
+
 const APP_SHELL = [
-  '/',
-  '/index.html',
-  '/manifest.webmanifest',
-  '/admin-manifest.webmanifest',
-  '/favicon.ico',
-  '/pwa-192x192.png',
-  '/pwa-512x512.png',
-  '/pwa-maskable-512x512.png',
-  '/apple-touch-icon.png',
-  '/admin-favicon.ico',
-  '/admin-pwa-192x192.png',
-  '/admin-pwa-512x512.png',
-  '/admin-pwa-maskable-512x512.png',
-  '/admin-apple-touch-icon.png',
+  '',
+  'index.html',
+  'admin.html',
+  'manifest.webmanifest',
+  'admin-manifest.webmanifest',
+  'favicon.ico',
+  'pwa-192x192.png',
+  'pwa-512x512.png',
+  'pwa-maskable-512x512.png',
+  'apple-touch-icon.png',
+  'admin-favicon.ico',
+  'admin-pwa-192x192.png',
+  'admin-pwa-512x512.png',
+  'admin-pwa-maskable-512x512.png',
+  'admin-apple-touch-icon.png',
+  'vortex-ops-7d91c4e8b2f64a1f/index.html',
 ];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches.open(CACHE_NAME)
-      .then((cache) => Promise.allSettled(APP_SHELL.map((asset) => cache.add(asset))))
+      .then((cache) => Promise.allSettled(APP_SHELL.map((asset) => cache.add(withBase(asset)))))
       .then(() => self.skipWaiting())
   );
 });
@@ -46,14 +51,15 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET') return;
 
   const url = new URL(request.url);
-  if (url.origin !== self.location.origin) return;
+  if (url.origin !== self.location.origin || !url.pathname.startsWith(BASE_PATH)) return;
 
+  const relativePath = url.pathname.slice(BASE_PATH.length);
   // Never cache API, authentication, or Vite dev internals.
   if (
-    url.pathname.startsWith('/api/') ||
-    url.pathname.startsWith('/__/') ||
-    url.pathname.startsWith('/@') ||
-    url.pathname.startsWith('/node_modules/')
+    relativePath.startsWith('api/') ||
+    relativePath.startsWith('__/') ||
+    relativePath.startsWith('@') ||
+    relativePath.startsWith('node_modules/')
   ) {
     return;
   }
@@ -62,21 +68,27 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(
       fetch(request)
         .then((response) => {
-          // Only update the cached Market shell for Market entry paths,
-          // never overwrite /index.html with the Admin console HTML.
-          if (response.ok && (url.pathname === '/' || url.pathname === '/index.html')) {
+          if (response.ok && (url.pathname === BASE_PATH || url.pathname === withBase('index.html'))) {
             const copy = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put('/index.html', copy));
+            caches.open(CACHE_NAME).then((cache) => cache.put(withBase('index.html'), copy));
           }
           return response;
         })
-        .catch(async () => (await caches.match(request)) || (await caches.match('/index.html')) || (await caches.match('/')))
+        .catch(async () => {
+          const cached = await caches.match(request);
+          if (cached) return cached;
+          if (url.pathname.startsWith(withBase('vortex-ops-7d91c4e8b2f64a1f'))) {
+            return (await caches.match(withBase('vortex-ops-7d91c4e8b2f64a1f/index.html'))) ||
+              (await caches.match(withBase('admin.html')));
+          }
+          return (await caches.match(withBase('index.html'))) || (await caches.match(withBase('')));
+        })
     );
     return;
   }
 
   const isStaticAsset = /\.(?:js|css|svg|png|jpg|jpeg|webp|gif|ico|woff2?|webmanifest)$/i.test(url.pathname);
-  if (isStaticAsset && !url.pathname.startsWith('/src/')) {
+  if (isStaticAsset && !relativePath.startsWith('src/')) {
     event.respondWith(
       caches.match(request).then(async (cached) => {
         if (cached) return cached;
@@ -93,7 +105,7 @@ self.addEventListener('fetch', (event) => {
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
-  const targetUrl = (event.notification.data && event.notification.data.url) || '/';
+  const targetUrl = (event.notification.data && event.notification.data.url) || withBase('');
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
       for (const client of clientList) {
