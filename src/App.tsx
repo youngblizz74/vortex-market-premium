@@ -1093,7 +1093,7 @@ export default function App() {
     <ErrorBoundary>
       <VortexSplashScreen
         active={!authReady || loadingCatalog}
-        logoSrc="/pwa-512x512.png"
+        logoSrc={`${import.meta.env.BASE_URL}pwa-512x512.png`}
         logoAlt="Vortex"
       />
       <div className="min-h-screen flex flex-col bg-[#0D0F13] text-[#F3F4F6]">
