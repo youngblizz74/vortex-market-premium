@@ -14,6 +14,7 @@ import { resolvePaymentMethods } from '../lib/paymentMethods';
 import { usePreferences } from '../contexts/PreferencesContext';
 import {
   SubscriptionBentoShell,
+  type BentoVerifiedPaymentMeta,
   type SubscriptionBentoPlanOption,
 } from './SubscriptionBentoShell';
 
@@ -26,7 +27,7 @@ interface ProductCheckoutModalProps {
   offers: VipOffer[];
   settings: VipEligibilitySettings;
   isUnlocked: boolean;
-  onConfirmPurchase: () => Promise<{
+  onConfirmPurchase: (paymentMeta?: BentoVerifiedPaymentMeta) => Promise<{
     ok: boolean;
     message: string;
     order?: VipOrder;
@@ -138,7 +139,7 @@ export function ProductCheckoutModal({
     return list;
   }, [app, bundledApps, formatPrice, isBundle, vipRes.discountPct, vipRes.discountUsd]);
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent, paymentMeta?: BentoVerifiedPaymentMeta) => {
     e.preventDefault();
     if (phase === 'verifying') return;
     if (!termsAccepted) {
@@ -150,7 +151,7 @@ export function ProductCheckoutModal({
     setPhase('verifying');
     setErrorMsg('');
     try {
-      const res = await onConfirmPurchase();
+      const res = await onConfirmPurchase(paymentMeta);
       if (res.ok) {
         setResultData(res);
         setPhase('confirmed');

@@ -6,10 +6,9 @@ import '../index.css';
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {
     navigator.serviceWorker
-      .register(`${import.meta.env.BASE_URL}sw.js`, { scope: import.meta.env.BASE_URL, updateViaCache: 'none' })
-      .then((reg) => reg.update())
+      .register('/sw.js', { scope: '/', updateViaCache: 'none' })
       .catch((error) => {
-        console.error('Vortex admin service worker registration failed:', error);
+        console.warn('Vortex admin service worker registration skipped:', error);
       });
   });
 }

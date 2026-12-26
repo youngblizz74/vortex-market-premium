@@ -354,6 +354,9 @@ export async function completeVipMembershipPurchase(params: {
   currentMembership: VipMembership | null;
   countryOverride?: string;
   simulateFailure?: boolean;
+  paymentTxId?: string;
+  paymentRef?: string;
+  paymentMode?: 'live' | 'sandbox';
 }): Promise<{
   ok: boolean;
   message: string;
@@ -371,6 +374,9 @@ export async function completeVipMembershipPurchase(params: {
     currentMembership,
     countryOverride,
     simulateFailure,
+    paymentTxId,
+    paymentRef,
+    paymentMode,
   } = params;
 
   const isUpgrade = Boolean(currentMembership && currentMembership.tier !== plan.tier);
@@ -406,6 +412,9 @@ export async function completeVipMembershipPurchase(params: {
     const verified = await verifyVipCheckoutPayment({
       intentToken: intent.intentToken,
       simulateFailure,
+      paymentTxId,
+      paymentRef,
+      paymentMode,
     });
 
     if (!verified.verified || verified.status === 'payment_failed') {
@@ -744,6 +753,9 @@ export async function purchaseVipProduct(params: {
   settings: VipEligibilitySettings;
   sellerMembershipActive: boolean;
   isUnlocked: boolean;
+  paymentTxId?: string;
+  paymentRef?: string;
+  paymentMode?: 'live' | 'sandbox';
 }): Promise<{
   ok: boolean;
   message: string;
@@ -761,6 +773,9 @@ export async function purchaseVipProduct(params: {
     settings,
     sellerMembershipActive,
     isUnlocked,
+    paymentTxId,
+    paymentRef,
+    paymentMode,
   } = params;
 
   try {
@@ -780,6 +795,9 @@ export async function purchaseVipProduct(params: {
       isVipSellerActive: sellerMembershipActive,
       vipSellerCommissionRate: settings.vipSellerCommissionRate ?? 10,
       standardSellerCommissionRate: settings.standardSellerCommissionRate ?? 20,
+      paymentTxId,
+      paymentRef,
+      paymentMode,
     });
 
     const allTargetIds = Array.from(new Set([app.id, ...bundledApps.map((b) => b.id)]));

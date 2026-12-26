@@ -173,8 +173,21 @@ export async function completeSellerSubscriptionPurchase(params: {
   termsAccepted: boolean;
   currentSubscription: SellerSubscription | null;
   simulateFailure?: boolean;
+  paymentTxId?: string;
+  paymentRef?: string;
+  paymentMode?: 'live' | 'sandbox';
 }): Promise<{ ok: boolean; message: string; subscription?: SellerSubscription }> {
-  const { user, planId, provider, termsAccepted, currentSubscription, simulateFailure } = params;
+  const {
+    user,
+    planId,
+    provider,
+    termsAccepted,
+    currentSubscription,
+    simulateFailure,
+    paymentTxId,
+    paymentRef,
+    paymentMode,
+  } = params;
   const idempotencyKey = `seller-${user.uid}-${planId}-${Date.now()}`;
 
   try {
@@ -192,6 +205,9 @@ export async function completeSellerSubscriptionPurchase(params: {
     const verified = await verifySellerCheckoutPayment({
       intentToken: intent.intentToken,
       simulateFailure,
+      paymentTxId,
+      paymentRef,
+      paymentMode,
     });
 
     if (!verified.verified || verified.status === 'payment_failed' || !verified.verificationProof) {

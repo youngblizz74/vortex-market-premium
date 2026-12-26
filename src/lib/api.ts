@@ -352,6 +352,9 @@ export async function verifyVipCheckoutPayment(params: {
   intentToken: string;
   simulateFailure?: boolean;
   sandboxReference?: string;
+  paymentTxId?: string;
+  paymentRef?: string;
+  paymentMode?: 'live' | 'sandbox';
 }): Promise<{
   verified: boolean;
   status: 'active' | 'payment_failed';
@@ -435,6 +438,9 @@ export async function completeVipProductOrder(params: {
   vipSellerCommissionRate: number;
   standardSellerCommissionRate: number;
   simulateFailure?: boolean;
+  paymentTxId?: string;
+  paymentRef?: string;
+  paymentMode?: 'live' | 'sandbox';
 }): Promise<{
   orderId: string;
   appId: string;
@@ -500,6 +506,9 @@ export async function createSellerCheckoutIntent(params: {
 export async function verifySellerCheckoutPayment(params: {
   intentToken: string;
   simulateFailure?: boolean;
+  paymentTxId?: string;
+  paymentRef?: string;
+  paymentMode?: 'live' | 'sandbox';
 }): Promise<{
   verified: boolean;
   status: 'active' | 'payment_failed';

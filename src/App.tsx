@@ -132,9 +132,10 @@ import {
   isSellerSubscriptionActive,
   SELLER_PLANS,
 } from './lib/sellerService';
-import { fetchActiveHomeAds } from './lib/homeAdsService';
+import { fetchActiveHomeAds, subscribeActiveHomeAds } from './lib/homeAdsService';
 import { usePreferences } from './contexts/PreferencesContext';
 import { PreferencesCard } from './components/PreferencesCard';
+import { BlizzBotWidget } from './components/BlizzBotWidget';
 
 const VIEW_PATHS: Record<ActiveView, string> = {
   home: '/',
@@ -421,7 +422,13 @@ export default function App() {
       setApps(merged);
       setLoadingCatalog(false);
     });
-    return () => unsubApps();
+    const unsubAds = subscribeActiveHomeAds((liveAds) => {
+      setHomeAds(liveAds);
+    });
+    return () => {
+      unsubApps();
+      unsubAds();
+    };
   }, [loadCatalog]);
 
   const loadRewards = useCallback(async (uid: string) => {
@@ -922,7 +929,11 @@ export default function App() {
     return { ok: res.ok, message: res.message };
   };
 
-  const executePurchaseVipProduct = async (app: AppEntry, bundledApps?: AppEntry[]) => {
+  const executePurchaseVipProduct = async (
+    app: AppEntry,
+    bundledApps?: AppEntry[],
+    paymentMeta?: { paymentTxId?: string; paymentRef?: string; mode?: 'live' | 'sandbox' }
+  ) => {
     if (!userProfile) {
       setShowAuthModal(true);
       return { ok: false, message: 'Sign in to complete purchase.' };
@@ -938,6 +949,9 @@ export default function App() {
       settings: vipSettings,
       sellerMembershipActive,
       isUnlocked: isAdmin || unlockedIds.has(app.id),
+      paymentTxId: paymentMeta?.paymentTxId,
+      paymentRef: paymentMeta?.paymentRef,
+      paymentMode: paymentMeta?.mode,
     });
     if (res.ok) {
       if (res.order) {
@@ -1595,11 +1609,18 @@ export default function App() {
           )}
         </main>
 
-        {/* Floating 4-Button Navigation Bar */}
+        {/* Floating Minimal Smoked Dock Navigation Bar */}
         <nav
           aria-label="Primary navigation"
-          className="fixed bottom-2 left-1/2 -translate-x-1/2 z-40 w-[calc(100%-1.5rem)] max-w-md vault-glass border border-white/10 rounded-2xl px-2 py-2 grid grid-cols-4 gap-1 shadow-2xl"
+          className="fixed bottom-3 sm:bottom-4 left-1/2 -translate-x-1/2 z-40 w-[calc(100%-1.5rem)] max-w-md rounded-[28px] border-0 bg-[#0B0E14]/76 backdrop-blur-2xl shadow-[0_20px_54px_rgba(0,0,0,0.7)] px-3 py-2 grid grid-cols-4 gap-1 overflow-hidden"
+          style={{ WebkitBackdropFilter: 'blur(26px) saturate(150%)' }}
         >
+          {/* Subtle top internal glass sheen (borderless) */}
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-x-6 top-0 h-8 bg-gradient-to-b from-white/[0.06] to-transparent rounded-full blur-md"
+          />
+
           {navButtons.map(({ id, label, Icon }) => {
             const active = view === id;
             return (
@@ -1607,24 +1628,57 @@ export default function App() {
                 key={id}
                 type="button"
                 onClick={() => navigate(id)}
-                className={`relative flex flex-col items-center justify-center gap-1 py-2 rounded-xl transition-all duration-200 active:scale-95 ${
-                  active
-                    ? 'bg-[#10B981]/14 text-[#10B981]'
-                    : 'text-[#9CA3AF] hover:text-[#F3F4F6] hover:bg-white/[0.03]'
-                }`}
+                className="group relative flex flex-col items-center justify-center gap-1.5 py-1.5 rounded-2xl transition-all duration-200 active:scale-95 focus-visible:outline-emerald-400"
               >
+                {/* Soft emerald ambient halo behind the active icon */}
                 {active && (
                   <span
                     aria-hidden="true"
-                    className="nav-pill-enter absolute top-1 w-5 h-[2.5px] rounded-full bg-[#10B981]"
+                    className="pointer-events-none absolute top-0 left-1/2 -translate-x-1/2 w-12 h-9 rounded-full bg-[#10B981]/24 blur-lg"
                   />
                 )}
-                <Icon className={`w-[19px] h-[19px] transition-transform duration-200 ${active ? 'scale-105' : ''}`} />
-                <span className="text-[11px] font-medium leading-none">{label}</span>
+                <Icon
+                  strokeWidth={active ? 2 : 1.65}
+                  className={`relative w-[22px] h-[22px] transition-all duration-200 ${
+                    active
+                      ? 'text-[#10B981] -translate-y-0.5 drop-shadow-[0_0_10px_rgba(16,185,129,0.55)]'
+                      : 'text-white/50 group-hover:text-white/85'
+                  }`}
+                />
+                <span
+                  className={`relative text-[11px] leading-none tracking-[0.01em] transition-colors duration-200 ${
+                    active ? 'font-semibold text-white' : 'font-normal text-white/50'
+                  }`}
+                >
+                  {label}
+                </span>
+                <span
+                  aria-hidden="true"
+                  className={`w-1.5 h-1.5 rounded-full transition-all duration-200 ${
+                    active
+                      ? 'bg-[#34D399] opacity-100 scale-100 shadow-[0_0_10px_#34D399]'
+                      : 'bg-transparent opacity-0 scale-50'
+                  }`}
+                />
               </button>
             );
           })}
         </nav>
+
+        {/* Animated Mini Floating Blizz Bot */}
+        <BlizzBotWidget
+          apps={apps}
+          currentView={view}
+          userName={userProfile?.displayName}
+          hidden={Boolean(
+            downloadTarget ||
+              showAuthModal ||
+              showChatModal ||
+              showSellerSubModal ||
+              productCheckoutTarget ||
+              showSidePanel
+          )}
+        />
 
         {/* Slide-Out Side Panel */}
         <SidePanel
@@ -1726,10 +1780,11 @@ export default function App() {
             offers={vipOffers}
             settings={vipSettings}
             isUnlocked={isAdmin || unlockedIds.has(productCheckoutTarget.app.id)}
-            onConfirmPurchase={() =>
+            onConfirmPurchase={(paymentMeta) =>
               executePurchaseVipProduct(
                 productCheckoutTarget.app,
-                productCheckoutTarget.bundledApps
+                productCheckoutTarget.bundledApps,
+                paymentMeta
               )
             }
             onComplete={(res) => {

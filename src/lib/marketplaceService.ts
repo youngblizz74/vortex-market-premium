@@ -643,6 +643,7 @@ export async function createNotification(params: {
   title: string;
   message: string;
   linkAppId?: string;
+  strict?: boolean;
 }): Promise<void> {
   const notifId = `ntf-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
   try {
@@ -657,6 +658,9 @@ export async function createNotification(params: {
       createdAt: serverTimestamp(),
     });
   } catch (err) {
+    if (params.strict) {
+      handleFirestoreError(err, OperationType.CREATE, `notifications/${notifId}`);
+    }
     console.warn('Notification create skipped:', err);
   }
 }

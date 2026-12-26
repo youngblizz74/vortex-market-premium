@@ -14,12 +14,22 @@ import {
 import { getFirestore, initializeFirestore, doc, getDocFromServer } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
-const app = getApps().find((a) => a.name === '[DEFAULT]') || initializeApp(firebaseConfig);
+const isAdminConsoleRuntime =
+  typeof window !== 'undefined' &&
+  /^\/(?:vortex-ops-7d91c4e8b2f64a1f(?:\/.*)?|admin\.html)$/i.test(window.location.pathname);
+
+const defaultApp = getApps().find((a) => a.name === '[DEFAULT]') || initializeApp(firebaseConfig);
+const adminAppName = 'vortex_admin_isolated_app';
+const existingAdminApp = getApps().find((a) => a.name === adminAppName);
+const adminApp = existingAdminApp || initializeApp(firebaseConfig, adminAppName);
+
+const activeApp = isAdminConsoleRuntime ? adminApp : defaultApp;
+
 export const db = (() => {
   if (typeof window !== 'undefined') {
     try {
       return initializeFirestore(
-        app,
+        activeApp,
         {
           experimentalForceLongPolling: true,
           experimentalLongPollingOptions: { timeoutSeconds: 30 },
@@ -27,17 +37,13 @@ export const db = (() => {
         firebaseConfig.firestoreDatabaseId
       );
     } catch {
-      return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+      return getFirestore(activeApp, firebaseConfig.firestoreDatabaseId);
     }
   }
-  return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+  return getFirestore(activeApp, firebaseConfig.firestoreDatabaseId);
 })();
-export const auth = getAuth(app);
-
-const adminAppName = 'vortex_admin_isolated_app';
-const existingAdminApp = getApps().find((a) => a.name === adminAppName);
-const adminApp = existingAdminApp || initializeApp(firebaseConfig, adminAppName);
-export const adminAuth = getAuth(adminApp);
+export const auth = getAuth(activeApp);
+export const adminAuth = isAdminConsoleRuntime ? auth : getAuth(adminApp);
 
 export function createGoogleProvider(): GoogleAuthProvider {
   const provider = new GoogleAuthProvider();

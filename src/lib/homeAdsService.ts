@@ -4,6 +4,7 @@ import {
   doc,
   getDocs,
   limit,
+  onSnapshot,
   query,
   serverTimestamp,
   setDoc,
@@ -30,6 +31,32 @@ export async function fetchActiveHomeAds(): Promise<HomeAd[]> {
       .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
   } catch {
     return [];
+  }
+}
+
+export function subscribeActiveHomeAds(
+  onUpdate: (ads: HomeAd[]) => void
+): () => void {
+  try {
+    const q = query(
+      collection(db, COLLECTION),
+      where('active', '==', true),
+      limit(20)
+    );
+    return onSnapshot(
+      q,
+      (snap) => {
+        const list = snap.docs
+          .map((d) => d.data() as HomeAd)
+          .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+        onUpdate(list);
+      },
+      (err) => {
+        console.warn('Live home ads listener warning:', err.message);
+      }
+    );
+  } catch {
+    return () => {};
   }
 }
 

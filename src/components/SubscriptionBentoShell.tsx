@@ -72,6 +72,13 @@ export interface SubscriptionBentoPlanOption {
   barFlex: number;
 }
 
+export interface BentoVerifiedPaymentMeta {
+  provider: string;
+  paymentTxId?: string;
+  paymentRef?: string;
+  mode?: 'live' | 'sandbox';
+}
+
 export interface SubscriptionBentoShellProps {
   title: string;
   walletLabel: string;
@@ -92,7 +99,7 @@ export interface SubscriptionBentoShellProps {
   onToggleTermsAccepted: (accepted: boolean) => void;
   termsLinkLabel: string;
   primaryCtaLabel: string;
-  onSubmit: (e: React.FormEvent) => void;
+  onSubmit: (e: React.FormEvent, paymentMeta?: BentoVerifiedPaymentMeta) => void;
   onClose: () => void;
   disabled?: boolean;
   phase: 'form' | 'verifying' | 'confirmed' | 'error';
@@ -190,11 +197,13 @@ export function SubscriptionBentoShell({
   const [copiedRef, setCopiedRef] = useState(false);
   const [showScanner, setShowScanner] = useState(false);
   const [cardError, setCardError] = useState('');
+  const [verifiedRefLabel, setVerifiedRefLabel] = useState('');
+  const displayRefLabel = verifiedRefLabel || confirmedRefLabel || '';
 
   const handleCopyRef = async () => {
-    if (!confirmedRefLabel) return;
+    if (!displayRefLabel) return;
     try {
-      await navigator.clipboard.writeText(confirmedRefLabel);
+      await navigator.clipboard.writeText(displayRefLabel);
       setCopiedRef(true);
       window.setTimeout(() => setCopiedRef(false), 1800);
     } catch {
@@ -210,7 +219,7 @@ export function SubscriptionBentoShell({
       `Item: ${confirmedHeading || title}`,
       `Account: ${accountName}`,
       `Method: ${activeMethod?.fullName || selectedProvider}`,
-      confirmedRefLabel ? `Reference: ${confirmedRefLabel}` : '',
+      displayRefLabel ? `Reference: ${displayRefLabel}` : '',
       confirmedExpiresText ? `Access: ${confirmedExpiresText}` : '',
       `Date: ${new Date().toISOString().replace('T', ' ').slice(0, 19)} UTC`,
       `Support: +255727740299 (WhatsApp)`,
@@ -220,7 +229,7 @@ export function SubscriptionBentoShell({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    const safeRef = (confirmedRefLabel || 'receipt').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32) || 'receipt';
+    const safeRef = (displayRefLabel || 'receipt').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32) || 'receipt';
     a.download = `vortex-${safeRef}.txt`;
     document.body.appendChild(a);
     a.click();
@@ -242,8 +251,28 @@ export function SubscriptionBentoShell({
   const onSubmitRef = useRef(onSubmit);
   onSubmitRef.current = onSubmit;
   const pollTimerRef = useRef<number | null>(null);
+  const LAST_NEXUS_REF_KEY = 'vortex_last_nexus_payment_ref';
   const [livePollWarning, setLivePollWarning] = useState('');
   const [checkingLiveStatus, setCheckingLiveStatus] = useState(false);
+  const [recoveryRefInput, setRecoveryRefInput] = useState<string>(() => {
+    try {
+      return localStorage.getItem(LAST_NEXUS_REF_KEY) || '';
+    } catch {
+      return '';
+    }
+  });
+  const [showRefRecovery, setShowRefRecovery] = useState(false);
+
+  useEffect(() => {
+    if (phase === 'confirmed') {
+      try {
+        localStorage.removeItem(LAST_NEXUS_REF_KEY);
+      } catch {
+        // ignore storage errors
+      }
+      setRecoveryRefInput('');
+    }
+  }, [phase]);
 
   const detectedCardBrand = detectCardBrand(cardNumber);
 
@@ -355,10 +384,17 @@ export function SubscriptionBentoShell({
     setShowOneTapPrompt(false);
   };
 
-  const proceedAfterPinConfirmed = (txId?: string) => {
+  const proceedAfterPinConfirmed = (meta?: {
+    txId?: string;
+    reference?: string;
+    mode?: 'live' | 'sandbox';
+  }) => {
+    const txId = meta?.txId;
     if (txId && completedTxRef.current === txId) return;
     if (txId) completedTxRef.current = txId;
     stopPolling();
+    const refVal = meta?.reference || mmPush?.reference || '';
+    if (refVal) setVerifiedRefLabel(refVal);
     setMmPush(null);
     setMmPin('');
     setMmBusy(false);
@@ -366,7 +402,32 @@ export function SubscriptionBentoShell({
     setLivePollWarning('');
     setCheckingLiveStatus(false);
     pinVerifiedRef.current = true;
-    onSubmitRef.current({ preventDefault: () => {} } as React.FormEvent);
+    onSubmitRef.current({ preventDefault: () => {} } as React.FormEvent, {
+      provider: selectedProvider,
+      paymentTxId: txId,
+      paymentRef: refVal || undefined,
+      mode: meta?.mode,
+    });
+  };
+
+  const handleRecoverExistingRef = () => {
+    const refClean = recoveryRefInput.trim();
+    if (!/^[A-Za-z0-9_-]{3,80}$/.test(refClean)) {
+      setMmError('Enter a valid Nexus order reference (e.g. ORD-XXXX or SP_XXXX).');
+      return;
+    }
+    if (!termsAccepted) {
+      setMmError('Please accept the terms first.');
+      return;
+    }
+    setMmError('');
+    setVerifiedRefLabel(refClean);
+    pinVerifiedRef.current = true;
+    onSubmitRef.current({ preventDefault: () => {} } as React.FormEvent, {
+      provider: selectedProvider || 'Nexus StunPay Wallet',
+      paymentRef: refClean,
+      mode: 'live',
+    });
   };
 
   const checkLivePushStatusNow = async (txId: string, carrierName: string, isManual = false) => {
@@ -377,7 +438,7 @@ export function SubscriptionBentoShell({
     try {
       const st = await pollMobileMoneyStatus(txId);
       if (st.status === 'succeeded') {
-        proceedAfterPinConfirmed(txId);
+        proceedAfterPinConfirmed({ txId, reference: st.reference, mode: 'live' });
       } else if (st.status === 'failed' || st.status === 'expired') {
         stopPolling();
         setMmPush(null);
@@ -429,7 +490,11 @@ export function SubscriptionBentoShell({
         pin: mmPin,
       });
       if (res.status === 'succeeded') {
-        proceedAfterPinConfirmed(mmPush.txId);
+        proceedAfterPinConfirmed({
+          txId: mmPush.txId,
+          reference: res.reference || mmPush.reference,
+          mode: 'sandbox',
+        });
       } else {
         setMmError(res.failureReason || 'PIN confirmation failed.');
         setMmBusy(false);
@@ -490,6 +555,15 @@ export function SubscriptionBentoShell({
         setMmPin('');
 
         if (push.mode === 'live') {
+          if (push.reference) {
+            setRecoveryRefInput(push.reference);
+            setVerifiedRefLabel(push.reference);
+            try {
+              localStorage.setItem(LAST_NEXUS_REF_KEY, push.reference);
+            } catch {
+              // ignore storage errors
+            }
+          }
           stopPolling();
           pollTimerRef.current = window.setInterval(() => {
             void checkLivePushStatusNow(push.txId, push.carrierName, false);
@@ -819,11 +893,11 @@ export function SubscriptionBentoShell({
                 <p className="text-xs text-[#9CA3AF] max-w-xs">{confirmedSubtitle}</p>
               </div>
               <dl className="w-full max-w-xs rounded-[18px] bg-black/55 border border-white/[0.07] p-3.5 space-y-2 text-xs text-left">
-                {confirmedRefLabel && (
+                {displayRefLabel && (
                   <div className="flex items-center justify-between gap-2">
                     <dt className="text-[#8E8E93] shrink-0">Reference</dt>
                     <dd className="flex items-center gap-1.5 min-w-0">
-                      <span className="font-mono-nums text-white truncate">{confirmedRefLabel}</span>
+                      <span className="font-mono-nums text-white truncate">{displayRefLabel}</span>
                       <button
                         type="button"
                         onClick={handleCopyRef}
@@ -871,7 +945,7 @@ export function SubscriptionBentoShell({
                   <button
                     type="button"
                     onClick={handleCopyRef}
-                    disabled={!confirmedRefLabel}
+                    disabled={!displayRefLabel}
                     className="h-9 rounded-full bg-[#1C1C20] hover:bg-[#27272C] border border-white/10 text-[#E5E5E5] text-[11px] font-medium inline-flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50"
                   >
                     {copiedRef ? (
@@ -884,7 +958,7 @@ export function SubscriptionBentoShell({
                 </div>
                 <a
                   href={`https://wa.me/255727740299?text=${encodeURIComponent(
-                    `Vortex Payment Confirmed\nItem: ${confirmedHeading || title}\nMethod: ${activeMethod?.fullName || selectedProvider}${confirmedRefLabel ? `\nRef: ${confirmedRefLabel}` : ''}`
+                    `Vortex Payment Confirmed\nItem: ${confirmedHeading || title}\nMethod: ${activeMethod?.fullName || selectedProvider}${displayRefLabel ? `\nRef: ${displayRefLabel}` : ''}`
                   )}`}
                   target="_blank"
                   rel="noopener noreferrer"
@@ -1560,6 +1634,35 @@ export function SubscriptionBentoShell({
                           </button>
                         )}
                       </div>
+                    )}
+                    {(showRefRecovery || Boolean(recoveryRefInput) || phase === 'error') && (
+                      <div className="pt-1 flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          value={recoveryRefInput}
+                          onChange={(e) => setRecoveryRefInput(e.target.value)}
+                          placeholder="Already paid? Paste Nexus Ref"
+                          aria-label="Nexus payment reference"
+                          className="flex-1 min-w-0 h-7 px-2 rounded-lg bg-black/70 border border-white/10 text-[10px] font-mono-nums text-white placeholder:text-[#666] outline-none focus:border-[#10B981]/60"
+                        />
+                        <button
+                          type="button"
+                          onClick={handleRecoverExistingRef}
+                          disabled={mmBusy || !recoveryRefInput.trim()}
+                          className="h-7 px-2.5 rounded-lg bg-white/10 hover:bg-white/20 text-[10px] font-semibold text-white whitespace-nowrap shrink-0 disabled:opacity-40"
+                        >
+                          Verify Ref
+                        </button>
+                      </div>
+                    )}
+                    {!showRefRecovery && !recoveryRefInput && phase !== 'error' && (
+                      <button
+                        type="button"
+                        onClick={() => setShowRefRecovery(true)}
+                        className="text-[10px] text-[#8E8E93] hover:text-[#4ADE80] underline text-left"
+                      >
+                        Already paid? Verify Nexus Ref
+                      </button>
                     )}
                   </div>
 

@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Activity, ShieldCheck, AlertCircle, RefreshCw, Send, HardDrive, CheckCircle2, BellRing } from 'lucide-react';
 import { db } from '../../lib/firebase';
-import { collection, addDoc, serverTimestamp } from 'firebase/firestore';
+import { doc, setDoc, serverTimestamp } from 'firebase/firestore';
 import type { UserPrivate } from '../../types/marketplace';
 
 interface AdminDiagnosticsTabProps {
@@ -29,16 +29,19 @@ export function AdminDiagnosticsTab({ adminUser, onRefresh }: AdminDiagnosticsTa
     setNotice('');
 
     try {
-      await addDoc(collection(db, 'notifications'), {
-        recipientUid: 'all_vip_members',
-        type: 'vip_announcement',
-        title: broadcastTitle.trim(),
-        message: broadcastMessage.trim(),
+      const notifId = `ntf-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      await setDoc(doc(db, 'notifications', notifId), {
+        id: notifId,
+        recipientUid: 'broadcast',
+        type: 'vip_offer',
+        title: broadcastTitle.trim().slice(0, 100),
+        message: broadcastMessage.trim().slice(0, 500),
+        linkAppId: '',
         read: false,
         createdAt: serverTimestamp(),
       });
 
-      setNotice('VIP Broadcast notification dispatched successfully to all VIP members!');
+      setNotice('VIP Broadcast notification dispatched successfully to all users!');
       setBroadcastTitle('');
       setBroadcastMessage('');
       window.setTimeout(() => setNotice(''), 4000);

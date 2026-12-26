@@ -11,6 +11,7 @@ import zlib from 'zlib';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 import { z } from 'zod';
+import { GoogleGenAI } from '@google/genai';
 import {
   calculateSellerCommission,
   evaluateMembershipState,
@@ -1043,6 +1044,117 @@ app.get('/api/health', (_req, res) => {
     persistenceMode: getPersistenceMode(),
     strictLivePayments: hasStrictLivePaymentsOnly(),
   });
+});
+
+// Blizz floating assistant chat endpoint (server-side Gemini Interactions API)
+const blizzChatLimiter = rateLimit({
+  windowMs: 60_000,
+  max: 25,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Tafadhali subiri kidogo kabla ya kutuma ujumbe mwingine kwa Blizz.' },
+});
+
+const blizzChatSchema = z.object({
+  message: z.string().trim().min(1).max(1000),
+  history: z
+    .array(
+      z.object({
+        role: z.enum(['user', 'model']),
+        text: z.string().max(1500),
+      })
+    )
+    .max(12)
+    .optional(),
+  currentView: z.string().max(40).optional(),
+  userName: z.string().max(60).optional(),
+  catalogSummary: z.string().max(2000).optional(),
+});
+
+let blizzGeminiClient: GoogleGenAI | null = null;
+function getBlizzGeminiClient(): GoogleGenAI | null {
+  const apiKey = cleanEnvValue(process.env.GEMINI_API_KEY);
+  if (!isRealEnvValue(apiKey)) return null;
+  if (!blizzGeminiClient) {
+    blizzGeminiClient = new GoogleGenAI({
+      apiKey,
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    });
+  }
+  return blizzGeminiClient;
+}
+
+app.post('/api/blizz/chat', blizzChatLimiter, async (req: Request, res: Response) => {
+  const parsed = blizzChatSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Ujumbe si sahihi. Tafadhali jaribu tena.' });
+    return;
+  }
+
+  const ai = getBlizzGeminiClient();
+  if (!ai) {
+    res.status(503).json({
+      error: 'Blizz hayupo hewani kwa sasa (service key haijasanidiwa kwenye server).',
+    });
+    return;
+  }
+
+  const { message, history = [], currentView, userName, catalogSummary } = parsed.data;
+  const systemInstruction = [
+    'Wewe ni Blizz, msaidizi rafiki na mfupi wa Vortex Premium Market (duka la Android APKs na games).',
+    'Jibu kwa lugha ileile anayotumia mtumiaji (Kiswahili kwa Kiswahili, Kiingereza kwa Kiingereza).',
+    'Weka majibu mafupi, wazi, na ya msaada (sentensi 1 hadi 4 au orodha fupi tu). Usitumie markdown ngumu.',
+    'Msaidie mtumiaji kugundua apps/games, kuelewa VIP plans, Seller Portal, malipo ya Mobile Money / kadi, tokens, na downloads.',
+    'Usibuni apps ambazo hazipo kwenye orodha uliyopewa. Kama huoni app kwenye orodha, sema kwa uaminifu.',
+    userName ? `Jina la mtumiaji: ${userName}.` : '',
+    currentView ? `Ukurasa alipo mtumiaji sasa: ${currentView}.` : '',
+    catalogSummary ? `Apps zilizopo sokoni sasa:\n${catalogSummary}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const conversationInput = [
+    ...history.map((turn) =>
+      turn.role === 'model'
+        ? {
+            type: 'model_output' as const,
+            content: [{ type: 'text' as const, text: turn.text }],
+          }
+        : {
+            type: 'user_input' as const,
+            content: [{ type: 'text' as const, text: turn.text }],
+          }
+    ),
+    {
+      type: 'user_input' as const,
+      content: [{ type: 'text' as const, text: message }],
+    },
+  ];
+
+  try {
+    const interaction = await ai.interactions.create({
+      model: 'gemini-helium',
+      input: history.length > 0 ? conversationInput : message,
+      system_instruction: systemInstruction,
+      generation_config: {
+        thinking_level: 'low',
+      },
+      store: false,
+    });
+
+    const reply = (interaction.output_text || '').trim();
+    if (!reply) {
+      res.status(502).json({ error: 'Blizz hakutoa jibu. Tafadhali jaribu tena.' });
+      return;
+    }
+
+    res.json({ reply });
+  } catch (err) {
+    console.error('Blizz chat error:', err);
+    res.status(502).json({
+      error: 'Imeshindwa kuwasiliana na Blizz kwa sasa. Tafadhali jaribu tena.',
+    });
+  }
 });
 
 // HarakaPay API Gateway Integration endpoint (live server-side proxy)
@@ -2947,10 +3059,210 @@ app.post('/api/vip/checkout/create', requireAuth, async (req: AuthedRequest, res
   });
 });
 
+const NEXUS_SUCCESS_STATUSES = [
+  'completed',
+  'succeeded',
+  'paid',
+  'success',
+  'settled',
+  'confirmed',
+  'complete',
+  'approved',
+];
+const redeemedNexusRefs = new Map<string, string>();
+
+async function verifyLiveGatewayPaymentProof(params: {
+  uid: string;
+  paymentTxId?: string;
+  paymentRef?: string;
+  expectedAmountUsd: number;
+  expectedCurrency?: string;
+  ledgerKey: string;
+}): Promise<{ ok: true; reference: string; mode: 'live' | 'sandbox'; amountTzs?: number } | { ok: false; error: string }> {
+  const { uid, paymentTxId, paymentRef, expectedAmountUsd, expectedCurrency = 'USD', ledgerKey } = params;
+
+  if (expectedAmountUsd <= 0) {
+    return { ok: true, reference: `VTX-FREE-${crypto.randomBytes(4).toString('hex').toUpperCase()}`, mode: 'live' };
+  }
+
+  let txRecord: MobileMoneyTxRecord | undefined;
+  if (paymentTxId) {
+    txRecord = mobileMoneyTxMap.get(paymentTxId);
+    if (!txRecord) {
+      const persisted = await fetchMobileMoneyTx<MobileMoneyTxRecord>(paymentTxId);
+      if (persisted) {
+        setBoundedLedger(mobileMoneyTxMap, paymentTxId, persisted);
+        txRecord = persisted;
+      }
+    }
+    if (txRecord && txRecord.uid !== uid) {
+      return { ok: false, error: 'Payment transaction belongs to a different account.' };
+    }
+  }
+
+  const candidateRef = String(paymentRef || txRecord?.externalId || txRecord?.reference || '').trim();
+  const isSafeRef = /^[A-Za-z0-9_-]{3,80}$/.test(candidateRef);
+
+  // Fast-path: already verified live Nexus transaction owned by this user
+  if (txRecord && txRecord.mode === 'live' && (txRecord.gateway === 'nexus' || txRecord.gateway === 'harakapay')) {
+    const refKey = txRecord.externalId || txRecord.reference || txRecord.txId;
+    const prevLedger = redeemedNexusRefs.get(refKey);
+    if (prevLedger && prevLedger !== ledgerKey) {
+      return { ok: false, error: `Payment reference ${refKey} has already been used for another activation.` };
+    }
+    if (txRecord.status === 'succeeded') {
+      redeemedNexusRefs.set(refKey, ledgerKey);
+      return { ok: true, reference: refKey, mode: 'live', amountTzs: txRecord.amountTzs };
+    }
+  }
+
+  // Direct live verification against https://nexus.stanyxpro.com/api/v1/pay/status/:ref
+  // Also handles recovery after server restart or when user pastes their Nexus order_ref
+  if (isSafeRef && isNexusConfigured()) {
+    const prevLedger = redeemedNexusRefs.get(candidateRef);
+    if (prevLedger && prevLedger !== ledgerKey) {
+      return { ok: false, error: `Payment reference ${candidateRef} has already been used for another activation.` };
+    }
+
+    try {
+      const upstream = await nexusRequest(`/api/v1/pay/status/${encodeURIComponent(candidateRef)}`, {
+        method: 'GET',
+      });
+      if (!upstream.ok || upstream.json.success === false) {
+        const msg =
+          typeof upstream.json.error === 'string'
+            ? upstream.json.error
+            : typeof upstream.json.message === 'string'
+              ? upstream.json.message
+              : `Nexus StunPay could not verify reference ${candidateRef} (HTTP ${upstream.status}).`;
+        return { ok: false, error: msg };
+      }
+
+      const paymentObj =
+        upstream.json.data && typeof upstream.json.data === 'object'
+          ? (upstream.json.data as Record<string, unknown>)
+          : upstream.json.payment && typeof upstream.json.payment === 'object'
+            ? (upstream.json.payment as Record<string, unknown>)
+            : upstream.json;
+
+      const rawStatus = String(
+        paymentObj.status ||
+          paymentObj.payment_status ||
+          paymentObj.transaction_status ||
+          paymentObj.state ||
+          upstream.json.status ||
+          ''
+      )
+        .trim()
+        .toLowerCase();
+
+      if (!NEXUS_SUCCESS_STATUSES.includes(rawStatus)) {
+        return {
+          ok: false,
+          error: `Nexus StunPay reports payment ${candidateRef} status is "${rawStatus || 'pending'}" — not completed yet.`,
+        };
+      }
+
+      // Guard against underpayment if Nexus returns the settled amount
+      const rawPaidAmt = paymentObj.amount_tzs ?? paymentObj.amount ?? upstream.json.amount_tzs;
+      const paidTzs =
+        typeof rawPaidAmt === 'number'
+          ? rawPaidAmt
+          : typeof rawPaidAmt === 'string' && /^\d+(\.\d+)?$/.test(rawPaidAmt.replace(/[,\s]/g, ''))
+            ? Number(rawPaidAmt.replace(/[,\s]/g, ''))
+            : null;
+      const expectedTzs = convertToTzsAmount(expectedAmountUsd, expectedCurrency);
+      if (paidTzs !== null && paidTzs > 0 && expectedTzs >= 100 && paidTzs < Math.floor(expectedTzs * 0.85)) {
+        return {
+          ok: false,
+          error: `Verified amount TZS ${paidTzs.toLocaleString()} is below required amount (~TZS ${expectedTzs.toLocaleString()}).`,
+        };
+      }
+
+      if (txRecord) {
+        txRecord.status = 'succeeded';
+        saveMobileMoneyTx(txRecord.txId, txRecord);
+      }
+      redeemedNexusRefs.set(candidateRef, ledgerKey);
+      return { ok: true, reference: candidateRef, mode: 'live', amountTzs: paidTzs ?? txRecord?.amountTzs };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to reach Nexus StunPay to verify payment.',
+      };
+    }
+  }
+
+  return {
+    ok: false,
+    error:
+      'STRICT_LIVE_PAYMENTS is enabled: Complete a live Nexus StunPay payment first, or use "Already paid? Verify Nexus Ref" with your confirmed Nexus order reference.',
+  };
+}
+
+app.get('/api/payments/nexus/verify-ref/:orderRef', requireAuth, async (req: AuthedRequest, res: Response) => {
+  const orderRef = String(req.params.orderRef || '').trim();
+  if (!/^[A-Za-z0-9_-]{3,80}$/.test(orderRef)) {
+    res.status(400).json({ ok: false, error: 'Enter a valid Nexus order reference.' });
+    return;
+  }
+  if (!isNexusConfigured()) {
+    res.status(503).json({ ok: false, error: 'Nexus StunPay API key is not configured on the server.' });
+    return;
+  }
+  try {
+    const upstream = await nexusRequest(`/api/v1/pay/status/${encodeURIComponent(orderRef)}`, { method: 'GET' });
+    if (!upstream.ok || upstream.json.success === false) {
+      const msg =
+        typeof upstream.json.error === 'string'
+          ? upstream.json.error
+          : typeof upstream.json.message === 'string'
+            ? upstream.json.message
+            : `Nexus returned HTTP ${upstream.status}`;
+      res.status(upstream.ok ? 400 : 502).json({ ok: false, error: msg });
+      return;
+    }
+    const paymentObj =
+      upstream.json.data && typeof upstream.json.data === 'object'
+        ? (upstream.json.data as Record<string, unknown>)
+        : upstream.json.payment && typeof upstream.json.payment === 'object'
+          ? (upstream.json.payment as Record<string, unknown>)
+          : upstream.json;
+    const rawStatus = String(
+      paymentObj.status ||
+        paymentObj.payment_status ||
+        paymentObj.transaction_status ||
+        paymentObj.state ||
+        upstream.json.status ||
+        ''
+    )
+      .trim()
+      .toLowerCase();
+    res.json({
+      ok: true,
+      orderRef,
+      status: rawStatus || 'unknown',
+      paid: NEXUS_SUCCESS_STATUSES.includes(rawStatus),
+      alreadyRedeemed: redeemedNexusRefs.has(orderRef),
+      amountTzs: paymentObj.amount_tzs ?? paymentObj.amount ?? null,
+      netMerchantTzs: paymentObj.net_merchant_tzs ?? null,
+      feeTzs: paymentObj.fee_tzs ?? null,
+    });
+  } catch (err) {
+    res.status(502).json({
+      ok: false,
+      error: err instanceof Error ? err.message : 'Unable to reach nexus.stanyxpro.com.',
+    });
+  }
+});
+
 const vipCheckoutVerifySchema = z.object({
   intentToken: z.string().min(20).max(4096),
   simulateFailure: z.boolean().optional(),
   sandboxReference: z.string().max(120).optional(),
+  paymentTxId: z.string().max(140).optional(),
+  paymentRef: z.string().max(120).optional(),
+  paymentMode: z.enum(['live', 'sandbox']).optional(),
 });
 
 app.post('/api/vip/checkout/verify', requireAuth, async (req: AuthedRequest, res: Response) => {
@@ -2960,7 +3272,7 @@ app.post('/api/vip/checkout/verify', requireAuth, async (req: AuthedRequest, res
     return;
   }
 
-  const { intentToken, simulateFailure, sandboxReference } = parsed.data;
+  const { intentToken, simulateFailure, sandboxReference, paymentTxId, paymentRef } = parsed.data;
   const intent = verifyVipPayload<{
     kind?: string;
     uid?: string;
@@ -2988,15 +3300,37 @@ app.post('/api/vip/checkout/verify', requireAuth, async (req: AuthedRequest, res
     return;
   }
 
+  const ledgerKey = `${req.user!.uid}:${intent.idempotencyKey}:${Boolean(simulateFailure)}`;
+  let verifiedLiveRef: string | undefined;
+
   if (hasStrictLivePaymentsOnly() && !simulateFailure) {
-    res.status(409).json({
-      error:
-        'STRICT_LIVE_PAYMENTS is enabled: VIP membership proof can only be issued after gateway-verified payment confirmation.',
+    const check = await verifyLiveGatewayPaymentProof({
+      uid: req.user!.uid,
+      paymentTxId,
+      paymentRef: paymentRef || sandboxReference,
+      expectedAmountUsd: Number(intent.totalAmount || 0),
+      expectedCurrency: intent.currency || 'USD',
+      ledgerKey,
     });
-    return;
+    if (!check.ok) {
+      res.status(409).json({ error: check.error });
+      return;
+    }
+    verifiedLiveRef = check.reference;
+  } else if (paymentRef || paymentTxId) {
+    const check = await verifyLiveGatewayPaymentProof({
+      uid: req.user!.uid,
+      paymentTxId,
+      paymentRef,
+      expectedAmountUsd: Number(intent.totalAmount || 0),
+      expectedCurrency: intent.currency || 'USD',
+      ledgerKey,
+    });
+    if (check.ok) {
+      verifiedLiveRef = check.reference;
+    }
   }
 
-  const ledgerKey = `${req.user!.uid}:${intent.idempotencyKey}:${Boolean(simulateFailure)}`;
   const cached = await checkoutLedger.get(ledgerKey);
   if (cached) {
     res.status(cached.statusCode).json(cached.body);
@@ -3005,7 +3339,9 @@ app.post('/api/vip/checkout/verify', requireAuth, async (req: AuthedRequest, res
 
   const nowMs = Date.now();
   const transactionRef =
-    sandboxReference || `VTX-PAY-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+    verifiedLiveRef ||
+    sandboxReference ||
+    `VTX-PAY-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
 
   if (simulateFailure) {
     const failedBody = {
@@ -3231,6 +3567,9 @@ const vipOrderCompleteSchema = z.object({
   vipSellerCommissionRate: z.number().min(0).max(100).default(10),
   standardSellerCommissionRate: z.number().min(0).max(100).default(20),
   simulateFailure: z.boolean().optional(),
+  paymentTxId: z.string().max(140).optional(),
+  paymentRef: z.string().max(120).optional(),
+  paymentMode: z.enum(['live', 'sandbox']).optional(),
 });
 
 app.post('/api/vip/orders/complete', requireAuth, async (req: AuthedRequest, res: Response) => {
@@ -3247,6 +3586,8 @@ app.post('/api/vip/orders/complete', requireAuth, async (req: AuthedRequest, res
     vipSellerCommissionRate,
     standardSellerCommissionRate,
     simulateFailure,
+    paymentTxId,
+    paymentRef,
   } = parsed.data;
 
   const quote = verifyVipPayload<{
@@ -3284,6 +3625,33 @@ app.post('/api/vip/orders/complete', requireAuth, async (req: AuthedRequest, res
   if (!quote.canAccess) {
     res.status(403).json({ error: quote.blockReason || 'Active VIP membership is required for this item.' });
     return;
+  }
+
+  let verifiedOrderRef: string | undefined;
+  if (hasStrictLivePaymentsOnly() && Number(quote.finalPriceUsd || 0) > 0) {
+    const check = await verifyLiveGatewayPaymentProof({
+      uid: req.user!.uid,
+      paymentTxId,
+      paymentRef,
+      expectedAmountUsd: Number(quote.finalPriceUsd || 0),
+      expectedCurrency: 'USD',
+      ledgerKey,
+    });
+    if (!check.ok) {
+      res.status(409).json({ error: check.error });
+      return;
+    }
+    verifiedOrderRef = check.reference;
+  } else if (paymentRef || paymentTxId) {
+    const check = await verifyLiveGatewayPaymentProof({
+      uid: req.user!.uid,
+      paymentTxId,
+      paymentRef,
+      expectedAmountUsd: Number(quote.finalPriceUsd || 0),
+      expectedCurrency: 'USD',
+      ledgerKey,
+    });
+    if (check.ok) verifiedOrderRef = check.reference;
   }
 
   const commission = calculateSellerCommission({
@@ -3334,11 +3702,11 @@ app.post('/api/vip/orders/complete', requireAuth, async (req: AuthedRequest, res
   void sendWhatsAppPaymentAlert({
     kind: 'Product Purchase',
     itemTitle: quote.appId,
-    provider: 'Vortex Checkout',
+    provider: verifiedOrderRef ? 'Nexus StunPay' : 'Vortex Checkout',
     amountUsd: Number(quote.finalPriceUsd || 0),
     currency: 'USD',
     buyerEmail: req.user?.email || req.user?.uid || 'Member',
-    reference: orderId,
+    reference: verifiedOrderRef || orderId,
   });
   res.json(okBody);
 });
@@ -3458,6 +3826,9 @@ app.post('/api/seller/subscription/create', requireAuth, async (req: AuthedReque
 const sellerCheckoutVerifySchema = z.object({
   intentToken: z.string().min(20).max(4096),
   simulateFailure: z.boolean().optional(),
+  paymentTxId: z.string().max(140).optional(),
+  paymentRef: z.string().max(120).optional(),
+  paymentMode: z.enum(['live', 'sandbox']).optional(),
 });
 
 app.post('/api/seller/subscription/verify', requireAuth, async (req: AuthedRequest, res: Response) => {
@@ -3466,7 +3837,7 @@ app.post('/api/seller/subscription/verify', requireAuth, async (req: AuthedReque
     res.status(400).json({ error: 'Invalid seller payment verification payload.' });
     return;
   }
-  const { intentToken, simulateFailure } = parsed.data;
+  const { intentToken, simulateFailure, paymentTxId, paymentRef } = parsed.data;
   const intent = verifyVipPayload<{
     kind?: string;
     uid?: string;
@@ -3487,22 +3858,45 @@ app.post('/api/seller/subscription/verify', requireAuth, async (req: AuthedReque
     return;
   }
 
+  const ledgerKey = `${req.user!.uid}:${intent.idempotencyKey}:${Boolean(simulateFailure)}`;
+  let verifiedLiveRef: string | undefined;
+
   if (hasStrictLivePaymentsOnly() && !simulateFailure) {
-    res.status(409).json({
-      error:
-        'STRICT_LIVE_PAYMENTS is enabled: Seller subscription proof can only be issued after gateway-verified payment confirmation.',
+    const check = await verifyLiveGatewayPaymentProof({
+      uid: req.user!.uid,
+      paymentTxId,
+      paymentRef,
+      expectedAmountUsd: Number(intent.amount || 0),
+      expectedCurrency: intent.currency || 'USD',
+      ledgerKey,
     });
-    return;
+    if (!check.ok) {
+      res.status(409).json({ error: check.error });
+      return;
+    }
+    verifiedLiveRef = check.reference;
+  } else if (paymentRef || paymentTxId) {
+    const check = await verifyLiveGatewayPaymentProof({
+      uid: req.user!.uid,
+      paymentTxId,
+      paymentRef,
+      expectedAmountUsd: Number(intent.amount || 0),
+      expectedCurrency: intent.currency || 'USD',
+      ledgerKey,
+    });
+    if (check.ok) {
+      verifiedLiveRef = check.reference;
+    }
   }
 
-  const ledgerKey = `${req.user!.uid}:${intent.idempotencyKey}:${Boolean(simulateFailure)}`;
   const cached = await sellerLedger.get(ledgerKey);
   if (cached) {
     res.status(cached.statusCode).json(cached.body);
     return;
   }
 
-  const transactionRef = `VTX-SLR-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+  const transactionRef =
+    verifiedLiveRef || `VTX-SLR-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
   if (simulateFailure) {
     const failedBody = {
       verified: false,

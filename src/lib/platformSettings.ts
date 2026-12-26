@@ -1,4 +1,4 @@
-import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
+import { doc, getDoc, onSnapshot, serverTimestamp, setDoc } from 'firebase/firestore';
 import { db } from './firebase';
 import {
   convertCurrencyToUsdLive,
@@ -122,6 +122,28 @@ export async function fetchPlatformSettings(): Promise<PlatformSettings> {
     return cached;
   } catch {
     return cached;
+  }
+}
+
+export function subscribePlatformSettings(
+  onUpdate: (settings: PlatformSettings) => void
+): () => void {
+  try {
+    return onSnapshot(
+      doc(db, 'platformSettings', 'global'),
+      (snap) => {
+        if (snap.exists()) {
+          const normalized = normalizePlatformSettings(snap.data() as Partial<PlatformSettings>);
+          writeCachedPlatformSettings(normalized);
+          onUpdate(normalized);
+        }
+      },
+      (err) => {
+        console.warn('Platform settings listener warning:', err.message);
+      }
+    );
+  } catch {
+    return () => {};
   }
 }
 

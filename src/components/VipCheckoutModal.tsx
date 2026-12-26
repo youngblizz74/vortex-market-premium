@@ -12,6 +12,7 @@ import { resolvePaymentMethods } from '../lib/paymentMethods';
 import { usePreferences } from '../contexts/PreferencesContext';
 import {
   SubscriptionBentoShell,
+  type BentoVerifiedPaymentMeta,
   type SubscriptionBentoPlanOption,
 } from './SubscriptionBentoShell';
 
@@ -105,7 +106,7 @@ export function VipCheckoutModal({
     [enabledDurations]
   );
 
-  const handleCheckout = async (e: React.FormEvent) => {
+  const handleCheckout = async (e: React.FormEvent, paymentMeta?: BentoVerifiedPaymentMeta) => {
     e.preventDefault();
     if (!selectedDuration || phase === 'verifying') return;
     if (!eligibility.eligible) {
@@ -127,12 +128,15 @@ export function VipCheckoutModal({
       isSeller,
       plan,
       durationMonths: selectedDuration.months,
-      provider,
+      provider: paymentMeta?.provider || provider,
       termsAccepted,
       settings,
       currentMembership,
       countryOverride: countryOverride.trim() || undefined,
       simulateFailure,
+      paymentTxId: paymentMeta?.paymentTxId,
+      paymentRef: paymentMeta?.paymentRef,
+      paymentMode: paymentMeta?.mode,
     });
 
     if (res.ok && res.membership && res.payment) {

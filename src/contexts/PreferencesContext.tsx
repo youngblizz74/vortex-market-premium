@@ -19,7 +19,7 @@ import {
   subscribeLiveRates,
   type LiveFxSnapshot,
 } from '../lib/exchangeRates';
-import { fetchPlatformSettings } from '../lib/platformSettings';
+import { fetchPlatformSettings, subscribePlatformSettings } from '../lib/platformSettings';
 import { translate, type TranslationKey } from '../lib/i18n';
 
 interface PreferencesContextValue {
@@ -72,7 +72,7 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
     return unsub;
   }, []);
 
-  // Load admin's platform currency so users without a personal override inherit it automatically
+  // Load & live-sync admin's platform currency so users without a personal override inherit it automatically
   useEffect(() => {
     let mounted = true;
     fetchPlatformSettings()
@@ -84,8 +84,14 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
       .catch(() => {
         // Keep USD fallback
       });
+    const unsub = subscribePlatformSettings((settings) => {
+      if (mounted && isCurrencyCode(settings.currencyCode)) {
+        setPlatformCurrency(settings.currencyCode);
+      }
+    });
     return () => {
       mounted = false;
+      unsub();
     };
   }, []);
 

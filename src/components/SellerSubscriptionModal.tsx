@@ -9,6 +9,7 @@ import { resolvePaymentMethods } from '../lib/paymentMethods';
 import { usePreferences } from '../contexts/PreferencesContext';
 import {
   SubscriptionBentoShell,
+  type BentoVerifiedPaymentMeta,
   type SubscriptionBentoPlanOption,
 } from './SubscriptionBentoShell';
 
@@ -75,7 +76,7 @@ export function SellerSubscriptionModal({
     [availablePlans]
   );
 
-  const handleSubscribe = async (e: React.FormEvent) => {
+  const handleSubscribe = async (e: React.FormEvent, paymentMeta?: BentoVerifiedPaymentMeta) => {
     e.preventDefault();
     if (phase === 'verifying') return;
     if (!termsAccepted) {
@@ -90,10 +91,13 @@ export function SellerSubscriptionModal({
     const res = await completeSellerSubscriptionPurchase({
       user,
       planId: selectedPlan.id,
-      provider,
+      provider: paymentMeta?.provider || provider,
       termsAccepted,
       currentSubscription,
       simulateFailure,
+      paymentTxId: paymentMeta?.paymentTxId,
+      paymentRef: paymentMeta?.paymentRef,
+      paymentMode: paymentMeta?.mode,
     });
 
     if (res.ok && res.subscription) {
@@ -149,6 +153,7 @@ export function SellerSubscriptionModal({
       confirmedSubtitle={
         confirmedSub ? `${confirmedSub.planName} is active and verified.` : undefined
       }
+      confirmedRefLabel={confirmedSub?.lastPaymentId}
       confirmedAmountUsd={confirmedSub?.pricePaid}
       confirmedCurrency={confirmedSub?.currency || 'USD'}
       confirmedExpiresText={

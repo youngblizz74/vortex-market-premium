@@ -109,7 +109,7 @@ import { SellerManagementModal } from '../components/admin/SellerManagementModal
 import { UploadTowerModal } from '../components/admin/UploadTowerModal';
 import { ApkEditorModal } from '../components/admin/ApkEditorModal';
 import { ApkHealthAnalysisModal } from '../components/admin/ApkHealthAnalysisModal';
-import { adminDeleteHomeAd, adminSaveHomeAd, fetchActiveHomeAds } from '../lib/homeAdsService';
+import { adminDeleteHomeAd, adminFetchAllHomeAds, adminSaveHomeAd } from '../lib/homeAdsService';
 import { AdminAppManagementTab } from '../components/admin/AdminAppManagementTab';
 import { AdminAchievementsTab } from '../components/admin/AdminAchievementsTab';
 import { AdminDiagnosticsTab } from '../components/admin/AdminDiagnosticsTab';
@@ -160,6 +160,7 @@ export default function AdminApp() {
   const [refundRequests, setRefundRequests] = useState<RefundRequest[]>([]);
   const [payouts, setPayouts] = useState<SellerPayout[]>([]);
   const [vipOrders, setVipOrders] = useState<VipOrder[]>([]);
+  const [dataSyncError, setDataSyncError] = useState('');
 
   // Modals state
   const [addUserOpen, setAddUserOpen] = useState(false);
@@ -187,6 +188,14 @@ export default function AdminApp() {
     async (forceAdmin?: boolean) => {
       if (!auth.currentUser || !(forceAdmin === true || isAdmin)) return;
       try {
+        const failedSections: string[] = [];
+        const track = <T,>(label: string, promise: Promise<T>, fallback: T): Promise<T> =>
+          promise.catch((err) => {
+            console.warn(`Admin sync warning (${label}):`, err);
+            failedSections.push(label);
+            return fallback;
+          });
+
         const [
           remoteCats,
           remoteDevs,
@@ -200,17 +209,17 @@ export default function AdminApp() {
           fetchedOrders,
           remoteSettings,
         ] = await Promise.all([
-          fetchCategories().catch(() => INITIAL_CATEGORIES),
-          fetchDevelopers().catch(() => [] as DeveloperProfile[]),
-          adminFetchUsers().catch(() => [] as UserPrivate[]),
-          fetchAllAppsForAdmin().catch(() => [] as AppEntry[]),
-          fetchActiveHomeAds().catch(() => [] as HomeAd[]),
-          adminFetchAllNotifications().catch(() => [] as NotificationItem[]),
-          adminFetchReports().catch(() => [] as ReportItem[]),
-          adminFetchRefundRequests().catch(() => [] as RefundRequest[]),
-          adminFetchAllPayouts().catch(() => [] as SellerPayout[]),
-          adminFetchAllVipOrders().catch(() => [] as VipOrder[]),
-          fetchPlatformSettings().catch(() => readCachedPlatformSettings()),
+          track('categories', fetchCategories(), INITIAL_CATEGORIES),
+          track('developers', fetchDevelopers(), [] as DeveloperProfile[]),
+          track('users', adminFetchUsers(), [] as UserPrivate[]),
+          track('apps', fetchAllAppsForAdmin(), [] as AppEntry[]),
+          track('ads', adminFetchAllHomeAds(), [] as HomeAd[]),
+          track('notifications', adminFetchAllNotifications(), [] as NotificationItem[]),
+          track('reports', adminFetchReports(), [] as ReportItem[]),
+          track('refunds', adminFetchRefundRequests(), [] as RefundRequest[]),
+          track('payouts', adminFetchAllPayouts(), [] as SellerPayout[]),
+          track('vipOrders', adminFetchAllVipOrders(), [] as VipOrder[]),
+          track('settings', fetchPlatformSettings(), readCachedPlatformSettings()),
         ]);
         if (remoteCats.length > 0) setCategories(remoteCats);
         setDevelopers(remoteDevs);
@@ -223,8 +232,14 @@ export default function AdminApp() {
         setPayouts(fetchedPayouts);
         setVipOrders(fetchedOrders);
         setPlatformSettings(remoteSettings);
+        setDataSyncError(
+          failedSections.length > 0
+            ? `Some sections failed to sync from database (${failedSections.join(', ')}). Check connection or refresh.`
+            : ''
+        );
       } catch (err) {
         console.error('Error loading admin data:', err);
+        setDataSyncError('Failed to sync admin dashboard data. Please refresh.');
       }
     },
     [isAdmin]
@@ -964,6 +979,18 @@ export default function AdminApp() {
 
             {/* Main Admin Content Canvas */}
             <main className="flex-1 w-full max-w-[1440px] mx-auto px-3 sm:px-6 lg:px-8 py-6 sm:py-8 min-w-0">
+              {dataSyncError && (
+                <div className="mb-4 p-3.5 rounded-xl bg-amber-500/15 border border-amber-500/35 text-xs text-amber-200 flex items-center justify-between gap-3">
+                  <span>{dataSyncError}</span>
+                  <button
+                    type="button"
+                    onClick={() => void loadAdminData()}
+                    className="px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-100 font-semibold shrink-0"
+                  >
+                    Retry
+                  </button>
+                </div>
+              )}
               {currentTab === 'home' && (
                 <AdminHomeTab
                   allApps={allApps}
@@ -1165,14 +1192,11 @@ export default function AdminApp() {
                   currencyCode={platformSettings.currencyCode}
                   onRefresh={() => loadAdminData()}
                   onUpdateApp={async (appId, title, iconUrl, bannerUrl) => {
-                    const target = allApps.find((a) => a.id === appId);
-                    if (target && userProfile) {
+                    if (userProfile) {
                       await adminUpdateAppListing(userProfile, appId, {
-                        ...target,
                         title,
                         iconUrl,
                         bannerUrl,
-                        updatedAt: serverTimestamp() as any,
                       });
                       await loadAdminData();
                     }
@@ -1285,7 +1309,11 @@ export default function AdminApp() {
 
             <SellerManagementModal
               seller={selectedSeller}
-              sellerApps={allApps.filter((a) => a.developerId === selectedSeller?.uid)}
+              sellerApps={allApps.filter(
+                (a) =>
+                  a.developerOwnerUid === selectedSeller?.uid ||
+                  a.developerId === selectedSeller?.uid
+              )}
               open={sellerModalOpen}
               currencyCode={platformSettings.currencyCode}
               onClose={() => setSellerModalOpen(false)}

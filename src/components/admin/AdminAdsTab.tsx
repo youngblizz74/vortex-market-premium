@@ -82,7 +82,12 @@ export function AdminAdsTab({
   const [notifAppId, setNotifAppId] = useState('');
   const [sendingNotif, setSendingNotif] = useState(false);
   const [notifSuccess, setNotifSuccess] = useState('');
+  const [notifError, setNotifError] = useState('');
   const [localNotifications, setLocalNotifications] = useState<NotificationItem[]>(notifications);
+
+  React.useEffect(() => {
+    setLocalNotifications(notifications);
+  }, [notifications]);
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -158,39 +163,76 @@ export function AdminAdsTab({
     if (!notifTitle.trim() || !notifMessage.trim()) return;
     setSendingNotif(true);
     setNotifSuccess('');
+    setNotifError('');
 
     try {
-      const recipient = notifTarget === 'single' ? selectedUserUid || 'broadcast' : notifTarget;
+      const cleanTitle = notifTitle.trim();
+      const cleanMessage = notifMessage.trim();
+      const cleanAppId = notifAppId.trim() || undefined;
+      const nowMs = Date.now();
 
-      await createNotification({
+      let targetUids: string[] = [];
+      let labelSummary = '';
+      if (notifTarget === 'broadcast') {
+        targetUids = ['broadcast'];
+        labelSummary = 'watumiaji wote';
+      } else if (notifTarget === 'single') {
+        const chosen = selectedUserUid.trim();
+        if (!chosen) {
+          throw new Error('Tafadhali chagua mtumiaji maalum kabla ya kutuma.');
+        }
+        targetUids = [chosen];
+        labelSummary = 'mtumiaji huyo';
+      } else if (notifTarget === 'vip') {
+        targetUids = users
+          .filter((u) => Boolean(u.vipExpiresAt && u.vipExpiresAt > nowMs))
+          .map((u) => u.uid);
+        if (targetUids.length === 0) {
+          throw new Error('Hakuna mwanachama wa VIP aliyekuwa active kwa sasa.');
+        }
+        labelSummary = `wanachama ${targetUids.length} wa VIP`;
+      } else if (notifTarget === 'developer') {
+        targetUids = users.filter((u) => u.role === 'developer').map((u) => u.uid);
+        if (targetUids.length === 0) {
+          throw new Error('Hakuna muuzaji (developer) aliyepatikana kwa sasa.');
+        }
+        labelSummary = `wauzaji ${targetUids.length}`;
+      }
+
+      for (const recipient of targetUids) {
+        await createNotification({
+          recipientUid: recipient,
+          type: notifType,
+          title: cleanTitle,
+          message: cleanMessage,
+          linkAppId: cleanAppId,
+          strict: true,
+        });
+      }
+
+      const addedItems: NotificationItem[] = targetUids.slice(0, 5).map((recipient, idx) => ({
+        id: `local-${nowMs}-${idx}`,
         recipientUid: recipient,
         type: notifType,
-        title: notifTitle.trim(),
-        message: notifMessage.trim(),
-        linkAppId: notifAppId.trim() || undefined,
-      });
-
-      const newNotifItem: NotificationItem = {
-        id: `local-${Date.now()}`,
-        recipientUid: recipient,
-        type: notifType,
-        title: notifTitle.trim(),
-        message: notifMessage.trim(),
-        linkAppId: notifAppId.trim() || undefined,
+        title: cleanTitle,
+        message: cleanMessage,
+        linkAppId: cleanAppId,
         read: false,
-        createdAt: Date.now(),
-      };
+        createdAt: nowMs,
+      }));
 
-      setLocalNotifications((prev) => [newNotifItem, ...prev]);
-      setNotifSuccess('Arifa imetumwa kwa watumiaji kikamilifu!');
+      setLocalNotifications((prev) => [...addedItems, ...prev]);
+      setNotifSuccess(`Arifa imetumwa kwa ${labelSummary} kikamilifu!`);
       setNotifTitle('');
       setNotifMessage('');
       setNotifAppId('');
       if (onRefreshNotifications) {
         await onRefreshNotifications();
       }
-      setTimeout(() => setNotifSuccess(''), 2500);
+      setTimeout(() => setNotifSuccess(''), 3000);
     } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Kushindwa kutuma arifa.';
+      setNotifError(msg);
       console.error('Failed to send notification', err);
     } finally {
       setSendingNotif(false);
@@ -198,13 +240,15 @@ export function AdminAdsTab({
   };
 
   const handleDeleteNotif = async (id: string) => {
-    setLocalNotifications((prev) => prev.filter((n) => n.id !== id));
+    setNotifError('');
     try {
       await deleteNotificationRecord(id);
+      setLocalNotifications((prev) => prev.filter((n) => n.id !== id));
       if (onRefreshNotifications) {
         await onRefreshNotifications();
       }
     } catch (err) {
+      setNotifError(err instanceof Error ? err.message : 'Kushindwa kufuta arifa.');
       console.error(err);
     }
   };
@@ -565,6 +609,13 @@ export function AdminAdsTab({
               <div className="p-3.5 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 text-xs font-medium flex items-center gap-2">
                 <Check className="w-4 h-4" />
                 {notifSuccess}
+              </div>
+            )}
+
+            {notifError && (
+              <div className="p-3.5 rounded-xl bg-red-500/15 border border-red-500/30 text-red-300 text-xs font-medium flex items-center gap-2">
+                <X className="w-4 h-4 shrink-0" />
+                <span>{notifError}</span>
               </div>
             )}
 
