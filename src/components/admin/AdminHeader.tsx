@@ -94,7 +94,7 @@ export function AdminHeader({
 
           <div className="flex items-center gap-2 min-w-0">
             <img
-              src="/admin-pwa-192x192.png"
+              src={`${import.meta.env.BASE_URL}admin-pwa-192x192.png`}
               alt="Blizz Admin"
               referrerPolicy="no-referrer"
               className="w-8 h-8 sm:w-9 sm:h-9 bg-transparent object-contain shrink-0"
