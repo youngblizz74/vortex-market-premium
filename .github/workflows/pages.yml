@@ -33,6 +33,15 @@ jobs:
               -e 's|/vortex-market-premium/vortex-market-premium/|/vortex-market-premium/|g' \
               "$html"
           done
+
+          # Publish a stable, explicit directory entry for the private admin route.
+          mkdir -p dist/vortex-ops-7d91c4e8b2f64a1f
+          cp dist/admin.html dist/vortex-ops-7d91c4e8b2f64a1f/index.html
+          touch dist/.nojekyll
+
+          test -s dist/index.html
+          test -s dist/admin.html
+          test -s dist/vortex-ops-7d91c4e8b2f64a1f/index.html
       - name: Configure Pages
         uses: actions/configure-pages@v5
       - name: Upload Pages artifact
