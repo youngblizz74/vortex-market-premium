@@ -232,12 +232,12 @@ export function AppCard({
             size="sm"
             className="!w-11 !h-11 !rounded-[13px] app-squircle"
           />
-          <div className="min-w-0 flex-1 space-y-0.5">
+          <div className="min-w-0 flex-1 space-y-0.5 overflow-hidden">
             <h3 className="text-[14px] font-semibold text-[#F3F4F6] truncate group-hover:text-white transition-colors leading-snug">
               {app.title}
             </h3>
-            <div className="text-[11.5px] text-[#9CA3AF] flex items-center gap-1.5 min-w-0 overflow-hidden leading-tight">
-              <span className="truncate min-w-0">{app.category}</span>
+            <div className="text-[11.5px] text-[#9CA3AF] flex items-center gap-1.5 min-w-0 overflow-hidden leading-tight whitespace-nowrap">
+              <span className="truncate shrink-0">{app.category}</span>
               <span aria-hidden="true" className="shrink-0">·</span>
               <span className="inline-flex items-center gap-0.5 text-[#D1D5DB] tabular-nums shrink-0">
                 {ratingText}

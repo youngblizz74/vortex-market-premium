@@ -1113,6 +1113,10 @@ const blizzChatSchema = z.object({
   currentView: z.string().max(40).optional(),
   userName: z.string().max(60).optional(),
   catalogSummary: z.string().max(1600).optional(),
+  currencyCode: z.string().max(10).optional(),
+  currencySymbol: z.string().max(12).optional(),
+  currencyName: z.string().max(40).optional(),
+  currencyRateFromUsd: z.number().positive().max(1_000_000).optional(),
   stream: z.boolean().optional(),
 });
 
@@ -1150,15 +1154,25 @@ app.post('/api/blizz/chat', blizzChatLimiter, async (req: Request, res: Response
     currentView,
     userName,
     catalogSummary,
+    currencyCode = 'USD',
+    currencySymbol = '$',
+    currencyName = 'US Dollar',
+    currencyRateFromUsd,
     stream: wantsStream,
   } = parsed.data;
   const shouldStream =
     wantsStream === true || (req.headers.accept || '').includes('text/event-stream');
 
+  const currencyRule =
+    currencyCode !== 'USD'
+      ? `SARAFU YA MTUMIAJI: ${currencyName} (${currencyCode}, alama "${currencySymbol}"${currencyRateFromUsd ? `, 1 USD ≈ ${currencyRateFromUsd} ${currencySymbol}` : ''}). LAZIMA utaje bei zote kwa muundo wa ${currencySymbol} (${currencyCode}) kama zilivyoandikwa kwenye orodha (mfano ${currencySymbol} 1,000), USITUMIE dola ($) au USD kabisa labda mtumiaji aulize kulinganisha.`
+      : 'SARAFU YA MTUMIAJI: US Dollar (USD, $). Taja bei zote kwa muundo wa $ (USD).';
+
   const systemInstruction = [
     'Wewe ni Blizz, msaidizi rafiki na wa haraka wa Vortex Premium Market (duka la Android APKs na games).',
     'Jibu kwa lugha ileile anayotumia mtumiaji (Kiswahili kwa Kiswahili, Kiingereza kwa Kiingereza).',
     'Weka majibu mafupi, wazi, na ya moja kwa moja (sentensi 1 hadi 3 au orodha fupi tu). Usitumie markdown ngumu.',
+    currencyRule,
     'Msaidie mtumiaji kugundua apps/games, kuelewa VIP plans, Seller Portal, malipo ya Mobile Money / kadi, tokens, na downloads.',
     'Usibuni apps ambazo hazipo kwenye orodha uliyopewa. Kama huoni app kwenye orodha, sema kwa uaminifu.',
     userName ? `Mtumiaji: ${userName}.` : '',

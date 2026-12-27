@@ -1374,6 +1374,7 @@ export default function App() {
                   categories={categories}
                   homeAds={homeAds}
                   followedDevIds={followedDevIds}
+                  loadingCatalog={loadingCatalog}
                   onSelectApp={handleSelectApp}
                   onDownloadApp={handleRequestDownload}
                   onNavigate={navigate}

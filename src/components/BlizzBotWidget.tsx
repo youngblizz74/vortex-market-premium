@@ -10,6 +10,8 @@ import {
   Compass,
 } from 'lucide-react';
 import type { AppEntry } from '../types/marketplace';
+import { usePreferences } from '../contexts/PreferencesContext';
+import { formatAppDisplayPrice, getAppPricing } from '../lib/rewards';
 
 interface BlizzMessage {
   id: string;
@@ -372,6 +374,7 @@ export function BlizzBotWidget({
   hidden = false,
 }: BlizzBotWidgetProps) {
   const prefersReducedMotion = useReducedMotion();
+  const { currency, currencyInfo, formatPrice } = usePreferences();
   const [open, setOpen] = useState(false);
   const [messages, setMessages] = useState<BlizzMessage[]>([]);
   const [draft, setDraft] = useState('');
@@ -426,11 +429,17 @@ export function BlizzBotWidget({
     return apps
       .slice(0, 10)
       .map((a) => {
-        const priceLabel = a.priceUsd && a.priceUsd > 0 ? `$${a.priceUsd.toFixed(2)}` : 'Free';
+        const pricing = getAppPricing(a);
+        const priceLabel =
+          pricing.type === 'paid'
+            ? formatAppDisplayPrice(a, currency, formatPrice, { overrideUsd: pricing.priceUsd })
+            : pricing.type === 'token'
+              ? `${pricing.tokenPrice} VTX Tokens`
+              : 'Free';
         return `- ${a.title} (${a.category}, ${priceLabel})`;
       })
       .join('\n');
-  }, [apps]);
+  }, [apps, currency, formatPrice]);
 
   useEffect(() => {
     if (open) {
@@ -518,6 +527,10 @@ export function BlizzBotWidget({
           currentView,
           userName,
           catalogSummary,
+          currencyCode: currency,
+          currencySymbol: currencyInfo.symbol,
+          currencyName: currencyInfo.name,
+          currencyRateFromUsd: currencyInfo.rateFromUsd,
           stream: true,
         }),
       });

@@ -14,6 +14,7 @@ import { HERO_BANNER } from '../data/seedCatalog';
 import { AppCard } from './AppCard';
 import { AppIcon } from './AppIcon';
 import { HomeAdsCard } from './HomeAdsCard';
+import { ProductSkeletonCard } from './ProductSkeletonCard';
 import { formatCompactNumber, formatDate, isSafeUrl } from '../lib/format';
 import { usePreferences } from '../contexts/PreferencesContext';
 
@@ -23,6 +24,7 @@ interface HomeViewProps {
   categories: MarketplaceCategory[];
   homeAds?: HomeAd[];
   followedDevIds: Set<string>;
+  loadingCatalog?: boolean;
   onSelectApp: (app: AppEntry, mode?: 'download' | 'update') => void;
   onDownloadApp: (app: AppEntry) => void;
   onNavigate: (view: ActiveView, category?: string) => void;
@@ -34,6 +36,7 @@ export function HomeView({
   apps,
   categories,
   homeAds = [],
+  loadingCatalog = false,
   onSelectApp,
   onDownloadApp,
   onNavigate,
@@ -337,8 +340,32 @@ export function HomeView({
         </section>
       )}
 
-      {/* Clean Empty Marketplace State (when no real releases exist yet) */}
-      {apps.length === 0 && (
+      {/* Clean Empty Marketplace State or Loading Skeletons */}
+      {loadingCatalog && apps.length === 0 ? (
+        <section className="space-y-8">
+          <div className="space-y-4">
+            <div className="h-6 w-48 bg-white/10 rounded-lg animate-pulse" />
+            <div className="grid grid-flow-col auto-cols-[118px] sm:auto-cols-[132px] lg:auto-cols-auto lg:grid-flow-row lg:grid-cols-6 gap-4 sm:gap-5 overflow-x-auto no-scrollbar pb-1">
+              {[1, 2, 3, 4, 5, 6].map((i) => (
+                <div key={i} className="product-item-enter" style={{ animationDelay: `${i * 45}ms` }}>
+                  <ProductSkeletonCard variant="tile" />
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="space-y-5">
+            <div className="h-6 w-36 bg-white/10 rounded-lg animate-pulse" />
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-x-8 gap-y-2">
+              {[1, 2, 3, 4, 5, 6].map((i) => (
+                <div key={i} className="product-item-enter" style={{ animationDelay: `${i * 50}ms` }}>
+                  <ProductSkeletonCard variant="row" />
+                </div>
+              ))}
+            </div>
+          </div>
+        </section>
+      ) : apps.length === 0 && (
         <section className="rounded-3xl border border-white/10 bg-[#13161D] p-7 sm:p-10 text-center space-y-4">
           <p className="text-xs font-bold uppercase tracking-[0.2em] text-[#34D399]">
             Official Marketplace Launch
