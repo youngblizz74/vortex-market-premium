@@ -21,6 +21,22 @@ interface CatalogViewProps {
 
 type SortOption = 'popular' | 'rating' | 'updated' | 'size' | 'name';
 
+function toTimestampMs(val: unknown): number {
+  if (!val) return 0;
+  if (typeof val === 'number') return val;
+  if (val instanceof Date) return val.getTime();
+  if (typeof val === 'object' && val !== null) {
+    if ('toMillis' in val && typeof (val as { toMillis?: () => number }).toMillis === 'function') {
+      return (val as { toMillis: () => number }).toMillis();
+    }
+    if ('seconds' in val && typeof (val as { seconds?: number }).seconds === 'number') {
+      return (val as { seconds: number }).seconds * 1000;
+    }
+  }
+  if (typeof val === 'string') return Date.parse(val) || 0;
+  return 0;
+}
+
 export function CatalogView({
   mode,
   apps,
@@ -75,12 +91,8 @@ export function CatalogView({
         case 'name':
           return a.title.localeCompare(b.title);
         case 'updated': {
-          const ta = a.updatedAt && typeof (a.updatedAt as { toMillis?: () => number }).toMillis === 'function'
-            ? (a.updatedAt as { toMillis: () => number }).toMillis()
-            : 0;
-          const tb = b.updatedAt && typeof (b.updatedAt as { toMillis?: () => number }).toMillis === 'function'
-            ? (b.updatedAt as { toMillis: () => number }).toMillis()
-            : 0;
+          const ta = toTimestampMs(a.updatedAt || a.createdAt);
+          const tb = toTimestampMs(b.updatedAt || b.createdAt);
           return tb - ta || b.currentVersionCode - a.currentVersionCode;
         }
         default:

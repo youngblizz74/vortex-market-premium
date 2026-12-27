@@ -13,6 +13,7 @@ function checkIsStandalone(): boolean {
   if (typeof window === 'undefined') return false;
   return (
     window.matchMedia('(display-mode: standalone)').matches ||
+    window.matchMedia('(display-mode: minimal-ui)').matches ||
     (window.navigator as Navigator & { standalone?: boolean }).standalone === true
   );
 }
@@ -23,6 +24,23 @@ function checkIsIOS(): boolean {
   const isAppleMobile = /iphone|ipad|ipod/.test(ua);
   const isIPadOS = window.navigator.platform === 'MacIntel' && window.navigator.maxTouchPoints > 1;
   return isAppleMobile || isIPadOS;
+}
+
+function checkIsInAppBrowser(): boolean {
+  if (typeof window === 'undefined') return false;
+  const ua = window.navigator.userAgent || '';
+  return /FBAN|FBAV|Instagram|WhatsApp|Line\/|MicroMessenger|Snapchat|BytedanceWebview|TikTok|;\s*wv\)/i.test(
+    ua
+  );
+}
+
+function checkIsInIframe(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.self !== window.top;
+  } catch {
+    return true;
+  }
 }
 
 function notifyListeners() {
@@ -109,6 +127,8 @@ export function usePWAInstall() {
     isInstallable: Boolean(deferredPrompt),
     isInstalled: installedState || checkIsStandalone(),
     isIOS: checkIsIOS(),
+    isInIframe: checkIsInIframe(),
+    isInAppBrowser: checkIsInAppBrowser(),
     triggerInstall,
   };
 }

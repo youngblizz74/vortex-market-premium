@@ -17,6 +17,7 @@ import {
 } from 'firebase/firestore';
 import type { User } from 'firebase/auth';
 import {
+  auth,
   db,
   handleFirestoreError,
   INITIAL_ADMIN_EMAIL,
@@ -267,7 +268,7 @@ export function normalizeAppEntry(raw: AppEntry): AppEntry {
     };
   }
   if (priceNum > 0 || raw.pricingType === 'paid') {
-    const cleanUsd = priceNum > 0 ? Math.max(0.01, Number(priceNum.toFixed(2))) : 2.99;
+    const cleanUsd = priceNum > 0 ? Math.max(0.000001, Number(priceNum.toFixed(6))) : 2.99;
     return {
       ...raw,
       pricingType: 'paid',
@@ -935,6 +936,8 @@ export async function submitDeveloperApp(params: {
   apkStorageId: string;
   pricingType?: 'free' | 'paid' | 'token';
   priceUsd?: number;
+  localPrice?: number;
+  localCurrency?: string;
   tokenPrice?: number;
 }): Promise<string> {
   const id = params.appId || `${slugifyId(params.title)}-${Date.now().toString(36).slice(-4)}`;
@@ -949,14 +952,22 @@ export async function submitDeveloperApp(params: {
         : 'free';
   const cleanDevPrice =
     effectiveDevPricingType === 'paid'
-      ? Math.max(0.01, Math.min(999, Number((rawDevPrice > 0 ? rawDevPrice : 2.99).toFixed(2))))
+      ? Math.max(0.000001, Math.min(999, Number((rawDevPrice > 0 ? rawDevPrice : 2.99).toFixed(6))))
       : 0;
+  const rawDevLocal = Number(params.localPrice || 0);
+  const cleanDevLocal =
+    effectiveDevPricingType === 'paid' && Number.isFinite(rawDevLocal) && rawDevLocal > 0
+      ? Math.min(100_000_000, rawDevLocal)
+      : 0;
+  const cleanDevLocalCurrency =
+    cleanDevLocal > 0 && params.localCurrency ? params.localCurrency.trim().toUpperCase().slice(0, 10) : '';
   const cleanDevTokens =
     effectiveDevPricingType === 'token'
       ? Math.max(1, Math.min(100000, Math.round(Number(params.tokenPrice || 50))))
       : 0;
 
   try {
+    let nextVersionCode = Math.max(1, Math.round(params.currentVersionCode || 1));
     if (isNew) {
       await setDoc(doc(db, 'apps', id), {
         id,
@@ -981,7 +992,7 @@ export async function submitDeveloperApp(params: {
         bannerUrl: params.bannerUrl,
         screenshots: params.screenshots.slice(0, 10),
         currentVersion: params.currentVersion.trim().slice(0, 40),
-        currentVersionCode: Math.max(1, Math.round(params.currentVersionCode)),
+        currentVersionCode: nextVersionCode,
         fileSizeBytes: params.fileSizeBytes,
         fileSizeLabel: params.fileSizeLabel,
         minAndroid: params.minAndroid,
@@ -993,11 +1004,29 @@ export async function submitDeveloperApp(params: {
         licenseConfirmed: true,
         pricingType: effectiveDevPricingType,
         priceUsd: cleanDevPrice,
+        localPrice: cleanDevLocal,
+        localCurrency: cleanDevLocalCurrency,
         tokenPrice: cleanDevTokens,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
     } else {
+      const existingSnap = await getDoc(doc(db, 'apps', id)).catch(() => null);
+      const prevData = existingSnap?.exists() ? (existingSnap.data() as AppEntry) : null;
+      const prevCode = Number(prevData?.currentVersionCode || 1);
+      const prevVer = String(prevData?.currentVersion || '').trim();
+      const prevPkg = String(prevData?.apkStorageId || '').trim();
+      const cleanNextVer = params.currentVersion.trim().slice(0, 40);
+      const changedBuild =
+        cleanNextVer !== prevVer ||
+        params.apkStorageId.trim() !== prevPkg ||
+        params.whatsNew.trim().length > 0;
+      if (changedBuild && nextVersionCode <= prevCode) {
+        nextVersionCode = prevCode + 1;
+      } else if (nextVersionCode < prevCode) {
+        nextVersionCode = prevCode;
+      }
+
       await updateDoc(doc(db, 'apps', id), {
         title: params.title.trim().slice(0, 80),
         category: params.category.slice(0, 50),
@@ -1010,8 +1039,8 @@ export async function submitDeveloperApp(params: {
         iconUrl: params.iconUrl,
         bannerUrl: params.bannerUrl,
         screenshots: params.screenshots.slice(0, 10),
-        currentVersion: params.currentVersion.trim().slice(0, 40),
-        currentVersionCode: Math.max(1, Math.round(params.currentVersionCode)),
+        currentVersion: cleanNextVer,
+        currentVersionCode: nextVersionCode,
         fileSizeBytes: params.fileSizeBytes,
         fileSizeLabel: params.fileSizeLabel,
         minAndroid: params.minAndroid,
@@ -1019,18 +1048,20 @@ export async function submitDeveloperApp(params: {
         apkStorageId: params.apkStorageId,
         pricingType: effectiveDevPricingType,
         priceUsd: cleanDevPrice,
+        localPrice: cleanDevLocal,
+        localCurrency: cleanDevLocalCurrency,
         tokenPrice: cleanDevTokens,
         status: 'pending',
         updatedAt: serverTimestamp(),
       });
     }
 
-    const versionId = `v-${Math.max(1, Math.round(params.currentVersionCode))}-${Date.now().toString(36).slice(-3)}`;
+    const versionId = `v-${nextVersionCode}-${Date.now().toString(36).slice(-3)}`;
     await setDoc(doc(db, 'apps', id, 'versions', versionId), {
       id: versionId,
       appId: id,
       versionName: params.currentVersion.trim().slice(0, 40),
-      versionCode: Math.max(1, Math.round(params.currentVersionCode)),
+      versionCode: nextVersionCode,
       changelog: params.whatsNew.trim().slice(0, 1500),
       fileSizeBytes: params.fileSizeBytes,
       fileSizeLabel: params.fileSizeLabel,
@@ -1047,7 +1078,7 @@ export async function submitDeveloperApp(params: {
       action: isNew ? 'app_submitted' : 'app_updated',
       targetType: 'app',
       targetId: id,
-      details: `${isNew ? 'Submitted' : 'Updated'} ${params.title} v${params.currentVersion} for review`,
+      details: `${isNew ? 'Submitted' : 'Updated'} ${params.title} v${params.currentVersion} (build ${nextVersionCode}) for review`,
     });
 
     return id;
@@ -1084,11 +1115,20 @@ export async function adminSetAppStatus(params: {
       });
 
       if (params.status === 'approved') {
+        const isUpdate =
+          Number(params.app.currentVersionCode || 1) > 1 ||
+          Boolean(params.app.whatsNew && params.app.whatsNew.trim().length > 0);
+        const changelogSummary = params.app.whatsNew?.trim();
         await createNotification({
           recipientUid: 'broadcast',
-          type: 'release',
-          title: `New App Release: ${params.app.title}`,
-          message: `Version ${params.app.currentVersion} is now available on Vortex Premium Market.`,
+          type: isUpdate ? 'update' : 'release',
+          title: isUpdate
+            ? `Update Available: ${params.app.title}`
+            : `New App Release: ${params.app.title}`,
+          message:
+            isUpdate && changelogSummary
+              ? `v${params.app.currentVersion} — ${changelogSummary.slice(0, 420)}`
+              : `Version ${params.app.currentVersion} is now available on Vortex Premium Market.`,
           linkAppId: params.app.id,
         });
       }
@@ -1735,12 +1775,34 @@ function normalizeAdminDescriptions(rawDescription: string, title: string) {
   return { shortDescription, description };
 }
 
+function sanitizeAppAssetUrl(raw?: string): string {
+  const trimmed = String(raw || '').trim().slice(0, 500);
+  if (!trimmed) return '';
+  if (/^(https?:\/\/|\/api\/assets\/|\/src\/assets\/)/i.test(trimmed)) return trimmed;
+  return '';
+}
+
+function normalizeValidSha256(raw?: string): string {
+  const clean = String(raw || '').trim().toLowerCase();
+  return /^[a-f0-9]{64}$/.test(clean)
+    ? clean
+    : 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
+}
+
 export async function adminUpdateAppListing(
   admin: UserPrivate,
   appId: string,
   updates: Partial<AppEntry>
 ): Promise<void> {
   try {
+    const currentUser = auth.currentUser;
+    if (!currentUser) {
+      throw new Error('Admin session expired. Please sign in again before saving changes.');
+    }
+
+    const existingSnap = await getDoc(doc(db, 'apps', appId)).catch(() => null);
+    const prevApp = existingSnap?.exists() ? (existingSnap.data() as AppEntry) : null;
+
     const payload: Record<string, unknown> = {
       updatedAt: serverTimestamp(),
     };
@@ -1753,36 +1815,46 @@ export async function adminUpdateAppListing(
     if (updates.description !== undefined) {
       const { shortDescription, description } = normalizeAdminDescriptions(
         updates.description,
-        updates.title || appId
+        updates.title || prevApp?.title || appId
       );
       payload.description = description;
       payload.shortDescription = shortDescription;
     }
-    if (updates.priceUsd !== undefined || updates.pricingType !== undefined || updates.tokenPrice !== undefined) {
+    if (updates.priceUsd !== undefined || updates.pricingType !== undefined || updates.tokenPrice !== undefined || updates.localPrice !== undefined) {
       const rawPrice = Number(updates.priceUsd ?? 0);
-      const cleanPrice = rawPrice > 0 ? Math.max(0.01, Math.min(999, Number(rawPrice.toFixed(2)))) : 0;
+      const cleanPrice = rawPrice > 0 ? Math.max(0.000001, Math.min(999, Number(rawPrice.toFixed(6)))) : 0;
       const requestedType = updates.pricingType;
       if (requestedType === 'token') {
         payload.pricingType = 'token';
         payload.priceUsd = 0;
+        payload.localPrice = 0;
+        payload.localCurrency = '';
         payload.tokenPrice = Math.max(1, Math.min(100000, Math.round(Number(updates.tokenPrice ?? 50) || 50)));
       } else if (cleanPrice > 0 || requestedType === 'paid') {
         payload.pricingType = 'paid';
         payload.priceUsd = cleanPrice > 0 ? cleanPrice : 2.99;
+        if (updates.localPrice !== undefined) {
+          const cleanLocal = Math.max(0, Math.min(100_000_000, Number(updates.localPrice) || 0));
+          payload.localPrice = cleanLocal;
+          payload.localCurrency =
+            cleanLocal > 0 && updates.localCurrency ? updates.localCurrency.trim().toUpperCase().slice(0, 10) : '';
+        }
       } else {
         payload.pricingType = 'free';
         payload.priceUsd = 0;
+        payload.localPrice = 0;
+        payload.localCurrency = '';
       }
     }
     if (updates.iconUrl !== undefined) {
-      payload.iconUrl = updates.iconUrl.trim().slice(0, 500);
+      payload.iconUrl = sanitizeAppAssetUrl(updates.iconUrl);
     }
     if (updates.bannerUrl !== undefined) {
-      payload.bannerUrl = updates.bannerUrl.trim().slice(0, 500);
+      payload.bannerUrl = sanitizeAppAssetUrl(updates.bannerUrl);
     }
     if (updates.screenshots !== undefined && Array.isArray(updates.screenshots)) {
       payload.screenshots = updates.screenshots
-        .map((u) => String(u || '').trim().slice(0, 500))
+        .map((u) => sanitizeAppAssetUrl(u))
         .filter((u) => u.length > 0)
         .slice(0, 8);
     }
@@ -1793,12 +1865,87 @@ export async function adminUpdateAppListing(
         payload.type = cleanCat.toLowerCase() === 'games' ? 'game' : 'app';
       }
     }
+
+    const prevVersion = String(prevApp?.currentVersion || '1.0.0').trim();
+    const prevVersionCode = Math.max(1, Math.round(Number(prevApp?.currentVersionCode || 1)));
+    const prevStorageId = String(prevApp?.apkStorageId || 'pkg-default').trim();
+
+    let nextVersion = prevVersion;
     if (updates.currentVersion !== undefined) {
       const cleanVer = updates.currentVersion.trim().slice(0, 40);
       if (cleanVer.length >= 1) {
         payload.currentVersion = cleanVer;
+        nextVersion = cleanVer;
       }
     }
+
+    let nextStorageId = prevStorageId;
+    if (updates.apkStorageId !== undefined && updates.apkStorageId.trim().length > 0) {
+      nextStorageId = updates.apkStorageId.trim().slice(0, 180);
+      payload.apkStorageId = nextStorageId;
+    }
+
+    const nextFileSizeBytes =
+      updates.fileSizeBytes !== undefined
+        ? Math.max(0, Math.min(524288000, Math.round(Number(updates.fileSizeBytes) || 0)))
+        : Math.max(0, Math.round(Number(prevApp?.fileSizeBytes ?? 0)));
+    if (updates.fileSizeBytes !== undefined) {
+      payload.fileSizeBytes = nextFileSizeBytes;
+    }
+
+    const nextFileSizeLabel =
+      updates.fileSizeLabel !== undefined && updates.fileSizeLabel.trim().length > 0
+        ? updates.fileSizeLabel.trim().slice(0, 30)
+        : String(prevApp?.fileSizeLabel || '25 MB').slice(0, 30);
+    if (updates.fileSizeLabel !== undefined && updates.fileSizeLabel.trim().length > 0) {
+      payload.fileSizeLabel = nextFileSizeLabel;
+    }
+
+    const nextSha256 =
+      updates.sha256 !== undefined
+        ? normalizeValidSha256(updates.sha256)
+        : normalizeValidSha256(prevApp?.sha256);
+    if (updates.sha256 !== undefined) {
+      payload.sha256 = nextSha256;
+    }
+
+    const nextMinAndroid =
+      updates.minAndroid !== undefined && updates.minAndroid.trim().length > 0
+        ? updates.minAndroid.trim().slice(0, 30)
+        : String(prevApp?.minAndroid || '8.0+').slice(0, 30);
+    if (updates.minAndroid !== undefined && updates.minAndroid.trim().length > 0) {
+      payload.minAndroid = nextMinAndroid;
+    }
+
+    const cleanWhatsNew =
+      updates.whatsNew !== undefined ? updates.whatsNew.trim().slice(0, 1500) : String(prevApp?.whatsNew || '').trim();
+    if (updates.whatsNew !== undefined) {
+      payload.whatsNew = cleanWhatsNew;
+    }
+
+    const versionChanged = nextVersion !== prevVersion;
+    const apkChanged = nextStorageId !== prevStorageId;
+    const requestedVersionCode =
+      updates.currentVersionCode !== undefined
+        ? Math.max(1, Math.round(Number(updates.currentVersionCode) || 1))
+        : prevVersionCode;
+    const whatsNewChanged =
+      updates.whatsNew !== undefined &&
+      cleanWhatsNew.length > 0 &&
+      cleanWhatsNew !== String(prevApp?.whatsNew || '').trim();
+
+    let nextVersionCode = prevVersionCode;
+    if (requestedVersionCode > prevVersionCode) {
+      nextVersionCode = requestedVersionCode;
+      payload.currentVersionCode = nextVersionCode;
+    } else if (versionChanged || apkChanged || whatsNewChanged) {
+      nextVersionCode = prevVersionCode + 1;
+      payload.currentVersionCode = nextVersionCode;
+    } else if (updates.currentVersionCode !== undefined) {
+      nextVersionCode = requestedVersionCode;
+      payload.currentVersionCode = nextVersionCode;
+    }
+
     if (updates.status !== undefined) {
       payload.status = normalizeAdminAppStatus(updates.status);
     }
@@ -1807,15 +1954,65 @@ export async function adminUpdateAppListing(
     if (updates.trending !== undefined) payload.trending = Boolean(updates.trending);
 
     await updateDoc(doc(db, 'apps', appId), payload);
+
+    const isBuildUpdate =
+      versionChanged || apkChanged || nextVersionCode > prevVersionCode || whatsNewChanged;
+
+    if (isBuildUpdate) {
+      const versionId = `v-${nextVersionCode}-${Date.now().toString(36).slice(-3)}`;
+      await setDoc(doc(db, 'apps', appId, 'versions', versionId), {
+        id: versionId,
+        appId,
+        versionName: nextVersion,
+        versionCode: nextVersionCode,
+        changelog: cleanWhatsNew || `Updated to v${nextVersion}`,
+        fileSizeBytes: nextFileSizeBytes,
+        fileSizeLabel: nextFileSizeLabel,
+        minAndroid: nextMinAndroid,
+        sha256: nextSha256,
+        apkStorageId: nextStorageId,
+        uploadedBy: currentUser.uid,
+        createdAt: serverTimestamp(),
+      });
+
+      const effectiveStatus = (payload.status as string | undefined) || prevApp?.status || 'approved';
+      const effectiveTitle = (payload.title as string | undefined) || prevApp?.title || appId;
+      if (effectiveStatus === 'approved') {
+        await createNotification({
+          recipientUid: 'broadcast',
+          type: 'update',
+          title: `Update Available: ${effectiveTitle}`,
+          message: cleanWhatsNew
+            ? `v${nextVersion} — ${cleanWhatsNew.slice(0, 420)}`
+            : `Version ${nextVersion} is now available to download on Vortex Premium Market.`,
+          linkAppId: appId,
+        });
+      }
+    }
+
     await writeAuditLog({
       actorUid: admin.uid,
       actorLabel: admin.email,
-      action: 'app_admin_update',
+      action: isBuildUpdate ? 'app_admin_release_update' : 'app_admin_update',
       targetType: 'app',
       targetId: appId,
-      details: `Updated app listing ${appId}`,
+      details: isBuildUpdate
+        ? `Published update v${nextVersion} (build ${nextVersionCode}) for ${appId}`
+        : `Updated app listing ${appId}`,
     });
   } catch (err) {
+    const currentUser = auth.currentUser;
+    const tokenResult = currentUser ? await currentUser.getIdTokenResult(false).catch(() => null) : null;
+    const claimEmail = typeof tokenResult?.claims?.email === 'string' ? tokenResult.claims.email : '';
+    console.error('[adminUpdateAppListing] failed for', appId, {
+      keys: Object.keys(updates || {}),
+      pricingType: updates?.pricingType,
+      priceUsd: updates?.priceUsd,
+      localPrice: updates?.localPrice,
+      localCurrency: updates?.localCurrency,
+      claimEmailMatches: claimEmail.toLowerCase() === INITIAL_ADMIN_EMAIL.toLowerCase(),
+      authEmailMatches: (currentUser?.email || '').toLowerCase() === INITIAL_ADMIN_EMAIL.toLowerCase(),
+    });
     handleFirestoreError(err, OperationType.UPDATE, `apps/${appId}`);
   }
 }
@@ -1826,11 +2023,17 @@ export async function adminCreateAppListing(
     title: string;
     category: string;
     priceUsd: number;
+    localPrice?: number;
+    localCurrency?: string;
     description: string;
+    whatsNew?: string;
     iconUrl?: string;
     bannerUrl?: string;
     screenshots?: string[];
     featured?: boolean;
+    versionName?: string;
+    versionCode?: number;
+    minAndroid?: string;
     apkStorageId?: string;
     fileSizeBytes?: number;
     fileSizeLabel?: string;
@@ -1844,57 +2047,97 @@ export async function adminCreateAppListing(
   const cleanCategory = (data.category || 'Tools').trim().slice(0, 50);
   const rawCreatePrice = Number(data.priceUsd) || 0;
   const cleanPrice =
-    rawCreatePrice > 0 ? Math.max(0.01, Math.min(999, Number(rawCreatePrice.toFixed(2)))) : 0;
+    rawCreatePrice > 0 ? Math.max(0.000001, Math.min(999, Number(rawCreatePrice.toFixed(6)))) : 0;
+  const rawLocalPrice = Number(data.localPrice) || 0;
+  const cleanLocalPrice =
+    cleanPrice > 0 && Number.isFinite(rawLocalPrice) && rawLocalPrice > 0
+      ? Math.min(100_000_000, rawLocalPrice)
+      : 0;
+  const cleanLocalCurrency =
+    cleanLocalPrice > 0 && data.localCurrency ? data.localCurrency.trim().toUpperCase().slice(0, 10) : '';
   const { shortDescription, description } = normalizeAdminDescriptions(data.description, cleanTitle);
   const id = `${slugifyId(cleanTitle).slice(0, 40) || 'app'}-${Date.now().toString(36).slice(-4)}`;
   const rawName = (admin.displayName || admin.username || 'Vortex Market').trim().slice(0, 80);
   const developerName = rawName.length >= 2 ? rawName : 'Vortex Market';
 
+  const currentUser = auth.currentUser;
+  if (!currentUser) {
+    throw new Error('Admin session expired. Please sign in again before publishing.');
+  }
+  const tokenResult = await currentUser.getIdTokenResult(false).catch(() => null);
+  const ownerUid = currentUser.uid || admin.uid;
+
+  const initialVersion = (data.versionName || '1.0.0').trim().slice(0, 40) || '1.0.0';
+  const initialVersionCode = Math.max(1, Math.round(Number(data.versionCode || 1) || 1));
+  const initialFileSizeBytes = Math.max(0, Math.min(524288000, Math.round(Number(data.fileSizeBytes ?? 25000000) || 0)));
+  const initialFileSizeLabel = (data.fileSizeLabel || '25 MB').slice(0, 30);
+  const initialMinAndroid = (data.minAndroid || '8.0+').trim().slice(0, 30) || '8.0+';
+  const initialSha256 = normalizeValidSha256(data.sha256);
+  const initialStorageId = (data.apkStorageId || 'pkg-default').slice(0, 180);
+  const initialWhatsNew = (data.whatsNew || '').trim().slice(0, 1500);
+
+  const payload = {
+    id,
+    title: cleanTitle,
+    packageName: buildValidPackageName(cleanTitle),
+    developerId: 'admin',
+    developerName,
+    developerOwnerUid: ownerUid,
+    category: cleanCategory,
+    type: cleanCategory.toLowerCase() === 'games' ? 'game' : 'app',
+    status: 'approved',
+    featured: Boolean(data.featured),
+    editorsChoice: false,
+    trending: false,
+    shortDescription,
+    description,
+    whatsNew: initialWhatsNew,
+    features: [] as string[],
+    permissions: ['Internet Access'],
+    tags: [cleanCategory.toLowerCase()],
+    iconUrl: sanitizeAppAssetUrl(data.iconUrl),
+    bannerUrl: sanitizeAppAssetUrl(data.bannerUrl),
+    screenshots: Array.isArray(data.screenshots)
+      ? data.screenshots
+          .map((u) => sanitizeAppAssetUrl(u))
+          .filter((u) => u.length > 0)
+          .slice(0, 8)
+      : [],
+    currentVersion: initialVersion,
+    currentVersionCode: initialVersionCode,
+    fileSizeBytes: initialFileSizeBytes,
+    fileSizeLabel: initialFileSizeLabel,
+    minAndroid: initialMinAndroid,
+    sha256: initialSha256,
+    apkStorageId: initialStorageId,
+    downloadCount: 0,
+    ratingAvg: 5.0,
+    ratingCount: 1,
+    licenseConfirmed: true,
+    pricingType: cleanPrice > 0 ? 'paid' : 'free',
+    priceUsd: cleanPrice,
+    localPrice: cleanLocalPrice,
+    localCurrency: cleanLocalCurrency,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
   try {
-    await setDoc(doc(db, 'apps', id), {
-      id,
-      title: cleanTitle,
-      packageName: buildValidPackageName(cleanTitle),
-      developerId: 'admin',
-      developerName,
-      developerOwnerUid: admin.uid,
-      category: cleanCategory,
-      type: cleanCategory.toLowerCase() === 'games' ? 'game' : 'app',
-      status: 'approved',
-      featured: Boolean(data.featured),
-      editorsChoice: false,
-      trending: false,
-      shortDescription,
-      description,
-      features: [],
-      permissions: ['Internet Access'],
-      tags: [cleanCategory.toLowerCase()],
-      iconUrl: (data.iconUrl || '').trim().slice(0, 500),
-      bannerUrl: (data.bannerUrl || '').trim().slice(0, 500),
-      screenshots: Array.isArray(data.screenshots)
-        ? data.screenshots
-            .map((u) => String(u || '').trim().slice(0, 500))
-            .filter((u) => u.length > 0)
-            .slice(0, 8)
-        : [],
-      currentVersion: '1.0.0',
-      currentVersionCode: 1,
-      fileSizeBytes: Math.max(0, Math.min(524288000, Number(data.fileSizeBytes ?? 25000000))),
-      fileSizeLabel: (data.fileSizeLabel || '25 MB').slice(0, 30),
-      minAndroid: '8.0+',
-      sha256:
-        data.sha256 && /^[a-f0-9]{64}$/.test(data.sha256)
-          ? data.sha256
-          : 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
-      apkStorageId: (data.apkStorageId || 'pkg-default').slice(0, 180),
-      downloadCount: 0,
-      ratingAvg: 5.0,
-      ratingCount: 1,
-      licenseConfirmed: true,
-      pricingType: cleanPrice > 0 ? 'paid' : 'free',
-      priceUsd: cleanPrice,
+    await setDoc(doc(db, 'apps', id), payload);
+    const initialVersionId = `v-${initialVersionCode}-${Date.now().toString(36).slice(-3)}`;
+    await setDoc(doc(db, 'apps', id, 'versions', initialVersionId), {
+      id: initialVersionId,
+      appId: id,
+      versionName: initialVersion,
+      versionCode: initialVersionCode,
+      changelog: initialWhatsNew || 'Initial marketplace release',
+      fileSizeBytes: initialFileSizeBytes,
+      fileSizeLabel: initialFileSizeLabel,
+      minAndroid: initialMinAndroid,
+      sha256: initialSha256,
+      apkStorageId: initialStorageId,
+      uploadedBy: ownerUid,
       createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
     });
     await createNotification({
       recipientUid: 'broadcast',
@@ -1905,7 +2148,50 @@ export async function adminCreateAppListing(
     });
     return id;
   } catch (err) {
-    handleFirestoreError(err, OperationType.CREATE, `apps/${id}`);
+    const claimEmail = typeof tokenResult?.claims?.email === 'string' ? tokenResult.claims.email : '';
+    const diagFlags = {
+      id: payload.id,
+      pkg: payload.packageName,
+      category: payload.category,
+      type: payload.type,
+      status: payload.status,
+      shortLen: payload.shortDescription.length,
+      descLen: payload.description.length,
+      iconUrlPrefix: payload.iconUrl.slice(0, 16),
+      bannerUrlPrefix: payload.bannerUrl.slice(0, 16),
+      shotsCount: payload.screenshots.length,
+      fileSizeBytes: payload.fileSizeBytes,
+      fileSizeLabel: payload.fileSizeLabel,
+      sha256Len: payload.sha256.length,
+      apkStorageId: payload.apkStorageId,
+      pricingType: payload.pricingType,
+      priceUsd: payload.priceUsd,
+      developerId: payload.developerId,
+      developerNameLen: payload.developerName.length,
+      hasOwnerUid: Boolean(payload.developerOwnerUid),
+      claimEmailMatches: claimEmail.toLowerCase() === INITIAL_ADMIN_EMAIL.toLowerCase(),
+      hasClaimEmail: Boolean(claimEmail),
+      claimEmailVerified: Boolean(tokenResult?.claims?.email_verified),
+      authEmailMatches: (currentUser.email || '').toLowerCase() === INITIAL_ADMIN_EMAIL.toLowerCase(),
+    };
+    console.error('[adminCreateAppListing] payload check:', diagFlags);
+    const enrichedMsg =
+      err instanceof Error ? err.message : String(err);
+    const briefDiag = [
+      `claim:${diagFlags.hasClaimEmail ? (diagFlags.claimEmailMatches ? 'ok' : 'mismatch') : 'none'}`,
+      `ver:${diagFlags.claimEmailVerified ? '1' : '0'}`,
+      `price:${payload.pricingType}/${payload.priceUsd}`,
+      `desc:${diagFlags.shortLen}/${diagFlags.descLen}`,
+      `sha:${diagFlags.sha256Len}`,
+      `shots:${diagFlags.shotsCount}`,
+      `icon:${diagFlags.iconUrlPrefix || 'empty'}`,
+      `ban:${diagFlags.bannerUrlPrefix || 'empty'}`,
+    ].join(' ');
+    handleFirestoreError(
+      new Error(`${enrichedMsg} [${briefDiag}]`),
+      OperationType.CREATE,
+      `apps/${id}`
+    );
     throw err;
   }
 }

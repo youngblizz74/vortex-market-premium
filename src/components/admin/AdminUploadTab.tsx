@@ -3,7 +3,7 @@ import { UploadCloud, FileText, Settings, Edit3, Trash2, ShieldCheck, Download, 
 import type { AppEntry } from '../../types/marketplace';
 import { formatDate } from '../../lib/format';
 import { formatMoney, type CurrencyCode } from '../../lib/platformSettings';
-import { getAppPricing } from '../../lib/rewards';
+import { formatAppDisplayPrice, getAppPricing } from '../../lib/rewards';
 import { AppIcon } from '../AppIcon';
 
 interface AdminUploadTabProps {
@@ -82,13 +82,17 @@ export function AdminUploadTab({
               <AppIcon appId={app.id} title={app.title} iconUrl={app.iconUrl} size="sm" />
               <div className="min-w-0 flex-1">
                 <p className="text-xs font-semibold text-white truncate">{app.title}</p>
-                <p className="text-[10px] text-[#9CA3AF] flex items-center gap-1 mt-0.5 truncate">
-                  <Download className="w-3 h-3 text-emerald-400 shrink-0" />
-                  <span>{app.downloadCount || 0} downloads</span>
+                <div className="text-[10px] text-[#9CA3AF] flex flex-wrap items-center gap-x-1.5 gap-y-0.5 mt-0.5">
+                  <span className="inline-flex items-center gap-1 whitespace-nowrap">
+                    <Download className="w-3 h-3 text-emerald-400 shrink-0" />
+                    <span>{app.downloadCount || 0} downloads</span>
+                  </span>
                   {app.priceUsd ? (
-                    <span className="text-amber-300 font-mono">· {formatMoney(app.priceUsd, currencyCode)}</span>
+                    <span className="text-amber-300 font-mono whitespace-nowrap">
+                      · {formatAppDisplayPrice(app, currencyCode, (usd) => formatMoney(usd, currencyCode))}
+                    </span>
                   ) : null}
-                </p>
+                </div>
               </div>
             </div>
           ))}
@@ -163,7 +167,9 @@ export function AdminUploadTab({
                           </span>
                         ) : (
                           <span className="text-amber-300 font-semibold">
-                            {formatMoney(resolvedPrice.priceUsd, currencyCode)}
+                            {formatAppDisplayPrice(app, currencyCode, (usd) => formatMoney(usd, currencyCode), {
+                              overrideUsd: resolvedPrice.priceUsd,
+                            })}
                           </span>
                         )}
                       </td>

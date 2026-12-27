@@ -388,6 +388,8 @@ export interface AppEntry {
   licenseConfirmed: boolean;
   pricingType?: AppPricingType;
   priceUsd?: number;
+  localPrice?: number;
+  localCurrency?: string;
   tokenPrice?: number;
   // VIP product configuration fields
   vipAccessTypes?: VipProductAccessType[];

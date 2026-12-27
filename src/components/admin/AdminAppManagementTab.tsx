@@ -14,6 +14,26 @@ interface AdminAppManagementTabProps {
   onDeleteApp: (appId: string) => Promise<void>;
 }
 
+function formatAdminMgmtError(err: unknown, fallback: string): string {
+  const raw = err instanceof Error ? err.message : typeof err === 'string' ? err : '';
+  if (!raw) return fallback;
+  const trimmed = raw.trim();
+  if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+    try {
+      const parsed = JSON.parse(trimmed) as { error?: unknown; operationType?: unknown; path?: unknown };
+      const baseMsg = typeof parsed.error === 'string' && parsed.error.trim() ? parsed.error.trim() : fallback;
+      const detail = [
+        typeof parsed.operationType === 'string' ? parsed.operationType : '',
+        typeof parsed.path === 'string' ? parsed.path : '',
+      ].filter(Boolean).join(' · ');
+      return detail ? `${baseMsg} (${detail})` : baseMsg;
+    } catch {
+      return trimmed;
+    }
+  }
+  return trimmed;
+}
+
 export function AdminAppManagementTab({
   allApps,
   users,
@@ -30,6 +50,7 @@ export function AdminAppManagementTab({
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   const handleStartEdit = (app: AppEntry) => {
     setEditingAppId(app.id);
@@ -52,7 +73,7 @@ export function AdminAppManagementTab({
       if (field === 'icon') setEditIconUrl(res.url);
       else setEditBannerUrl(res.url);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to upload image.');
+      setError(formatAdminMgmtError(err, 'Failed to upload image.'));
     } finally {
       setUploadingField(null);
       e.target.value = '';
@@ -69,7 +90,7 @@ export function AdminAppManagementTab({
       window.setTimeout(() => setNotice(''), 3000);
       onRefresh();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to update app details.');
+      setError(formatAdminMgmtError(err, 'Failed to update app details.'));
     } finally {
       setBusy(false);
     }
@@ -100,17 +121,15 @@ export function AdminAppManagementTab({
   };
 
   const handleDeleteAppData = async (appId: string, title: string) => {
-    if (!window.confirm(`Are you sure you want to delete app data and records for "${title}"? This cannot be undone.`)) {
-      return;
-    }
     setBusy(true);
+    setConfirmDeleteId(null);
     try {
       await onDeleteApp(appId);
       setNotice(`App data for "${title}" deleted successfully.`);
       window.setTimeout(() => setNotice(''), 3500);
       onRefresh();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to delete app data.');
+      setError(formatAdminMgmtError(err, 'Failed to delete app data.'));
     } finally {
       setBusy(false);
     }
@@ -162,9 +181,11 @@ export function AdminAppManagementTab({
       )}
 
       {error && (
-        <div className="p-4 rounded-xl bg-red-500/15 border border-red-500/35 text-xs text-red-300 font-medium flex items-center gap-2.5">
-          <AlertTriangle className="w-4 h-4 text-red-400 shrink-0" />
-          <span>{error}</span>
+        <div className="w-full max-w-full min-w-0 overflow-hidden p-4 rounded-xl bg-red-500/15 border border-red-500/35 text-xs text-red-300 font-medium flex items-start gap-2.5">
+          <AlertTriangle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+          <div className="min-w-0 flex-1 max-h-36 overflow-y-auto break-words [overflow-wrap:anywhere] leading-relaxed">
+            {error}
+          </div>
         </div>
       )}
 
@@ -301,6 +322,24 @@ export function AdminAppManagementTab({
                             Cancel
                           </button>
                         </div>
+                      ) : confirmDeleteId === app.id ? (
+                        <div className="flex items-center justify-end gap-1.5">
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleDeleteAppData(app.id, app.title)}
+                            className="px-2.5 py-1 rounded-lg bg-red-500 text-white text-[11px] font-bold hover:bg-red-400 disabled:opacity-60"
+                          >
+                            Confirm
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteId(null)}
+                            className="px-2.5 py-1 rounded-lg bg-white/10 text-white text-[11px] hover:bg-white/15"
+                          >
+                            Cancel
+                          </button>
+                        </div>
                       ) : (
                         <div className="flex items-center justify-end gap-2">
                           <button
@@ -313,7 +352,7 @@ export function AdminAppManagementTab({
                           </button>
                           <button
                             type="button"
-                            onClick={() => handleDeleteAppData(app.id, app.title)}
+                            onClick={() => setConfirmDeleteId(app.id)}
                             title="Delete App Data"
                             className="p-1.5 rounded-lg bg-red-500/10 hover:bg-red-500/20 text-red-400 transition-colors"
                           >

@@ -14,7 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { InAppChatModal } from './components/chat/InAppChatModal';
-import { InstallAppBanner } from './components/InstallAppBanner';
+import { GetAppButton, InstallAppBanner } from './components/InstallAppBanner';
 import { NotificationPermissionBar } from './components/NotificationPermissionBar';
 import { NotificationToast } from './components/NotificationToast';
 import { NotificationsCenterView } from './components/NotificationsCenterView';
@@ -1195,15 +1195,16 @@ export default function App() {
                       <UserIcon className="w-4 h-4 text-[#10B981]" />
                     )}
                   </div>
-                  <span className="text-sm font-medium text-[#F3F4F6] truncate max-w-[120px] sm:max-w-[200px]">
+                  <span className="text-sm font-medium text-[#F3F4F6] truncate max-w-[78px] sm:max-w-[200px]">
                     {userProfile ? userProfile.displayName : t('nav.signIn')}
                   </span>
                 </button>
               )}
             </div>
 
-            {/* Right Zone: Search Icon + Notification Icon + Premium VIP Crown Icon */}
-            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            {/* Right Zone: Get App + Search Icon + Notification Icon + Messages + VIP Crown */}
+            <div className="flex items-center gap-1 sm:gap-2 shrink-0">
+              {!searchActive && <GetAppButton appMode="user" variant="header" />}
               {!searchActive && (
                 <button
                   type="button"
@@ -1612,13 +1613,13 @@ export default function App() {
         {/* Floating Minimal Smoked Dock Navigation Bar */}
         <nav
           aria-label="Primary navigation"
-          className="fixed bottom-3 sm:bottom-4 left-1/2 -translate-x-1/2 z-40 w-[calc(100%-1.5rem)] max-w-md rounded-[28px] border-0 bg-[#0B0E14]/76 backdrop-blur-2xl shadow-[0_20px_54px_rgba(0,0,0,0.7)] px-3 py-2 grid grid-cols-4 gap-1 overflow-hidden"
+          className="fixed bottom-3 left-1/2 -translate-x-1/2 z-40 w-[min(calc(100%-3rem),310px)] rounded-[24px] border-0 bg-[#0B0E14]/78 backdrop-blur-2xl shadow-[0_16px_42px_rgba(0,0,0,0.68)] px-2 py-1.5 grid grid-cols-4 gap-0.5 overflow-hidden"
           style={{ WebkitBackdropFilter: 'blur(26px) saturate(150%)' }}
         >
           {/* Subtle top internal glass sheen (borderless) */}
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute inset-x-6 top-0 h-8 bg-gradient-to-b from-white/[0.06] to-transparent rounded-full blur-md"
+            className="pointer-events-none absolute inset-x-6 top-0 h-6 bg-gradient-to-b from-white/[0.06] to-transparent rounded-full blur-md"
           />
 
           {navButtons.map(({ id, label, Icon }) => {
@@ -1628,25 +1629,25 @@ export default function App() {
                 key={id}
                 type="button"
                 onClick={() => navigate(id)}
-                className="group relative flex flex-col items-center justify-center gap-1.5 py-1.5 rounded-2xl transition-all duration-200 active:scale-95 focus-visible:outline-emerald-400"
+                className="group relative flex flex-col items-center justify-center gap-1 py-1 rounded-[18px] transition-all duration-200 active:scale-95 focus-visible:outline-emerald-400"
               >
                 {/* Soft emerald ambient halo behind the active icon */}
                 {active && (
                   <span
                     aria-hidden="true"
-                    className="pointer-events-none absolute top-0 left-1/2 -translate-x-1/2 w-12 h-9 rounded-full bg-[#10B981]/24 blur-lg"
+                    className="pointer-events-none absolute top-0 left-1/2 -translate-x-1/2 w-9 h-7 rounded-full bg-[#10B981]/24 blur-lg"
                   />
                 )}
                 <Icon
                   strokeWidth={active ? 2 : 1.65}
-                  className={`relative w-[22px] h-[22px] transition-all duration-200 ${
+                  className={`relative w-[19px] h-[19px] transition-all duration-200 ${
                     active
-                      ? 'text-[#10B981] -translate-y-0.5 drop-shadow-[0_0_10px_rgba(16,185,129,0.55)]'
+                      ? 'text-[#10B981] -translate-y-0.5 drop-shadow-[0_0_9px_rgba(16,185,129,0.55)]'
                       : 'text-white/50 group-hover:text-white/85'
                   }`}
                 />
                 <span
-                  className={`relative text-[11px] leading-none tracking-[0.01em] transition-colors duration-200 ${
+                  className={`relative text-[10px] leading-none tracking-[0.01em] transition-colors duration-200 ${
                     active ? 'font-semibold text-white' : 'font-normal text-white/50'
                   }`}
                 >
@@ -1654,9 +1655,9 @@ export default function App() {
                 </span>
                 <span
                   aria-hidden="true"
-                  className={`w-1.5 h-1.5 rounded-full transition-all duration-200 ${
+                  className={`w-1 h-1 rounded-full transition-all duration-200 ${
                     active
-                      ? 'bg-[#34D399] opacity-100 scale-100 shadow-[0_0_10px_#34D399]'
+                      ? 'bg-[#34D399] opacity-100 scale-100 shadow-[0_0_8px_#34D399]'
                       : 'bg-transparent opacity-0 scale-50'
                   }`}
                 />

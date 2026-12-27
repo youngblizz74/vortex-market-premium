@@ -55,8 +55,8 @@ import {
 import { checkSellerVipStatus } from '../lib/vipService';
 import { AppIcon } from './AppIcon';
 import { AnimatedCounter } from './AnimatedCounter';
-import { formatDate, isSafeUrl, shortHash } from '../lib/format';
-import { getAppPricing } from '../lib/rewards';
+import { formatCompactNumber, formatDate, isSafeUrl, shortHash } from '../lib/format';
+import { formatAppDisplayPrice, getAppPricing } from '../lib/rewards';
 import { resolveAppVipAccess } from '../lib/vipEngine';
 import { usePreferences } from '../contexts/PreferencesContext';
 
@@ -162,7 +162,7 @@ export function AppDetailView({
   onReviewUpdated,
   onOpenChat,
 }: AppDetailViewProps) {
-  const { formatPrice } = usePreferences();
+  const { currency, formatPrice } = usePreferences();
   const [versions, setVersions] = useState<AppVersion[]>([]);
   const [reviews, setReviews] = useState<AppReview[]>([]);
   const [selectedVersion, setSelectedVersion] = useState<AppVersion | null>(null);
@@ -267,7 +267,9 @@ export function AppDetailView({
     return firstShot || '';
   }, [app.bannerUrl, app.screenshots]);
 
+  const screenshotsKey = (app.screenshots || []).join('|');
   const [coverFailed, setCoverFailed] = useState(false);
+  const [backdropFailed, setBackdropFailed] = useState(false);
   const [failedShots, setFailedShots] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
@@ -276,7 +278,7 @@ export function AppDetailView({
 
   useEffect(() => {
     setFailedShots({});
-  }, [app.id]);
+  }, [app.id, screenshotsKey]);
 
   // Uploaded app page preview screenshots
   const previewScreenshots = useMemo(() => {
@@ -284,6 +286,12 @@ export function AppDetailView({
   }, [app.screenshots, failedShots]);
 
   const activeCover = coverImage && !coverFailed ? coverImage : '';
+  const heroBackdropSrc =
+    activeCover || (app.iconUrl && isSafeUrl(app.iconUrl) ? app.iconUrl : '');
+
+  useEffect(() => {
+    setBackdropFailed(false);
+  }, [heroBackdropSrc]);
 
   useEffect(() => {
     setSelectedVersion(null);
@@ -300,7 +308,9 @@ export function AppDetailView({
     setLightboxIndex(null);
     setLocalRefund(null);
     setRefundMsg('');
+  }, [app.id]);
 
+  useEffect(() => {
     fetchAppVersions(app.id)
       .then((v) => setVersions(v))
       .catch(() => setVersions([]));
@@ -314,7 +324,7 @@ export function AppDetailView({
     } else {
       setSellerIsVip(false);
     }
-  }, [app.developerOwnerUid, app.id]);
+  }, [app.developerOwnerUid, app.id, app.currentVersion, app.currentVersionCode, app.apkStorageId]);
 
   useEffect(() => {
     let cancelled = false;
@@ -854,25 +864,34 @@ export function AppDetailView({
 
   return (
     <div className="space-y-8 pb-10 max-w-4xl mx-auto">
-      {/* 1. REFINED EDITORIAL PRODUCT CARD WITH FLOATING FOOTER DOCK */}
-      <section className="relative w-full rounded-[28px] sm:rounded-[34px] overflow-hidden bg-gradient-to-b from-[#FAFBFD] via-[#F2F5F9] to-[#E5EAF1] ring-1 ring-black/[0.06] shadow-[0_28px_64px_-24px_rgba(0,0,0,0.62)] spring-rise">
-        {/* Whisper-soft studio ambient sheen */}
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute -top-24 -right-20 w-80 h-80 sm:w-[420px] sm:h-[420px] rounded-full blur-3xl opacity-45"
-          style={{
-            background: `radial-gradient(circle, ${palette.accent}28 0%, transparent 70%)`,
-          }}
-        />
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute -bottom-24 -left-16 w-72 h-72 rounded-full bg-white/75 blur-3xl"
-        />
+      {/* 1. BLURRED LOW-LIGHT COVER HERO CARD WITH FLOATING FOOTER DOCK */}
+      <section className="relative w-full rounded-[28px] sm:rounded-[34px] overflow-hidden bg-[#0D0F14] ring-1 ring-white/[0.10] shadow-[0_28px_64px_-24px_rgba(0,0,0,0.78)] spring-rise">
+        {/* Blurred, low-light cover backdrop matching the product artwork */}
+        {heroBackdropSrc && !backdropFailed ? (
+          <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden">
+            <img
+              src={heroBackdropSrc}
+              alt=""
+              referrerPolicy="no-referrer"
+              onError={() => setBackdropFailed(true)}
+              className="w-full h-full object-cover scale-110 blur-2xl brightness-[0.34] contrast-110 saturate-125"
+            />
+            <div className="absolute inset-0 bg-gradient-to-b from-[#0A0C10]/55 via-[#0A0C10]/62 to-[#0A0C10]/92" />
+          </div>
+        ) : (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute -top-24 -right-20 w-80 h-80 sm:w-[420px] sm:h-[420px] rounded-full blur-3xl opacity-30"
+            style={{
+              background: `radial-gradient(circle, ${palette.accent}45 0%, transparent 70%)`,
+            }}
+          />
+        )}
 
         {/* Quiet typographic watermark for subtle editorial depth */}
         <span
           aria-hidden="true"
-          className="pointer-events-none select-none absolute -right-4 top-6 sm:right-6 sm:-top-4 font-display font-extrabold text-[190px] sm:text-[260px] leading-none text-slate-900/[0.03] tracking-tighter"
+          className="pointer-events-none select-none absolute -right-4 top-6 sm:right-6 sm:-top-4 font-display font-extrabold text-[190px] sm:text-[260px] leading-none text-white/[0.035] tracking-tighter"
         >
           {watermarkChar}
         </span>
@@ -882,7 +901,7 @@ export function AppDetailView({
           <button
             type="button"
             onClick={onBack}
-            className="w-10 h-10 rounded-full bg-white/80 backdrop-blur-md text-slate-800 border border-black/[0.06] shadow-[0_6px_18px_-8px_rgba(15,23,42,0.18)] flex items-center justify-center hover:bg-white transition-all active:scale-95"
+            className="w-10 h-10 rounded-full bg-black/45 hover:bg-black/65 backdrop-blur-md text-white border border-white/15 shadow-[0_8px_20px_-8px_rgba(0,0,0,0.6)] flex items-center justify-center transition-all active:scale-95"
             aria-label="Go back"
           >
             <ArrowLeft className="w-4 h-4" />
@@ -892,10 +911,10 @@ export function AppDetailView({
             <button
               type="button"
               onClick={() => onToggleSave(app)}
-              className={`w-10 h-10 rounded-full backdrop-blur-md border shadow-[0_6px_18px_-8px_rgba(15,23,42,0.16)] flex items-center justify-center transition-all active:scale-95 ${
+              className={`w-10 h-10 rounded-full backdrop-blur-md border shadow-[0_8px_20px_-8px_rgba(0,0,0,0.6)] flex items-center justify-center transition-all active:scale-95 ${
                 isSaved
-                  ? 'bg-[#059669] border-[#059669] text-white'
-                  : 'bg-white/80 border-black/[0.06] text-slate-700 hover:bg-white'
+                  ? 'bg-[#059669] border-[#10B981] text-white'
+                  : 'bg-black/45 border-white/15 text-white/90 hover:bg-black/65'
               }`}
               aria-label={isSaved ? 'Remove from saved' : 'Save app'}
             >
@@ -904,11 +923,11 @@ export function AppDetailView({
             <button
               type="button"
               onClick={handleShare}
-              className="w-10 h-10 rounded-full bg-white/80 backdrop-blur-md text-slate-700 border border-black/[0.06] shadow-[0_6px_18px_-8px_rgba(15,23,42,0.16)] flex items-center justify-center hover:bg-white transition-all active:scale-95"
+              className="w-10 h-10 rounded-full bg-black/45 hover:bg-black/65 backdrop-blur-md text-white/90 border border-white/15 shadow-[0_8px_20px_-8px_rgba(0,0,0,0.6)] flex items-center justify-center transition-all active:scale-95"
               aria-label={shareCopied ? 'Link copied' : 'Share'}
             >
               {shareCopied ? (
-                <Check className="w-4 h-4 text-[#059669]" />
+                <Check className="w-4 h-4 text-[#34D399]" />
               ) : (
                 <Share2 className="w-4 h-4" />
               )}
@@ -919,7 +938,7 @@ export function AppDetailView({
                 if (!user) return onRequestAuth();
                 setReportTarget({ type: 'app', id: app.id });
               }}
-              className="w-10 h-10 rounded-full bg-white/80 backdrop-blur-md text-slate-700 border border-black/[0.06] shadow-[0_6px_18px_-8px_rgba(15,23,42,0.16)] flex items-center justify-center hover:bg-white transition-all active:scale-95"
+              className="w-10 h-10 rounded-full bg-black/45 hover:bg-black/65 backdrop-blur-md text-white/90 border border-white/15 shadow-[0_8px_20px_-8px_rgba(0,0,0,0.6)] flex items-center justify-center transition-all active:scale-95"
               aria-label="Report app"
             >
               <Flag className="w-4 h-4" />
@@ -927,13 +946,13 @@ export function AppDetailView({
           </div>
         </div>
 
-        {/* Main Editorial Content: balanced artwork + calm typography */}
+        {/* Main Editorial Content: crisp artwork + calm light typography over dark glass */}
         <div className="relative z-10 grid grid-cols-1 md:grid-cols-[1.08fr_0.92fr] gap-6 md:gap-9 items-center px-5 pt-5 pb-24 sm:px-8 sm:pt-6 sm:pb-28">
           {/* Artwork (shows first on mobile for instant visual hook) */}
           <div className="order-1 md:order-2 flex justify-center md:justify-end">
             <div className="relative w-full max-w-[360px] md:max-w-none">
               {activeCover ? (
-                <div className="relative aspect-[16/10.5] w-full rounded-[22px] sm:rounded-[26px] overflow-hidden bg-slate-900 shadow-[0_24px_48px_-18px_rgba(15,23,42,0.34)] ring-1 ring-black/[0.08]">
+                <div className="relative aspect-[16/10.5] w-full rounded-[22px] sm:rounded-[26px] overflow-hidden bg-[#0D0F13] shadow-[0_24px_48px_-14px_rgba(0,0,0,0.85)] ring-1 ring-white/20">
                   <img
                     src={activeCover}
                     alt={app.title}
@@ -947,22 +966,22 @@ export function AppDetailView({
                   />
                 </div>
               ) : (
-                <div className="aspect-[16/10.5] w-full rounded-[22px] sm:rounded-[26px] bg-gradient-to-br from-white to-slate-200/80 ring-1 ring-black/[0.06] shadow-[0_24px_48px_-20px_rgba(15,23,42,0.2)] flex items-center justify-center">
+                <div className="aspect-[16/10.5] w-full rounded-[22px] sm:rounded-[26px] bg-[#161B24]/85 backdrop-blur-md ring-1 ring-white/15 shadow-[0_24px_48px_-16px_rgba(0,0,0,0.75)] flex items-center justify-center">
                   <div className="showcase-float">
                     <AppIcon
                       appId={app.id}
                       title={app.title}
                       iconUrl={app.iconUrl}
                       size="xl"
-                      className="!w-28 !h-28 sm:!w-32 sm:!h-32 !rounded-[28px] shadow-[0_18px_36px_-12px_rgba(15,23,42,0.3)] !border-0 !text-4xl"
+                      className="!w-28 !h-28 sm:!w-32 sm:!h-32 !rounded-[28px] shadow-[0_18px_36px_-12px_rgba(0,0,0,0.75)] !border-0 !text-4xl"
                     />
                   </div>
                 </div>
               )}
 
-              {/* App icon seal neatly anchored on bottom-left corner of artwork */}
+              {/* App icon seal cleanly framed on bottom-left corner of artwork */}
               {activeCover && (
-                <div className="absolute -bottom-5 left-4 sm:left-5 rounded-[18px] p-[3px] bg-white shadow-[0_12px_26px_-8px_rgba(15,23,42,0.3)]">
+                <div className="absolute -bottom-5 left-4 sm:left-5 rounded-[18px] p-[3px] bg-[#10131A]/90 backdrop-blur-md ring-1 ring-white/25 shadow-[0_14px_28px_-8px_rgba(0,0,0,0.8)]">
                   <AppIcon
                     appId={app.id}
                     title={app.title}
@@ -977,12 +996,12 @@ export function AppDetailView({
 
           {/* Editorial Copy */}
           <div className={`order-2 md:order-1 min-w-0 ${activeCover ? 'pt-3 md:pt-0' : ''}`}>
-            <div className="flex flex-wrap items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.09em] text-slate-500">
+            <div className="flex flex-wrap items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.09em] text-white/75">
               <span>{app.category}</span>
-              <span className="text-slate-300">•</span>
+              <span className="text-white/30">•</span>
               <span
                 className={`inline-flex items-center gap-1 ${
-                  securityState === 'verified' ? 'text-[#059669]' : 'text-slate-500'
+                  securityState === 'verified' ? 'text-[#34D399]' : 'text-white/70'
                 }`}
               >
                 {securityState === 'verified' && <ShieldCheck className="w-3.5 h-3.5" />}
@@ -992,47 +1011,52 @@ export function AppDetailView({
                     ? 'Checking'
                     : 'Unavailable'}
               </span>
-              <span className="text-slate-300">•</span>
+              <span className="text-white/30">•</span>
               {pricing.type === 'token' ? (
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-700 font-mono-nums">
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-400/20 border border-amber-400/30 text-amber-300 font-mono-nums">
                   {isUnlocked ? <Unlock className="w-3 h-3" /> : <Coins className="w-3 h-3" />}
                   {isUnlocked ? 'Unlocked' : `${effectiveTokenPrice} VTX`}
                 </span>
               ) : pricing.type === 'paid' ? (
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-700 font-mono-nums">
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-sky-400/20 border border-sky-400/30 text-sky-200 font-mono-nums">
                   {isUnlocked ? <Unlock className="w-3 h-3" /> : <Lock className="w-3 h-3" />}
                   {isUnlocked
                     ? 'Unlocked'
                     : vipRes.discountPct > 0
-                      ? `${formatPrice(vipRes.finalPriceUsd)} (-${vipRes.discountPct}% VIP)`
-                      : formatPrice(pricing.priceUsd)}
+                      ? `${formatAppDisplayPrice(app, currency, formatPrice, {
+                          discountPct: vipRes.discountPct,
+                          overrideUsd: vipRes.finalPriceUsd,
+                        })} (-${vipRes.discountPct}% VIP)`
+                      : formatAppDisplayPrice(app, currency, formatPrice, {
+                          overrideUsd: pricing.priceUsd,
+                        })}
                 </span>
               ) : (
-                <span className="px-2 py-0.5 rounded-full bg-emerald-500/12 text-emerald-700">
+                <span className="px-2 py-0.5 rounded-full bg-emerald-400/20 border border-emerald-400/25 text-emerald-300">
                   Free
                 </span>
               )}
               {(vipRes.isVipOnly || vipRes.earlyAccessStage === 'vip_only_window') && (
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#10B981]/20 text-[#7A5B0B] font-semibold">
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#D4AF37]/25 border border-[#D4AF37]/35 text-[#FDE68A] font-semibold">
                   <Crown className="w-3 h-3" />
                   {vipRes.isVipOnly ? 'VIP Exclusive' : 'VIP Early Access'}
                 </span>
               )}
             </div>
 
-            <h1 className="mt-2 font-display text-[32px] sm:text-[42px] md:text-[46px] font-extrabold tracking-[-0.035em] leading-[1.04] text-[#0F172A] text-balance">
+            <h1 className="mt-2 font-display text-[32px] sm:text-[42px] md:text-[46px] font-extrabold tracking-[-0.035em] leading-[1.04] text-white text-balance drop-shadow-[0_2px_10px_rgba(0,0,0,0.45)]">
               {app.title}
             </h1>
 
             <div className="mt-2 flex flex-wrap items-center gap-3">
-              <p className="text-sm font-medium text-slate-600 inline-flex items-center gap-1.5">
+              <p className="text-sm font-medium text-white/80 inline-flex items-center gap-1.5">
                 <span>{app.developerName}</span>
                 {developer?.verified && (
-                  <ShieldCheck className="w-3.5 h-3.5 text-[#059669] shrink-0" />
+                  <ShieldCheck className="w-3.5 h-3.5 text-[#34D399] shrink-0" />
                 )}
                 {sellerIsVip && (
-                  <span className="inline-flex items-center gap-1 text-[11px] font-bold text-[#7A5B0B]">
-                    · <Crown className="w-3 h-3 text-[#B45309]" /> VIP Seller
+                  <span className="inline-flex items-center gap-1 text-[11px] font-bold text-[#FDE68A]">
+                    · <Crown className="w-3 h-3 text-[#FBBF24]" /> VIP Seller
                   </span>
                 )}
               </p>
@@ -1040,37 +1064,39 @@ export function AppDetailView({
                 <button
                   type="button"
                   onClick={() => onOpenChat(app)}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/80 hover:bg-white border border-black/[0.08] text-[11px] font-semibold text-slate-700 hover:text-[#059669] transition-colors shadow-sm"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/10 hover:bg-white/18 border border-white/15 backdrop-blur-md text-[11px] font-semibold text-white/90 hover:text-[#34D399] transition-colors shadow-sm"
                 >
-                  <MessageSquare className="w-3 h-3 text-[#059669]" />
+                  <MessageSquare className="w-3 h-3 text-[#34D399]" />
                   <span>Message Seller</span>
                 </button>
               )}
             </div>
 
             {app.shortDescription && (
-              <p className="mt-3.5 text-[14px] sm:text-[15px] leading-relaxed text-slate-600 max-w-[44ch] line-clamp-2">
+              <p className="mt-3.5 text-[14px] sm:text-[15px] leading-relaxed text-white/75 max-w-[44ch] line-clamp-2">
                 {app.shortDescription}
               </p>
             )}
 
-            {/* Quiet hairline metadata row — zero duplicate boxes */}
-            <div className="mt-5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-medium text-slate-500 font-mono-nums">
-              <span className="text-slate-800 font-semibold">v{activeVersionLabel}</span>
-              <span className="text-slate-300">·</span>
+            {/* Quiet hairline metadata row */}
+            <div className="mt-5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-medium text-white/65 font-mono-nums">
+              <span className="text-white font-semibold">v{activeVersionLabel}</span>
+              <span className="text-white/30">·</span>
               <span>Android {activeMinAndroid}+</span>
-              <span className="text-slate-300">·</span>
+              <span className="text-white/30">·</span>
               <span>{activeSizeLabel}</span>
+              <span className="text-white/30">·</span>
+              <span>{formatCompactNumber(totalDownloads)} downloads</span>
             </div>
           </div>
         </div>
 
         {/* Floating Notice Strip for VIP gate / token unlock / paid checkout */}
         {accessNotice && !(isBusy || dlStage === 'completed' || dlStage === 'error') && (
-          <div className="absolute bottom-[78px] sm:bottom-[84px] inset-x-4 sm:inset-x-6 z-30 rounded-2xl bg-white/95 backdrop-blur-xl border border-black/[0.08] shadow-[0_14px_30px_-12px_rgba(15,23,42,0.25)] px-4 py-2.5 flex items-center justify-between gap-3 modal-enter">
+          <div className="absolute bottom-[78px] sm:bottom-[84px] inset-x-4 sm:inset-x-6 z-30 rounded-2xl bg-[#12161F]/92 backdrop-blur-xl border border-white/15 shadow-[0_16px_34px_-12px_rgba(0,0,0,0.7)] px-4 py-2.5 flex items-center justify-between gap-3 modal-enter">
             <span
               className={`text-xs font-medium ${
-                accessNotice.ok ? 'text-[#059669]' : 'text-amber-700'
+                accessNotice.ok ? 'text-[#34D399]' : 'text-amber-300'
               }`}
             >
               {accessNotice.message}
@@ -1100,8 +1126,8 @@ export function AppDetailView({
 
         {/* Floating Progress Strip above footer when actively downloading */}
         {(isBusy || dlStage === 'completed' || dlStage === 'error') && (
-          <div className="absolute bottom-[78px] sm:bottom-[84px] inset-x-4 sm:inset-x-6 z-30 rounded-2xl bg-white/94 backdrop-blur-xl border border-black/[0.06] shadow-[0_14px_30px_-12px_rgba(15,23,42,0.22)] px-4 py-2.5 space-y-1.5 modal-enter">
-            <div className="h-1.5 w-full rounded-full bg-slate-200 overflow-hidden">
+          <div className="absolute bottom-[78px] sm:bottom-[84px] inset-x-4 sm:inset-x-6 z-30 rounded-2xl bg-[#12161F]/92 backdrop-blur-xl border border-white/15 shadow-[0_16px_34px_-12px_rgba(0,0,0,0.7)] px-4 py-2.5 space-y-1.5 modal-enter">
+            <div className="h-1.5 w-full rounded-full bg-white/15 overflow-hidden">
               <div
                 className={`h-full rounded-full transition-all duration-200 ease-out ${
                   dlStage === 'error' ? 'bg-rose-500' : 'bg-[#10B981]'
@@ -1119,7 +1145,7 @@ export function AppDetailView({
                 }}
               />
             </div>
-            <div className="flex items-center justify-between text-[11px] font-medium text-slate-700 gap-2">
+            <div className="flex items-center justify-between text-[11px] font-medium text-white/85 gap-2">
               <span className="truncate">
                 {dlStage === 'verifying' && 'Verifying package availability & SHA-256…'}
                 {dlStage === 'checking-access' && 'Checking download permissions…'}
@@ -1134,7 +1160,7 @@ export function AppDetailView({
                 <a
                   href={dlUrl}
                   download={dlFileName}
-                  className="font-bold text-[#059669] hover:underline shrink-0"
+                  className="font-bold text-[#34D399] hover:underline shrink-0"
                 >
                   Save again
                 </a>
@@ -1146,26 +1172,26 @@ export function AppDetailView({
         {/* FLOATING FOOTER OVER CARD: Download Rate Count Pill + Download Button */}
         <div className="absolute bottom-4 inset-x-4 sm:bottom-5 sm:inset-x-6 z-20 flex items-center justify-between gap-3">
           {/* Floating Download Rate & Count Pill */}
-          <div className="inline-flex items-center gap-3 rounded-full bg-white/88 backdrop-blur-xl border border-black/[0.06] shadow-[0_12px_28px_-10px_rgba(15,23,42,0.18)] px-3.5 sm:px-4 py-2 sm:py-2.5 min-w-0">
+          <div className="inline-flex items-center gap-3 rounded-full bg-[#10131A]/82 backdrop-blur-xl border border-white/15 shadow-[0_14px_30px_-10px_rgba(0,0,0,0.65)] px-3.5 sm:px-4 py-2 sm:py-2.5 min-w-0">
             <div className="flex items-center gap-2 min-w-0">
-              <span className="w-7 h-7 rounded-full bg-[#10B981]/12 text-[#059669] flex items-center justify-center shrink-0">
+              <span className="w-7 h-7 rounded-full bg-[#10B981]/20 text-[#34D399] flex items-center justify-center shrink-0">
                 <Download className="w-3.5 h-3.5" />
               </span>
               <div className="leading-none min-w-0">
-                <p className="font-mono-nums text-[13px] font-bold text-[#0F172A] truncate">
+                <p className="font-mono-nums text-[13px] font-bold text-white truncate">
                   <AnimatedCounter value={totalDownloads} compact />
                 </p>
-                <p className="text-[10px] font-medium text-slate-500 mt-0.5 truncate">
+                <p className="text-[10px] font-medium text-white/65 mt-0.5 truncate">
                   {avgDailyRate !== null ? `${avgDailyRate}/day` : 'downloads'}
                 </p>
               </div>
             </div>
 
-            <div className="h-6 w-px bg-slate-200 shrink-0" />
+            <div className="h-6 w-px bg-white/15 shrink-0" />
 
             <div className="flex items-center gap-1 shrink-0 pr-0.5">
               <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />
-              <span className="font-mono-nums text-[13px] font-bold text-[#0F172A]">
+              <span className="font-mono-nums text-[13px] font-bold text-white">
                 {app.ratingCount > 0 ? app.ratingAvg.toFixed(1) : 'New'}
               </span>
             </div>
@@ -1219,7 +1245,10 @@ export function AppDetailView({
                     : requiresPaidPurchase
                       ? vipRes.finalPriceUsd === 0
                         ? 'Claim VIP Bonus'
-                        : `Buy · ${formatPrice(vipRes.finalPriceUsd)}`
+                        : `Buy · ${formatAppDisplayPrice(app, currency, formatPrice, {
+                            discountPct: vipRes.discountPct,
+                            overrideUsd: vipRes.finalPriceUsd,
+                          })}`
                       : dlStage === 'downloading'
                         ? `${dlProgress}%`
                         : dlStage === 'verifying' || dlStage === 'signing' || dlStage === 'checking-access'
@@ -1290,6 +1319,17 @@ export function AppDetailView({
             </button>
           )}
         </p>
+
+        {(selectedVersion?.changelog || app.whatsNew || '').trim().length > 0 && (
+          <div className="rounded-2xl bg-[#14171F] border border-emerald-500/20 p-4 space-y-1.5 max-w-[68ch]">
+            <p className="text-xs font-semibold uppercase tracking-wider text-[#34D399]">
+              What&apos;s New in v{activeVersionLabel}
+            </p>
+            <p className="text-xs sm:text-sm text-[#D1D5DB] leading-relaxed whitespace-pre-line">
+              {(selectedVersion?.changelog || app.whatsNew || '').trim()}
+            </p>
+          </div>
+        )}
 
         {/* Version Switcher (shown only when multiple versions exist) */}
         {versions.length > 1 && (

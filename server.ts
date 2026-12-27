@@ -49,10 +49,12 @@ import {
   verifyVipPayload,
   type VerifiedAuthUser,
 } from './server/security.ts';
+import { FieldValue } from 'firebase-admin/firestore';
 import {
   PersistentLedger,
   fetchMobileMoneyTx,
   fetchRecentWebhookEvents,
+  getAdminFirestore,
   getPersistenceMode,
   persistMobileMoneyTx,
   persistWebhookEvent,
@@ -100,7 +102,8 @@ const publicPlanDocCache = new Map<string, { fetchedAt: number; data: Record<str
 async function fetchFirestoreDocRest(
   docPath: string,
   rawIdToken?: string,
-  cacheTtlMs = 0
+  cacheTtlMs = 0,
+  timeoutMs = 3500
 ): Promise<Record<string, unknown> | null> {
   const cleanPath = docPath
     .split('/')
@@ -120,7 +123,7 @@ async function fetchFirestoreDocRest(
     const encodedDb = encodeURIComponent(firestoreDatabaseId);
     const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(firebaseProjectId)}/databases/${encodedDb}/documents/${cleanPath}`;
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 3500);
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
     const headers: Record<string, string> = {};
     if (rawIdToken) {
       headers.Authorization = `Bearer ${rawIdToken}`;
@@ -504,7 +507,7 @@ async function requireAuth(req: AuthedRequest, res: Response, next: NextFunction
 
 // File upload validation (Multer)
 const MAX_APK_SIZE_BYTES = 500 * 1024 * 1024; // 500 MB (matches Firestore rules)
-const APK_CHUNK_SIZE_BYTES = 4 * 1024 * 1024; // 4 MB (safely below Cloud Run 32 MiB limit)
+const APK_CHUNK_SIZE_BYTES = 1 * 1024 * 1024; // 1 MB (safely below strict proxy & Cloud Run limits)
 
 const MIME_TO_DEFAULT_EXT: Record<string, string> = {
   'application/vnd.android.package-archive': '.apk',
@@ -982,7 +985,24 @@ function cleanupExpiredApkUploadSessions(): void {
       }
     }
   }
+  try {
+    if (fs.existsSync(APK_DIR)) {
+      for (const name of fs.readdirSync(APK_DIR)) {
+        if (!name.startsWith('tmp-') || !name.endsWith('.part')) continue;
+        const full = resolveConfinedPath(APK_DIR, name);
+        if (!full) continue;
+        const st = fs.statSync(full);
+        if (st.mtimeMs < cutoff) {
+          fs.unlinkSync(full);
+        }
+      }
+    }
+  } catch {
+    // ignore disk sweep error
+  }
 }
+
+cleanupExpiredApkUploadSessions();
 
 const app = express();
 app.set('trust proxy', 1);
@@ -992,6 +1012,7 @@ app.use(
     contentSecurityPolicy: false,
     crossOriginEmbedderPolicy: false,
     crossOriginOpenerPolicy: false,
+    crossOriginResourcePolicy: { policy: 'cross-origin' },
     frameguard: false,
   })
 );
@@ -1038,9 +1059,32 @@ app.use('/api', apiLimiter);
 
 // Health check
 app.get('/api/health', (_req, res) => {
+  let uploadedPackagesCount = 0;
+  let uploadedAssetsCount = 0;
+  try {
+    if (fs.existsSync(APK_DIR)) {
+      uploadedPackagesCount = fs
+        .readdirSync(APK_DIR)
+        .filter((name) => !name.endsWith('.part') && !name.startsWith('.')).length;
+    }
+  } catch {
+    uploadedPackagesCount = 0;
+  }
+  try {
+    if (fs.existsSync(ASSET_DIR)) {
+      uploadedAssetsCount = fs
+        .readdirSync(ASSET_DIR)
+        .filter((name) => !name.startsWith('.')).length;
+    }
+  } catch {
+    uploadedAssetsCount = 0;
+  }
   res.json({
     status: 'ok',
-    packagesAvailable: showcaseIntegrityMap.size,
+    packagesAvailable: showcaseIntegrityMap.size + uploadedPackagesCount,
+    showcasePackagesCount: showcaseIntegrityMap.size,
+    uploadedPackagesCount,
+    uploadedAssetsCount,
     persistenceMode: getPersistenceMode(),
     strictLivePayments: hasStrictLivePaymentsOnly(),
   });
@@ -1064,11 +1108,12 @@ const blizzChatSchema = z.object({
         text: z.string().max(1500),
       })
     )
-    .max(12)
+    .max(10)
     .optional(),
   currentView: z.string().max(40).optional(),
   userName: z.string().max(60).optional(),
-  catalogSummary: z.string().max(2000).optional(),
+  catalogSummary: z.string().max(1600).optional(),
+  stream: z.boolean().optional(),
 });
 
 let blizzGeminiClient: GoogleGenAI | null = null;
@@ -1099,16 +1144,26 @@ app.post('/api/blizz/chat', blizzChatLimiter, async (req: Request, res: Response
     return;
   }
 
-  const { message, history = [], currentView, userName, catalogSummary } = parsed.data;
+  const {
+    message,
+    history = [],
+    currentView,
+    userName,
+    catalogSummary,
+    stream: wantsStream,
+  } = parsed.data;
+  const shouldStream =
+    wantsStream === true || (req.headers.accept || '').includes('text/event-stream');
+
   const systemInstruction = [
-    'Wewe ni Blizz, msaidizi rafiki na mfupi wa Vortex Premium Market (duka la Android APKs na games).',
+    'Wewe ni Blizz, msaidizi rafiki na wa haraka wa Vortex Premium Market (duka la Android APKs na games).',
     'Jibu kwa lugha ileile anayotumia mtumiaji (Kiswahili kwa Kiswahili, Kiingereza kwa Kiingereza).',
-    'Weka majibu mafupi, wazi, na ya msaada (sentensi 1 hadi 4 au orodha fupi tu). Usitumie markdown ngumu.',
+    'Weka majibu mafupi, wazi, na ya moja kwa moja (sentensi 1 hadi 3 au orodha fupi tu). Usitumie markdown ngumu.',
     'Msaidie mtumiaji kugundua apps/games, kuelewa VIP plans, Seller Portal, malipo ya Mobile Money / kadi, tokens, na downloads.',
     'Usibuni apps ambazo hazipo kwenye orodha uliyopewa. Kama huoni app kwenye orodha, sema kwa uaminifu.',
-    userName ? `Jina la mtumiaji: ${userName}.` : '',
-    currentView ? `Ukurasa alipo mtumiaji sasa: ${currentView}.` : '',
-    catalogSummary ? `Apps zilizopo sokoni sasa:\n${catalogSummary}` : '',
+    userName ? `Mtumiaji: ${userName}.` : '',
+    currentView ? `Ukurasa wa sasa: ${currentView}.` : '',
+    catalogSummary ? `Apps sokoni:\n${catalogSummary}` : '',
   ]
     .filter(Boolean)
     .join('\n');
@@ -1131,14 +1186,67 @@ app.post('/api/blizz/chat', blizzChatLimiter, async (req: Request, res: Response
     },
   ];
 
+  const modelInput = history.length > 0 ? conversationInput : message;
+
+  if (shouldStream) {
+    let clientClosed = false;
+    req.on('close', () => {
+      clientClosed = true;
+    });
+
+    res.status(200);
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    const writeEvent = (payload: Record<string, unknown>) => {
+      if (clientClosed || res.writableEnded) return;
+      res.write(`data: ${JSON.stringify(payload)}\n\n`);
+    };
+
+    try {
+      const stream = await ai.interactions.create({
+        model: 'gemini-3.5-flash-lite',
+        input: modelInput,
+        system_instruction: systemInstruction,
+        stream: true,
+        store: false,
+      });
+
+      let emittedAnyText = false;
+      for await (const event of stream) {
+        if (clientClosed) break;
+        if (event.event_type === 'step.delta' && event.delta.type === 'text' && event.delta.text) {
+          emittedAnyText = true;
+          writeEvent({ delta: event.delta.text });
+        }
+      }
+
+      if (!clientClosed) {
+        if (!emittedAnyText) {
+          writeEvent({ error: 'Blizz hakutoa jibu. Tafadhali jaribu tena.' });
+        } else {
+          writeEvent({ done: true });
+        }
+        res.end();
+      }
+    } catch (err) {
+      console.error('Blizz stream error:', err);
+      if (!clientClosed && !res.writableEnded) {
+        writeEvent({ error: 'Imeshindwa kuwasiliana na Blizz kwa sasa. Tafadhali jaribu tena.' });
+        res.end();
+      }
+    }
+    return;
+  }
+
   try {
     const interaction = await ai.interactions.create({
-      model: 'gemini-helium',
-      input: history.length > 0 ? conversationInput : message,
+      model: 'gemini-3.5-flash-lite',
+      input: modelInput,
       system_instruction: systemInstruction,
-      generation_config: {
-        thinking_level: 'low',
-      },
       store: false,
     });
 
@@ -2002,17 +2110,17 @@ app.get('/api/apks/meta/:storageId', async (req, res) => {
   res.json(info);
 });
 
-// Secure authenticated package upload (direct for smaller files <= 30 MB, any extension)
+// Secure authenticated package upload (direct for smaller files <= 1 MB, any extension)
 app.post('/api/apks/upload', uploadLimiter, requireAuth, (req: AuthedRequest, res: Response) => {
   apkUpload.single('apk')(req, res, async (err: unknown) => {
     if (err) {
-      const msg =
-        err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE'
-          ? 'File exceeds direct upload limit; use chunked upload.'
-          : err instanceof Error
-            ? err.message
-            : 'Package upload failed';
-      res.status(400).json({ error: msg });
+      const isTooLarge = err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE';
+      const msg = isTooLarge
+        ? 'File exceeds direct upload limit; use chunked upload.'
+        : err instanceof Error
+          ? err.message
+          : 'Package upload failed';
+      res.status(isTooLarge ? 413 : 400).json({ error: msg });
       return;
     }
     const file = req.file;
@@ -2029,24 +2137,32 @@ app.post('/api/apks/upload', uploadLimiter, requireAuth, (req: AuthedRequest, re
       return;
     }
 
-    await fs.promises.writeFile(targetPath, file.buffer);
-    const scanReport = await scanUploadedPackageFile(targetPath, fileExt, file.buffer.length);
-    if (!scanReport.passed) {
-      try { fs.unlinkSync(targetPath); } catch { /* ignore */ }
-      res.status(400).json({ error: scanReport.reason || 'Internal package scan failed.' });
-      return;
+    try {
+      fs.mkdirSync(APK_DIR, { recursive: true });
+      await fs.promises.writeFile(targetPath, file.buffer);
+      const scanReport = await scanUploadedPackageFile(targetPath, fileExt, file.buffer.length);
+      if (!scanReport.passed) {
+        try { fs.unlinkSync(targetPath); } catch { /* ignore */ }
+        res.status(400).json({ error: scanReport.reason || 'Internal package scan failed.' });
+        return;
+      }
+
+      const sha256 = crypto.createHash('sha256').update(file.buffer).digest('hex');
+
+      res.status(201).json({
+        storageId,
+        fileSizeBytes: file.buffer.length,
+        fileSizeLabel: formatBytes(file.buffer.length),
+        sha256,
+        verifiedArchive: scanReport.archiveValid,
+        scanReport,
+      });
+    } catch {
+      try { if (fs.existsSync(targetPath)) fs.unlinkSync(targetPath); } catch { /* ignore */ }
+      if (!res.headersSent) {
+        res.status(500).json({ error: 'Failed to store uploaded package on server.' });
+      }
     }
-
-    const sha256 = crypto.createHash('sha256').update(file.buffer).digest('hex');
-
-    res.status(201).json({
-      storageId,
-      fileSizeBytes: file.buffer.length,
-      fileSizeLabel: formatBytes(file.buffer.length),
-      sha256,
-      verifiedArchive: scanReport.archiveValid,
-      scanReport,
-    });
   });
 });
 
@@ -2076,7 +2192,13 @@ app.post('/api/apks/upload/init', uploadLimiter, requireAuth, (req: AuthedReques
     return;
   }
 
-  fs.writeFileSync(tempPath, Buffer.alloc(0));
+  try {
+    fs.mkdirSync(APK_DIR, { recursive: true });
+    fs.writeFileSync(tempPath, Buffer.alloc(0));
+  } catch {
+    res.status(500).json({ error: 'Unable to initialize temporary upload storage on server.' });
+    return;
+  }
   apkUploadSessions.set(uploadId, {
     uploadId,
     uid: req.user!.uid,
@@ -2221,12 +2343,284 @@ app.post('/api/apks/upload/complete', uploadLimiter, requireAuth, async (req: Au
   }
 });
 
+const MAX_MEDIA_ASSET_DOC_BYTES = 680_000;
+const mediaHydrateInFlight = new Map<string, Promise<{ buffer: Buffer; mime: string } | null>>();
+
+function extractBearerToken(req: Request): string | undefined {
+  const header = req.headers.authorization || '';
+  const match = header.match(/^Bearer\s+(.+)$/i);
+  return match?.[1]?.trim() || undefined;
+}
+
+function toMediaAssetDocId(fileName: string): string | null {
+  const safeBase = path.basename(String(fileName || '').trim());
+  const stripped = safeBase.replace(/\.(png|jpg|jpeg|webp|gif)$/i, '');
+  if (!/^asset-[a-zA-Z0-9_-]{4,120}$/.test(stripped)) return null;
+  return stripped;
+}
+
+function getAssetMimeFromExt(fileName: string): string {
+  const ext = path.extname(fileName || '').toLowerCase();
+  const mimeMap: Record<string, string> = {
+    '.png': 'image/png',
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.webp': 'image/webp',
+    '.gif': 'image/gif',
+  };
+  return mimeMap[ext] || 'image/png';
+}
+
+async function persistMediaAssetToFirestore(params: {
+  fileName: string;
+  mime: string;
+  buffer: Buffer;
+  uploadedBy: string;
+  rawIdToken?: string;
+  sourceUrl?: string;
+  createdAtMs?: number;
+}): Promise<boolean> {
+  const { fileName, mime, buffer, uploadedBy, rawIdToken, sourceUrl } = params;
+  const assetId = toMediaAssetDocId(fileName);
+  if (!assetId || buffer.length <= 0 || buffer.length > MAX_MEDIA_ASSET_DOC_BYTES) {
+    return false;
+  }
+  const createdAtMs = params.createdAtMs && params.createdAtMs > 0 ? Math.round(params.createdAtMs) : Date.now();
+  const dataBase64 = buffer.toString('base64');
+  const cleanSourceUrl = sourceUrl ? sourceUrl.trim().slice(0, 1000) : '';
+
+  const adminDb = getAdminFirestore();
+  if (adminDb) {
+    try {
+      await adminDb.collection('mediaAssets').doc(assetId).set({
+        id: assetId,
+        fileName,
+        mime,
+        sizeBytes: buffer.length,
+        dataBase64,
+        uploadedBy,
+        ...(cleanSourceUrl ? { sourceUrl: cleanSourceUrl } : {}),
+        createdAtMs,
+        createdAt: FieldValue.serverTimestamp(),
+      });
+      return true;
+    } catch (err) {
+      console.warn('[mediaAssets] Admin SDK write failed, trying REST fallback:', err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  if (!rawIdToken) return false;
+
+  try {
+    const encodedDb = encodeURIComponent(firestoreDatabaseId);
+    const docName = `projects/${firebaseProjectId}/databases/${firestoreDatabaseId}/documents/mediaAssets/${assetId}`;
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(firebaseProjectId)}/databases/${encodedDb}/documents:commit`;
+    const fields: Record<string, unknown> = {
+      id: { stringValue: assetId },
+      fileName: { stringValue: fileName },
+      mime: { stringValue: mime },
+      sizeBytes: { integerValue: String(buffer.length) },
+      dataBase64: { stringValue: dataBase64 },
+      uploadedBy: { stringValue: uploadedBy },
+      createdAtMs: { integerValue: String(createdAtMs) },
+    };
+    if (cleanSourceUrl) {
+      fields.sourceUrl = { stringValue: cleanSourceUrl };
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 12000);
+    const resp = await fetch(url, {
+      method: 'POST',
+      signal: controller.signal,
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${rawIdToken}`,
+      },
+      body: JSON.stringify({
+        writes: [
+          {
+            update: {
+              name: docName,
+              fields,
+            },
+            currentDocument: { exists: false },
+            updateTransforms: [
+              { fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' },
+            ],
+          },
+        ],
+      }),
+    }).finally(() => clearTimeout(timer));
+
+    if (resp.ok || resp.status === 409) {
+      return true;
+    }
+    const errText = await resp.text().catch(() => '');
+    if (errText.includes('ALREADY_EXISTS')) {
+      return true;
+    }
+    console.warn(`[mediaAssets] REST commit failed (${resp.status}):`, errText.slice(0, 300));
+    return false;
+  } catch (err) {
+    console.warn('[mediaAssets] REST commit error:', err instanceof Error ? err.message : String(err));
+    return false;
+  }
+}
+
+async function fetchPersistedMediaAsset(fileName: string): Promise<{ buffer: Buffer; mime: string } | null> {
+  const assetId = toMediaAssetDocId(fileName);
+  if (!assetId) return null;
+
+  const existingPromise = mediaHydrateInFlight.get(fileName);
+  if (existingPromise) return existingPromise;
+
+  const job = (async (): Promise<{ buffer: Buffer; mime: string } | null> => {
+    try {
+      let data: Record<string, unknown> | null = null;
+      const adminDb = getAdminFirestore();
+      if (adminDb) {
+        try {
+          const snap = await adminDb.collection('mediaAssets').doc(assetId).get();
+          if (snap.exists) {
+            data = snap.data() as Record<string, unknown>;
+          }
+        } catch {
+          // Fall back to REST read
+        }
+      }
+      if (!data) {
+        data = await fetchFirestoreDocRest(`mediaAssets/${assetId}`, undefined, 0, 12000);
+      }
+      if (!data || typeof data.dataBase64 !== 'string' || !data.dataBase64) {
+        return null;
+      }
+      const buffer = Buffer.from(data.dataBase64, 'base64');
+      if (buffer.length === 0) return null;
+      const detected = detectImageType(buffer);
+      const mime = detected?.mime || (typeof data.mime === 'string' ? data.mime : getAssetMimeFromExt(fileName));
+
+      const cachePath = resolveConfinedPath(ASSET_DIR, fileName);
+      if (cachePath) {
+        fs.promises
+          .mkdir(ASSET_DIR, { recursive: true })
+          .then(() => fs.promises.writeFile(cachePath, buffer))
+          .catch(() => {});
+      }
+      return { buffer, mime };
+    } catch {
+      return null;
+    } finally {
+      mediaHydrateInFlight.delete(fileName);
+    }
+  })();
+
+  mediaHydrateInFlight.set(fileName, job);
+  return job;
+}
+
+async function listPersistedMediaAssets(params: {
+  uid: string;
+  isAdmin: boolean;
+  rawIdToken?: string;
+}): Promise<Array<{ url: string; fileName: string; mime: string; sizeBytes: number; createdAtMs: number }>> {
+  const { uid, isAdmin, rawIdToken } = params;
+  const adminDb = getAdminFirestore();
+  if (adminDb) {
+    try {
+      const snap = isAdmin
+        ? await adminDb.collection('mediaAssets').orderBy('createdAtMs', 'desc').limit(48).get()
+        : await adminDb.collection('mediaAssets').where('uploadedBy', '==', uid).limit(48).get();
+      return snap.docs
+        .map((d) => {
+          const item = d.data() as Record<string, unknown>;
+          const fileName = typeof item.fileName === 'string' ? item.fileName : '';
+          if (!fileName) return null;
+          return {
+            url: `/api/assets/${fileName}`,
+            fileName,
+            mime: typeof item.mime === 'string' ? item.mime : getAssetMimeFromExt(fileName),
+            sizeBytes: Number(item.sizeBytes || 0),
+            createdAtMs: Number(item.createdAtMs || 0),
+          };
+        })
+        .filter((x): x is NonNullable<typeof x> => Boolean(x))
+        .sort((a, b) => b.createdAtMs - a.createdAtMs)
+        .slice(0, 48);
+    } catch {
+      // Fall back to REST query below
+    }
+  }
+
+  if (!rawIdToken) return [];
+
+  try {
+    const encodedDb = encodeURIComponent(firestoreDatabaseId);
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(firebaseProjectId)}/databases/${encodedDb}/documents:runQuery`;
+    const structuredQuery = isAdmin
+      ? {
+          from: [{ collectionId: 'mediaAssets' }],
+          orderBy: [{ field: { fieldPath: 'createdAtMs' }, direction: 'DESCENDING' }],
+          limit: 48,
+        }
+      : {
+          from: [{ collectionId: 'mediaAssets' }],
+          where: {
+            fieldFilter: {
+              field: { fieldPath: 'uploadedBy' },
+              op: 'EQUAL',
+              value: { stringValue: uid },
+            },
+          },
+          limit: 48,
+        };
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+    const resp = await fetch(url, {
+      method: 'POST',
+      signal: controller.signal,
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${rawIdToken}`,
+      },
+      body: JSON.stringify({ structuredQuery }),
+    }).finally(() => clearTimeout(timer));
+
+    if (!resp.ok) return [];
+    const rows = (await resp.json()) as Array<{ document?: { fields?: Record<string, FsRestValue> } }>;
+    if (!Array.isArray(rows)) return [];
+    return rows
+      .map((row) => {
+        const fields = row.document?.fields;
+        if (!fields) return null;
+        const fileName = decodeFsRestValue(fields.fileName);
+        if (typeof fileName !== 'string' || !fileName) return null;
+        return {
+          url: `/api/assets/${fileName}`,
+          fileName,
+          mime: String(decodeFsRestValue(fields.mime) || getAssetMimeFromExt(fileName)),
+          sizeBytes: Number(decodeFsRestValue(fields.sizeBytes) || 0),
+          createdAtMs: Number(decodeFsRestValue(fields.createdAtMs) || 0),
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => Boolean(x))
+      .sort((a, b) => b.createdAtMs - a.createdAtMs)
+      .slice(0, 48);
+  } catch {
+    return [];
+  }
+}
+
 // Secure authenticated image asset upload (icons, screenshots, logos)
 app.post('/api/assets/upload', uploadLimiter, requireAuth, (req: AuthedRequest, res: Response) => {
-  assetUpload.single('image')(req, res, (err: unknown) => {
+  assetUpload.single('image')(req, res, async (err: unknown) => {
     if (err) {
-      const msg = err instanceof Error ? err.message : 'Image upload failed';
-      res.status(400).json({ error: msg });
+      const isTooLarge = err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE';
+      const msg = isTooLarge
+        ? 'Image exceeds 12 MB upload limit.'
+        : err instanceof Error
+          ? err.message
+          : 'Image upload failed';
+      res.status(isTooLarge ? 413 : 400).json({ error: msg });
       return;
     }
     const file = req.file;
@@ -2245,14 +2639,26 @@ app.post('/api/assets/upload', uploadLimiter, requireAuth, (req: AuthedRequest, 
       res.status(500).json({ error: 'Unable to store image asset' });
       return;
     }
-    fs.mkdirSync(ASSET_DIR, { recursive: true });
-    fs.writeFileSync(targetPath, file.buffer);
-    res.status(201).json({
-      url: `/api/assets/${fileName}`,
-      fileName,
-      mime: detected.mime,
-      sizeBytes: file.buffer.length,
-    });
+    try {
+      fs.mkdirSync(ASSET_DIR, { recursive: true });
+      fs.writeFileSync(targetPath, file.buffer);
+      const persisted = await persistMediaAssetToFirestore({
+        fileName,
+        mime: detected.mime,
+        buffer: file.buffer,
+        uploadedBy: req.user?.uid || 'system',
+        rawIdToken: extractBearerToken(req),
+      });
+      res.status(201).json({
+        url: `/api/assets/${fileName}`,
+        fileName,
+        mime: detected.mime,
+        sizeBytes: file.buffer.length,
+        persisted,
+      });
+    } catch {
+      res.status(500).json({ error: 'Failed to save uploaded image asset on server.' });
+    }
   });
 });
 
@@ -2402,17 +2808,14 @@ async function fetchExternalImageWithRedirects(
 }
 
 // List recently uploaded images for the in-app bottom-sheet media gallery
-app.get('/api/assets', requireAuth, (_req: AuthedRequest, res: Response) => {
+app.get('/api/assets', requireAuth, async (req: AuthedRequest, res: Response) => {
   try {
     fs.mkdirSync(ASSET_DIR, { recursive: true });
-    const mimeMap: Record<string, string> = {
-      '.png': 'image/png',
-      '.jpg': 'image/jpeg',
-      '.jpeg': 'image/jpeg',
-      '.webp': 'image/webp',
-      '.gif': 'image/gif',
-    };
-    const entries = fs
+    const rawIdToken = extractBearerToken(req);
+    const uid = req.user?.uid || '';
+    const isAdmin = isVerifiedAdminRequest(req);
+
+    const localItems = fs
       .readdirSync(ASSET_DIR)
       .filter((name) => name.startsWith('asset-') && /\.(png|jpe?g|webp|gif)$/i.test(name))
       .map((fileName) => {
@@ -2421,21 +2824,72 @@ app.get('/api/assets', requireAuth, (_req: AuthedRequest, res: Response) => {
         try {
           const stat = fs.statSync(fullPath);
           if (!stat.isFile()) return null;
-          const ext = path.extname(fileName).toLowerCase();
           return {
             url: `/api/assets/${fileName}`,
             fileName,
-            mime: mimeMap[ext] || 'image/png',
+            mime: getAssetMimeFromExt(fileName),
             sizeBytes: stat.size,
             createdAtMs: Math.round(stat.mtimeMs),
+            fullPath,
           };
         } catch {
           return null;
         }
       })
-      .filter((item): item is NonNullable<typeof item> => Boolean(item))
+      .filter((item): item is NonNullable<typeof item> => Boolean(item));
+
+    const persistedItems = uid
+      ? await listPersistedMediaAssets({ uid, isAdmin, rawIdToken })
+      : [];
+
+    const persistedNames = new Set(persistedItems.map((i) => i.fileName));
+
+    // Automatically backfill local assets that aren't persisted yet when admin/owner opens gallery
+    if (uid && isAdmin && localItems.length > 0) {
+      const missingFromCloud = localItems
+        .filter((i) => !persistedNames.has(i.fileName) && i.sizeBytes > 0 && i.sizeBytes <= MAX_MEDIA_ASSET_DOC_BYTES)
+        .slice(0, 12);
+      await Promise.all(
+        missingFromCloud.map(async (item) => {
+          try {
+            const buf = await fs.promises.readFile(item.fullPath);
+            await persistMediaAssetToFirestore({
+              fileName: item.fileName,
+              mime: item.mime,
+              buffer: buf,
+              uploadedBy: uid,
+              rawIdToken,
+              createdAtMs: item.createdAtMs,
+            });
+          } catch {
+            // Non-fatal background sync
+          }
+        })
+      );
+    }
+
+    const byName = new Map<string, { url: string; fileName: string; mime: string; sizeBytes: number; createdAtMs: number }>();
+    for (const item of persistedItems) {
+      byName.set(item.fileName, item);
+    }
+    if (isAdmin) {
+      for (const item of localItems) {
+        if (!byName.has(item.fileName)) {
+          byName.set(item.fileName, {
+            url: item.url,
+            fileName: item.fileName,
+            mime: item.mime,
+            sizeBytes: item.sizeBytes,
+            createdAtMs: item.createdAtMs,
+          });
+        }
+      }
+    }
+
+    const entries = Array.from(byName.values())
       .sort((a, b) => b.createdAtMs - a.createdAtMs)
       .slice(0, 48);
+
     res.json({ items: entries });
   } catch {
     res.status(500).json({ error: 'Unable to list uploaded media assets.' });
@@ -2462,12 +2916,21 @@ app.post('/api/assets/import-url', uploadLimiter, requireAuth, async (req: Authe
     }
     fs.mkdirSync(ASSET_DIR, { recursive: true });
     fs.writeFileSync(targetPath, imported.buffer);
+    const persisted = await persistMediaAssetToFirestore({
+      fileName,
+      mime: imported.mime,
+      buffer: imported.buffer,
+      uploadedBy: req.user?.uid || 'system',
+      rawIdToken: extractBearerToken(req),
+      sourceUrl: imported.sourceUrl,
+    });
     res.status(201).json({
       url: `/api/assets/${fileName}`,
       fileName,
       mime: imported.mime,
       sizeBytes: imported.buffer.length,
       sourceUrl: imported.sourceUrl,
+      persisted,
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Imeshindwa kuvuta picha kutoka kwenye link hiyo.';
@@ -2475,25 +2938,37 @@ app.post('/api/assets/import-url', uploadLimiter, requireAuth, async (req: Authe
   }
 });
 
-// Safe asset serving
-app.get('/api/assets/:fileName', (req, res) => {
-  const targetPath = resolveConfinedPath(ASSET_DIR, String(req.params.fileName || ''));
-  if (!targetPath || !fs.existsSync(targetPath)) {
+// Safe asset serving (local disk cache with automatic persistent Firestore hydration across restarts/containers)
+app.get('/api/assets/:fileName', async (req, res) => {
+  const fileName = String(req.params.fileName || '');
+  const targetPath = resolveConfinedPath(ASSET_DIR, fileName);
+  if (!targetPath) {
     res.status(404).send('Not found');
     return;
   }
-  const ext = path.extname(targetPath).toLowerCase();
-  const mimeMap: Record<string, string> = {
-    '.png': 'image/png',
-    '.jpg': 'image/jpeg',
-    '.jpeg': 'image/jpeg',
-    '.webp': 'image/webp',
-    '.gif': 'image/gif',
+
+  const sendHeaders = (contentType: string) => {
+    res.setHeader('Content-Type', contentType);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Cache-Control', 'public, max-age=604800, immutable');
   };
-  res.setHeader('Content-Type', mimeMap[ext] || 'application/octet-stream');
-  res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('Cache-Control', 'public, max-age=604800, immutable');
-  fs.createReadStream(targetPath).pipe(res);
+
+  if (fs.existsSync(targetPath)) {
+    sendHeaders(getAssetMimeFromExt(targetPath));
+    fs.createReadStream(targetPath).pipe(res);
+    return;
+  }
+
+  const hydrated = await fetchPersistedMediaAsset(fileName);
+  if (!hydrated) {
+    res.status(404).send('Not found');
+    return;
+  }
+
+  sendHeaders(hydrated.mime);
+  res.end(hydrated.buffer);
 });
 
 const vipTierEnum = z.enum(['silver', 'gold', 'platinum']);
@@ -5701,18 +6176,113 @@ app.get('/api/apks/download/:token', async (req, res) => {
   }
 });
 
+let cachedBuildFingerprint: { value: string; checkedAtMs: number } | null = null;
+
+function collectLatestMtimeMs(targetPath: string, depth = 0): number {
+  if (depth > 4) return 0;
+  try {
+    const stat = fs.statSync(targetPath);
+    if (!stat.isDirectory()) return stat.mtimeMs;
+    let latest = stat.mtimeMs;
+    const entries = fs.readdirSync(targetPath, { withFileTypes: true });
+    for (const entry of entries) {
+      if (entry.name === 'node_modules' || entry.name === '.git' || entry.name === 'storage') {
+        continue;
+      }
+      const childMtime = collectLatestMtimeMs(path.join(targetPath, entry.name), depth + 1);
+      if (childMtime > latest) latest = childMtime;
+    }
+    return latest;
+  } catch {
+    return 0;
+  }
+}
+
+function getAppBuildId(): string {
+  const now = Date.now();
+  if (cachedBuildFingerprint && (IS_PROD || now - cachedBuildFingerprint.checkedAtMs < 8000)) {
+    return cachedBuildFingerprint.value;
+  }
+
+  const hash = crypto.createHash('sha256');
+  const distDir = path.resolve(__dirname, 'dist');
+  const filesToHash = IS_PROD
+    ? [
+        path.join(distDir, 'index.html'),
+        path.join(distDir, 'admin.html'),
+        path.resolve(__dirname, 'public', 'sw.js'),
+        path.resolve(__dirname, 'public', 'manifest.webmanifest'),
+        path.resolve(__dirname, 'public', 'admin-manifest.webmanifest'),
+      ]
+    : [
+        path.resolve(__dirname, 'index.html'),
+        path.resolve(__dirname, 'admin.html'),
+        path.resolve(__dirname, 'public', 'sw.js'),
+        path.resolve(__dirname, 'public', 'manifest.webmanifest'),
+        path.resolve(__dirname, 'public', 'admin-manifest.webmanifest'),
+      ];
+
+  for (const file of filesToHash) {
+    try {
+      hash.update(fs.readFileSync(file));
+    } catch {
+      // Optional file absent
+    }
+  }
+
+  if (!IS_PROD) {
+    const latestSrcMtime = Math.max(
+      collectLatestMtimeMs(path.resolve(__dirname, 'src')),
+      collectLatestMtimeMs(path.resolve(__dirname, 'public'))
+    );
+    hash.update(String(Math.round(latestSrcMtime)));
+  }
+
+  const value = hash.digest('hex').slice(0, 16);
+  cachedBuildFingerprint = { value, checkedAtMs: now };
+  return value;
+}
+
 async function startServer(): Promise<void> {
   // Ensure PWA manifests and service worker always serve with spec-compliant headers.
   app.use((req, res, next) => {
     if (req.path === '/manifest.webmanifest' || req.path === '/admin-manifest.webmanifest') {
       res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
-      res.setHeader('Cache-Control', 'no-cache');
+      res.setHeader('Cache-Control', 'no-cache, must-revalidate');
     } else if (req.path === '/sw.js') {
       res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
       res.setHeader('Service-Worker-Allowed', '/');
-      res.setHeader('Cache-Control', 'no-cache');
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
     }
     next();
+  });
+
+  app.get('/api/app-version', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+    res.json({
+      buildId: getAppBuildId(),
+      mode: IS_PROD ? 'production' : 'development',
+    });
+  });
+
+  app.get('/sw.js', (_req, res) => {
+    const publicSwPath = path.resolve(__dirname, 'public', 'sw.js');
+    const distSwPath = path.resolve(__dirname, 'dist', 'sw.js');
+    const sourcePath = fs.existsSync(publicSwPath) ? publicSwPath : distSwPath;
+    try {
+      const raw = fs.readFileSync(sourcePath, 'utf-8');
+      const stamped = raw.replace(/__VORTEX_BUILD_ID__/g, getAppBuildId());
+      res
+        .status(200)
+        .set({
+          'Content-Type': 'application/javascript; charset=utf-8',
+          'Service-Worker-Allowed': '/',
+          'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0',
+        })
+        .send(stamped);
+    } catch {
+      res.status(404).send('// Service worker unavailable');
+    }
   });
 
   if (!IS_PROD) {
@@ -5773,7 +6343,22 @@ async function startServer(): Promise<void> {
       res.sendFile(path.join(distDir, 'admin.html'));
     });
 
-    app.use(express.static(distDir, { index: false }));
+    app.use(
+      express.static(distDir, {
+        index: false,
+        setHeaders(res, filePath) {
+          const isHashedBundle =
+            filePath.includes(`${path.sep}assets${path.sep}`) &&
+            /-[a-zA-Z0-9_-]{8,}\.(?:js|css|woff2?)$/i.test(filePath);
+          res.setHeader(
+            'Cache-Control',
+            isHashedBundle
+              ? 'public, max-age=31536000, immutable'
+              : 'no-cache, must-revalidate'
+          );
+        },
+      })
+    );
 
     app.get('*', (req, res, next) => {
       if (req.path.startsWith('/api/')) {

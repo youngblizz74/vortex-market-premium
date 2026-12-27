@@ -28,16 +28,44 @@ interface UploadTowerModalProps {
     title: string;
     category: string;
     price: number;
+    localPrice?: number;
+    localCurrency?: string;
     description: string;
     iconUrl?: string;
     bannerUrl?: string;
     screenshots?: string[];
     featured?: boolean;
+    versionName?: string;
+    versionCode?: number;
+    minAndroid?: string;
     apkStorageId?: string;
     fileSizeBytes?: number;
     fileSizeLabel?: string;
     sha256?: string;
   }) => Promise<void>;
+}
+
+function formatUploadError(err: unknown, fallback: string): string {
+  const raw = err instanceof Error ? err.message : typeof err === 'string' ? err : '';
+  if (!raw) return fallback;
+  const trimmed = raw.trim();
+  if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+    try {
+      const parsed = JSON.parse(trimmed) as {
+        error?: unknown;
+        operationType?: unknown;
+        path?: unknown;
+      };
+      const baseMsg = typeof parsed.error === 'string' && parsed.error.trim() ? parsed.error.trim() : fallback;
+      const op = typeof parsed.operationType === 'string' ? parsed.operationType : '';
+      const targetPath = typeof parsed.path === 'string' ? parsed.path : '';
+      const detail = [op, targetPath].filter(Boolean).join(' · ');
+      return detail ? `${baseMsg} (${detail})` : baseMsg;
+    } catch {
+      return trimmed;
+    }
+  }
+  return trimmed;
 }
 
 export function UploadTowerModal({
@@ -50,6 +78,9 @@ export function UploadTowerModal({
   const [title, setTitle] = useState('');
   const [category, setCategory] = useState('Tools');
   const [price, setPrice] = useState('0');
+  const [versionName, setVersionName] = useState('1.0.0');
+  const [versionCode, setVersionCode] = useState(1);
+  const [minAndroid, setMinAndroid] = useState('8.0+');
   const [description, setDescription] = useState('');
   const [featured, setFeatured] = useState(true);
 
@@ -99,6 +130,9 @@ export function UploadTowerModal({
     setTitle('');
     setCategory('Tools');
     setPrice('0');
+    setVersionName('1.0.0');
+    setVersionCode(1);
+    setMinAndroid('8.0+');
     setDescription('');
     setFeatured(true);
     setIconUrl('');
@@ -121,7 +155,7 @@ export function UploadTowerModal({
       setIconBroken(false);
       setIconUrl(res.url);
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : 'Failed to upload app icon.');
+      setFormError(formatUploadError(err, 'Failed to upload app icon.'));
     } finally {
       setUploadingIcon(false);
       e.target.value = '';
@@ -138,7 +172,7 @@ export function UploadTowerModal({
       setBannerBroken(false);
       setBannerUrl(res.url);
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : 'Failed to upload cover/banner image.');
+      setFormError(formatUploadError(err, 'Failed to upload cover/banner image.'));
     } finally {
       setUploadingBanner(false);
       e.target.value = '';
@@ -160,10 +194,16 @@ export function UploadTowerModal({
         fileSizeLabel: res.fileSizeLabel,
         sha256: res.sha256,
       });
+      const extracted = res.scanReport?.apkMetadata;
+      if (extracted?.versionName) setVersionName(extracted.versionName);
+      if (typeof extracted?.versionCode === 'number' && extracted.versionCode > 0) {
+        setVersionCode(extracted.versionCode);
+      }
+      if (extracted?.minAndroid) setMinAndroid(extracted.minAndroid);
     } catch (err) {
       setApkFileName('');
       setApkMeta(null);
-      setFormError(err instanceof Error ? err.message : 'Failed to upload APK file.');
+      setFormError(formatUploadError(err, 'Failed to upload APK file.'));
     } finally {
       setUploadingApk(false);
     }
@@ -178,16 +218,21 @@ export function UploadTowerModal({
       const numericLocal = Math.max(0, Number(price) || 0);
       const rawUsd = currencyCode === 'USD' ? numericLocal : convertToUsd(numericLocal, currencyCode);
       const canonicalUsd =
-        numericLocal > 0 ? Math.max(0.01, Math.min(999, Number(rawUsd.toFixed(2)))) : 0;
+        numericLocal > 0 ? Math.max(0.000001, Math.min(999, Number(rawUsd.toFixed(6)))) : 0;
       await onUploadApp({
         title: title.trim(),
         category,
         price: canonicalUsd,
+        localPrice: numericLocal > 0 ? numericLocal : 0,
+        localCurrency: numericLocal > 0 ? currencyCode : '',
         description: description.trim(),
         iconUrl: iconUrl.trim() || undefined,
         bannerUrl: bannerUrl.trim() || undefined,
         screenshots,
         featured,
+        versionName: versionName.trim() || '1.0.0',
+        versionCode: Math.max(1, Math.round(Number(versionCode) || 1)),
+        minAndroid: minAndroid.trim() || '8.0+',
         ...(apkMeta || {}),
       });
       setSuccess(true);
@@ -197,7 +242,7 @@ export function UploadTowerModal({
         onClose();
       }, 1200);
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : 'Unable to publish product. Check fields and try again.');
+      setFormError(formatUploadError(err, 'Unable to publish product. Check fields and try again.'));
     } finally {
       setSubmitting(false);
     }
@@ -227,12 +272,12 @@ export function UploadTowerModal({
 
       {/* Main Full Page Canvas */}
       <main className="flex-1 max-w-6xl mx-auto w-full px-6 py-8 space-y-6">
-        <div className="p-6 sm:p-8 rounded-2xl bg-[#13161D] border border-white/10 space-y-6 shadow-2xl">
-          <div className="flex items-center gap-4 border-b border-white/10 pb-5">
+        <div className="p-6 sm:p-8 rounded-2xl bg-[#13161D] border border-white/10 space-y-6 shadow-2xl min-w-0 overflow-hidden">
+          <div className="flex items-center gap-4 border-b border-white/10 pb-5 min-w-0">
             <div className="w-12 h-12 rounded-2xl bg-emerald-500/15 border border-emerald-500/35 flex items-center justify-center text-emerald-400 shrink-0">
               <UploadCloud className="w-6 h-6" />
             </div>
-            <div>
+            <div className="min-w-0">
               <h1 className="text-xl font-bold text-white">Administrative APK & Product Upload Tower</h1>
               <p className="text-xs text-[#9CA3AF] mt-0.5">
                 Upload new application packages, configure visual branding, set pricing, and publish directly
@@ -241,9 +286,14 @@ export function UploadTowerModal({
           </div>
 
           {formError && (
-            <div className="p-4 rounded-xl bg-red-500/15 border border-red-500/35 flex items-center gap-3 text-red-300 text-xs font-semibold">
-              <AlertTriangle className="w-4 h-4 shrink-0 text-red-400" />
-              <span>{formError}</span>
+            <div
+              role="alert"
+              className="p-4 rounded-xl bg-red-500/15 border border-red-500/35 flex items-start gap-3 text-red-200 text-xs font-medium min-w-0 w-full max-w-full overflow-hidden"
+            >
+              <AlertTriangle className="w-4 h-4 shrink-0 text-red-400 mt-0.5" />
+              <div className="min-w-0 flex-1 max-h-36 overflow-y-auto break-words [overflow-wrap:anywhere] leading-relaxed">
+                {formError}
+              </div>
             </div>
           )}
 
@@ -294,11 +344,14 @@ export function UploadTowerModal({
                         onChange={(e) => setPrice(e.target.value)}
                         className="w-full px-4 py-2.5 rounded-xl bg-[#1C2029] border border-white/10 text-white text-sm focus:border-emerald-500 outline-none font-mono"
                       />
-                      {currencyCode !== 'USD' && Number(price) > 0 && (
-                        <p className="text-[10px] text-emerald-400 mt-1 font-mono">
-                          ≈ ${convertToUsd(Number(price) || 0, currencyCode).toFixed(2)} USD stored
-                        </p>
-                      )}
+                      {currencyCode !== 'USD' && Number(price) > 0 && (() => {
+                        const previewUsd = convertToUsd(Number(price) || 0, currencyCode);
+                        return (
+                          <p className="text-[10px] text-emerald-400 mt-1 font-mono">
+                            ≈ ${previewUsd.toFixed(previewUsd < 1 ? 4 : 2)} USD stored
+                          </p>
+                        );
+                      })()}
                     </div>
                   </div>
 
@@ -379,6 +432,7 @@ export function UploadTowerModal({
                             <img
                               src={iconUrl}
                               alt="Icon"
+                              referrerPolicy="no-referrer"
                               className="w-12 h-12 rounded-xl object-cover border border-emerald-500/40"
                             />
                             <button
@@ -405,6 +459,7 @@ export function UploadTowerModal({
                           <img
                             src={iconUrl}
                             alt="Icon"
+                            referrerPolicy="no-referrer"
                             className="w-10 h-10 rounded-xl object-cover border border-emerald-500/40 shrink-0"
                           />
                         )}
@@ -460,6 +515,7 @@ export function UploadTowerModal({
                             <img
                               src={bannerUrl}
                               alt="Banner"
+                              referrerPolicy="no-referrer"
                               className="w-16 h-12 rounded-lg object-cover border border-blue-500/40"
                             />
                             <button
@@ -486,6 +542,7 @@ export function UploadTowerModal({
                           <img
                             src={bannerUrl}
                             alt="Banner"
+                            referrerPolicy="no-referrer"
                             className="w-16 h-10 rounded-lg object-cover border border-blue-500/40 shrink-0"
                           />
                         )}

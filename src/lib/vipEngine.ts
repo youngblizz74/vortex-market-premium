@@ -647,7 +647,7 @@ export function getAppBasePricing(app: AppEntry): {
     return { type: 'token', priceUsd: 0, tokenPrice: Math.max(1, Math.round(rawTokenPrice || 50)) };
   }
   if (rawPriceUsd > 0 || app.pricingType === 'paid') {
-    const price = rawPriceUsd > 0 ? Math.max(0.01, Number(rawPriceUsd.toFixed(2))) : 2.99;
+    const price = rawPriceUsd > 0 ? Math.max(0.000001, Number(rawPriceUsd.toFixed(6))) : 2.99;
     return { type: 'paid', priceUsd: price, tokenPrice: 0 };
   }
   if (app.pricingType === 'free') {
@@ -762,7 +762,7 @@ export function resolveAppVipAccess(params: {
   }
 
   const base = getAppBasePricing(app);
-  const listPriceUsd = base.type === 'paid' ? Math.max(0.01, Number(base.priceUsd.toFixed(2))) : 0;
+  const listPriceUsd = base.type === 'paid' ? Math.max(0.000001, Number(base.priceUsd.toFixed(6))) : 0;
 
   // Evaluate active offers for this app (prevent double discounting by picking best single non-stackable rule)
   const matchingOffers = offers.filter((o) => {
@@ -814,7 +814,7 @@ export function resolveAppVipAccess(params: {
     if (candidates.length > 0) {
       // Pick the single lowest non-stackable price (prevents double-discounting!)
       candidates.sort((a, b) => a.price - b.price);
-      finalPriceUsd = Number(Math.max(0, candidates[0].price).toFixed(2));
+      finalPriceUsd = Number(Math.max(0, candidates[0].price).toFixed(6));
       appliedOffer = candidates[0].offer;
     }
   } else if (activeTier) {
@@ -825,7 +825,7 @@ export function resolveAppVipAccess(params: {
     }
   }
 
-  const discountUsd = Number(Math.max(0, listPriceUsd - finalPriceUsd).toFixed(2));
+  const discountUsd = Number(Math.max(0, listPriceUsd - finalPriceUsd).toFixed(6));
   const discountPct = listPriceUsd > 0 ? Math.round((discountUsd / listPriceUsd) * 100) : 0;
 
   // Token Offer & VIP Token Cost

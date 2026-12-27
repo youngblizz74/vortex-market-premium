@@ -1,15 +1,21 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { AnimatePresence, motion } from 'framer-motion';
 import {
   AlertCircle,
+  ArrowDown,
   ArrowLeft,
   Check,
   CheckCheck,
   ChevronLeft,
+  Copy,
+  Loader2,
   Lock,
   Megaphone,
   MessageSquare,
+  Search,
   Send,
   ShieldCheck,
+  Sparkles,
   Store,
   X,
 } from 'lucide-react';
@@ -45,6 +51,13 @@ interface ConversationThread {
   unreadCount: number;
 }
 
+const SUPPORT_STARTERS = [
+  'Malipo yangu hayajasoma',
+  'Msaada wa kupakua APK',
+  'Swali kuhusu VIP plan',
+  'Nataka kuwa muuzaji',
+];
+
 function getMsgMs(raw: unknown): number {
   const ts = raw as { toMillis?: () => number } | Date | number | undefined;
   if (ts && typeof ts === 'object' && 'toMillis' in ts && typeof ts.toMillis === 'function') {
@@ -71,6 +84,45 @@ function isSellerMsg(m: ChatMessage): boolean {
   if (isBroadcastMsg(m)) return false;
   if (isSupportMsg(m)) return false;
   return m.recipientUid !== 'sellers_channel';
+}
+
+function getInitials(name: string): string {
+  const parts = (name || 'U').trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return 'U';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+}
+
+function formatTimeShort(raw: unknown): string {
+  const ms = getMsgMs(raw);
+  if (!ms) return '';
+  return new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
+function formatThreadTime(ms: number): string {
+  if (!ms) return '';
+  const diffMin = Math.floor((Date.now() - ms) / 60_000);
+  if (diffMin < 1) return 'Now';
+  if (diffMin < 60) return `${diffMin}m`;
+  const d = new Date(ms);
+  const now = new Date();
+  if (d.toDateString() === now.toDateString()) {
+    return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  }
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  if (d.toDateString() === yesterday.toDateString()) return 'Jana';
+  return d.toLocaleDateString([], { month: 'short', day: 'numeric' });
+}
+
+function getDateBucketLabel(ms: number): string {
+  const d = new Date(ms);
+  const now = new Date();
+  if (d.toDateString() === now.toDateString()) return 'Leo';
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  if (d.toDateString() === yesterday.toDateString()) return 'Jana';
+  return d.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' });
 }
 
 export function InAppChatModal({
@@ -110,10 +162,16 @@ export function InAppChatModal({
   const [mobileShowThread, setMobileShowThread] = useState<boolean>(
     !isAdmin || hasExplicitDeveloperTarget
   );
+  const [searchQuery, setSearchQuery] = useState('');
   const [inputText, setInputText] = useState('');
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState('');
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [showScrollBottom, setShowScrollBottom] = useState(false);
+
+  const streamRef = useRef<HTMLDivElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
   const markedReadIdsRef = useRef<Set<string>>(new Set());
 
   // Sync if opened with a specific app/developer target
@@ -132,6 +190,15 @@ export function InAppChatModal({
       setMobileShowThread(!isAdmin);
     }
   }, [initialAppId, initialAppTitle, initialRecipientName, initialRecipientUid, isAdmin]);
+
+  // Escape key closes chat
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
 
   // Real-time Firestore message stream
   useEffect(() => {
@@ -200,7 +267,7 @@ export function InAppChatModal({
     }
   }, [activeChannel, isAdmin, selectedSupportUid, supportThreads]);
 
-  // Seller threads (used when Admin inspects or when opened via App Detail)
+  // Seller threads
   const sellerThreads = useMemo<ConversationThread[]>(() => {
     if (!currentUser) return [];
     const byPartner = new Map<string, ConversationThread>();
@@ -243,6 +310,28 @@ export function InAppChatModal({
     return Array.from(byPartner.values()).sort((a, b) => b.lastTimeMs - a.lastTimeMs);
   }, [currentUser, messages]);
 
+  const filteredSupportThreads = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return supportThreads;
+    return supportThreads.filter(
+      (t) =>
+        t.partnerName.toLowerCase().includes(q) || t.lastText.toLowerCase().includes(q)
+    );
+  }, [searchQuery, supportThreads]);
+
+  const filteredSellerThreads = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return sellerThreads;
+    return sellerThreads.filter(
+      (t) =>
+        t.partnerName.toLowerCase().includes(q) ||
+        t.lastText.toLowerCase().includes(q) ||
+        (t.appTitle || '').toLowerCase().includes(q)
+    );
+  }, [searchQuery, sellerThreads]);
+
+  const broadcastMessages = useMemo(() => messages.filter(isBroadcastMsg), [messages]);
+
   const unreadCounts = useMemo(() => {
     if (!currentUser) return { support: 0, sellers: 0, broadcasts: 0 };
     let support = 0;
@@ -268,7 +357,7 @@ export function InAppChatModal({
     if (!currentUser) return [];
 
     if (activeChannel === 'broadcasts') {
-      return messages.filter(isBroadcastMsg);
+      return broadcastMessages;
     }
 
     if (activeChannel === 'sellers' && selectedSellerPartner) {
@@ -281,7 +370,6 @@ export function InAppChatModal({
       );
     }
 
-    // Direct Support Desk (User <-> Admin)
     if (isAdmin) {
       if (!selectedSupportUid) return [];
       return messages.filter((m) => {
@@ -302,7 +390,15 @@ export function InAppChatModal({
         (m.senderRole === 'admin' && m.recipientUid === currentUser.uid)
       );
     });
-  }, [activeChannel, currentUser, isAdmin, messages, selectedSellerPartner, selectedSupportUid]);
+  }, [
+    activeChannel,
+    broadcastMessages,
+    currentUser,
+    isAdmin,
+    messages,
+    selectedSellerPartner,
+    selectedSupportUid,
+  ]);
 
   // Mark incoming messages read + auto-scroll
   useEffect(() => {
@@ -325,6 +421,35 @@ export function InAppChatModal({
     return () => window.clearTimeout(timer);
   }, [currentUser, isAdmin, visibleMessages]);
 
+  // Auto-resize textarea
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 120)}px`;
+  }, [inputText]);
+
+  const handleStreamScroll = () => {
+    const el = streamRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    setShowScrollBottom(distanceFromBottom > 180);
+  };
+
+  const scrollToBottom = () => {
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+  };
+
+  const handleCopy = async (id: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedId(id);
+      window.setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 1500);
+    } catch {
+      // Ignore clipboard failures
+    }
+  };
+
   const activeSupportPartner = supportThreads.find((t) => t.partnerUid === selectedSupportUid);
 
   const canSendInCurrentView =
@@ -332,12 +457,11 @@ export function InAppChatModal({
     (activeChannel === 'broadcasts'
       ? isAdmin
       : activeChannel === 'sellers'
-      ? Boolean(selectedSellerPartner?.uid)
-      : !isAdmin || Boolean(selectedSupportUid));
+        ? Boolean(selectedSellerPartner?.uid)
+        : !isAdmin || Boolean(selectedSupportUid));
 
-  const handleSendMessage = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const trimmed = inputText.trim();
+  const submitMessage = async (overrideText?: string) => {
+    const trimmed = (overrideText ?? inputText).trim();
     if (!trimmed) return;
 
     if (!currentUser) {
@@ -355,7 +479,7 @@ export function InAppChatModal({
 
     if (activeChannel === 'broadcasts') {
       if (!isAdmin) {
-        setSendError('Only administrators can post broadcast notices.');
+        setSendError('Wasimamizi pekee ndio wanaoweza kutuma matangazo ya jumla.');
         return;
       }
       recipientUid = 'all';
@@ -369,14 +493,13 @@ export function InAppChatModal({
       appTitle = selectedSellerPartner.appTitle;
     } else if (isAdmin) {
       if (!selectedSupportUid) {
-        setSendError('Select a user inquiry from the left sidebar to reply.');
+        setSendError('Chagua mazungumzo ya mtumiaji upande wa kushoto kwanza.');
         return;
       }
       recipientUid = selectedSupportUid;
       recipientName = activeSupportPartner?.partnerName || 'User';
       conversationId = `support_${selectedSupportUid}`;
     } else {
-      // Regular user -> goes DIRECTLY to Admin Support Desk
       recipientUid = 'admin';
       recipientName = 'Admin Support';
       conversationId = `support_${currentUser.uid}`;
@@ -387,8 +510,8 @@ export function InAppChatModal({
       const role: ChatMessage['senderRole'] = isAdmin
         ? 'admin'
         : currentUser.role === 'developer'
-        ? 'seller'
-        : 'buyer';
+          ? 'seller'
+          : 'buyer';
 
       await sendChatMessage({
         senderUid: currentUser.uid,
@@ -403,162 +526,247 @@ export function InAppChatModal({
         encrypted: true,
       });
 
-      setInputText('');
+      if (!overrideText) setInputText('');
     } catch (err) {
-      setSendError(err instanceof Error ? err.message : 'Message transmission failed.');
+      setSendError(err instanceof Error ? err.message : 'Ujumbe umeshindwa kutumwa.');
     } finally {
       setSending(false);
     }
   };
 
-  const formatTimestamp = (raw: unknown) => {
-    const ms = getMsgMs(raw);
-    if (!ms) return 'Now';
-    return new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const handleFormSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    void submitMessage();
   };
 
-  // Non-admin general chat opens straight into Direct Admin Support (single clean window, no channel picker clutter)
   const showSidebar = isAdmin || (hasExplicitDeveloperTarget && sellerThreads.length > 0);
+  const showUserChannelSwitch = !isAdmin && broadcastMessages.length > 0 && !hasExplicitDeveloperTarget;
 
   const headerTitle =
     activeChannel === 'broadcasts'
-      ? 'Broadcast Announcements'
+      ? 'Matangazo Rasmi'
       : activeChannel === 'sellers' && selectedSellerPartner
-      ? selectedSellerPartner.appTitle
-        ? `${selectedSellerPartner.name} · ${selectedSellerPartner.appTitle}`
-        : selectedSellerPartner.name
-      : isAdmin
-      ? activeSupportPartner
-        ? `Support · ${activeSupportPartner.partnerName}`
-        : 'Admin Support Inbox'
-      : 'Direct Admin Support';
+        ? selectedSellerPartner.name
+        : isAdmin
+          ? activeSupportPartner
+            ? activeSupportPartner.partnerName
+            : 'Support Inbox'
+          : 'Vortex Support';
 
   const headerSubtitle =
     activeChannel === 'broadcasts'
-      ? 'Official announcements from Vortex administrators'
+      ? 'Taarifa rasmi kutoka kwa timu ya Vortex'
       : activeChannel === 'sellers' && selectedSellerPartner
-      ? 'Direct message with app publisher'
-      : isAdmin
-      ? activeSupportPartner
-        ? 'Replying directly to user support inbox'
-        : 'Choose a user conversation on the left to reply'
-      : 'Your messages go directly to our Admin Support team';
+        ? selectedSellerPartner.appTitle
+          ? `Kuhusu: ${selectedSellerPartner.appTitle}`
+          : 'Mazungumzo ya moja kwa moja na muuzaji'
+        : isAdmin
+          ? activeSupportPartner
+            ? 'Unajibu moja kwa moja kwa mtumiaji huyu'
+            : 'Chagua mtumiaji kushoto ili ujibu'
+          : 'Timu ya msaada · Majibu ya moja kwa moja';
 
-  // Keep unused developers prop check harmless if not used outside seller picker
   const extraDevelopersCount = developers.length;
 
   return (
-    <div
-      className="fixed inset-0 z-50 overflow-hidden bg-[#090A0F] text-[#F3F4F6] flex flex-col"
+    <motion.div
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      exit={{ opacity: 0 }}
+      transition={{ duration: 0.2 }}
+      className="fixed inset-0 z-50 overflow-hidden bg-[#07090D] text-[#F3F4F6] flex flex-col"
       role="dialog"
       aria-modal="true"
-      aria-label="Direct Admin Support Chat"
+      aria-label="Vortex Messages"
     >
-      {/* Top Header Row */}
-      <div className="shrink-0 flex items-center justify-between px-4 sm:px-8 py-3.5 bg-[#11131B] border-b border-white/10">
+      {/* Ambient background glow washes */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none fixed -top-32 -left-24 w-[420px] h-[420px] rounded-full bg-[#10B981]/12 blur-[120px]"
+      />
+      <div
+        aria-hidden="true"
+        className="pointer-events-none fixed -bottom-40 -right-24 w-[440px] h-[440px] rounded-full bg-[#0EA5E9]/10 blur-[130px]"
+      />
+
+      {/* Top Glass Header Bar (borderless) */}
+      <header className="relative z-10 shrink-0 px-3 sm:px-6 pt-3 pb-2.5 flex items-center justify-between gap-3 bg-[#0A0D13]/60 backdrop-blur-2xl border-0">
         <button
           type="button"
           onClick={onClose}
-          className="inline-flex items-center gap-2 px-3 py-1.5 text-xs font-semibold text-[#9CA3AF] hover:text-white bg-white/5 hover:bg-white/10 rounded-xl transition-colors"
+          className="inline-flex items-center gap-1.5 pl-2.5 pr-3.5 py-2 rounded-full bg-white/[0.07] hover:bg-white/[0.12] text-xs font-medium text-white/85 hover:text-white transition-all active:scale-95 border-0"
         >
-          <ChevronLeft className="w-4 h-4" />
-          Back to Market
+          <ChevronLeft className="w-4 h-4 text-white/70" />
+          <span>Rudi</span>
         </button>
 
-        <div className="hidden sm:flex items-center gap-2 text-xs text-[#9CA3AF]">
-          <Lock className="w-3.5 h-3.5 text-[#10B981]" />
-          <span className="font-medium text-[#D1D5DB]">
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="w-2 h-2 rounded-full bg-[#34D399] animate-pulse shrink-0" />
+          <span className="text-xs sm:text-sm font-semibold text-white/95 truncate">
             {activeChannel === 'sellers' && selectedSellerPartner
-              ? 'Direct Publisher Chat'
-              : 'Direct Support Desk'}
+              ? 'Publisher Chat'
+              : activeChannel === 'broadcasts'
+                ? 'Announcements'
+                : 'Vortex Messages'}
           </span>
         </div>
 
         <button
           type="button"
           onClick={onClose}
-          aria-label="Close chat"
-          className="p-2 text-[#9CA3AF] hover:text-white rounded-xl hover:bg-white/5 transition-colors"
+          aria-label="Funga chat"
+          className="w-9 h-9 rounded-full bg-white/[0.07] hover:bg-white/[0.13] flex items-center justify-center text-white/75 hover:text-white transition-all active:scale-95 border-0 shrink-0"
         >
-          <X className="w-5 h-5" />
+          <X className="w-4 h-4" />
         </button>
-      </div>
+      </header>
 
-      {/* Main Body */}
+      {/* Optional compact channel switcher for regular users when broadcasts exist */}
+      {showUserChannelSwitch && (
+        <div className="relative z-10 shrink-0 px-4 pt-2 flex justify-center">
+          <div className="inline-flex p-1 rounded-full bg-white/[0.06] backdrop-blur-xl gap-1 border-0">
+            <button
+              type="button"
+              onClick={() => setActiveChannel('support')}
+              className={`px-4 py-1.5 rounded-full text-xs font-medium transition-all border-0 flex items-center gap-1.5 ${
+                activeChannel === 'support'
+                  ? 'bg-[#10B981]/24 text-[#34D399]'
+                  : 'text-white/60 hover:text-white'
+              }`}
+            >
+              <ShieldCheck className="w-3.5 h-3.5" />
+              <span>Support</span>
+              {unreadCounts.support > 0 && (
+                <span className="w-4 h-4 rounded-full bg-[#10B981] text-[#07090D] text-[10px] font-bold flex items-center justify-center">
+                  {unreadCounts.support}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveChannel('broadcasts')}
+              className={`px-4 py-1.5 rounded-full text-xs font-medium transition-all border-0 flex items-center gap-1.5 ${
+                activeChannel === 'broadcasts'
+                  ? 'bg-amber-400/22 text-amber-300'
+                  : 'text-white/60 hover:text-white'
+              }`}
+            >
+              <Megaphone className="w-3.5 h-3.5" />
+              <span>Matangazo</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Main Workspace */}
       <div
-        className={`flex-1 min-h-0 w-full mx-auto flex flex-col md:flex-row overflow-hidden p-3 sm:p-6 gap-4 ${
+        className={`relative z-10 flex-1 min-h-0 w-full mx-auto flex flex-col md:flex-row overflow-hidden px-3 sm:px-6 py-3 sm:py-4 gap-3.5 ${
           showSidebar ? 'max-w-6xl' : 'max-w-3xl'
         }`}
       >
-        {/* Admin Sidebar (User Support Threads + Broadcasts) */}
+        {/* Sidebar (Admin Inbox / Seller Threads) */}
         {showSidebar && (
           <aside
-            className={`w-full md:w-80 shrink-0 flex flex-col gap-3 rounded-2xl bg-[#13161F] border border-white/10 p-3.5 overflow-hidden ${
+            className={`w-full md:w-[310px] shrink-0 flex flex-col gap-3 rounded-[28px] bg-white/[0.045] backdrop-blur-2xl p-3.5 border-0 shadow-[0_20px_60px_rgba(0,0,0,0.45)] overflow-hidden ${
               mobileShowThread ? 'hidden md:flex' : 'flex flex-1 md:flex-initial'
             }`}
+            style={{ WebkitBackdropFilter: 'blur(26px)' }}
           >
             {isAdmin && (
               <div className="space-y-1.5 shrink-0">
-                <p className="text-[11px] font-semibold text-[#8E8E93] uppercase tracking-wider px-2 pb-0.5">
-                  Admin Desk
-                </p>
+                <div className="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-black/25">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveChannel('support');
+                      setSendError('');
+                    }}
+                    className={`flex items-center justify-center gap-1.5 py-2 rounded-xl text-xs font-medium transition-all border-0 ${
+                      activeChannel === 'support'
+                        ? 'bg-[#10B981]/22 text-[#34D399] shadow-sm'
+                        : 'text-white/55 hover:text-white'
+                    }`}
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                    <span>Support</span>
+                    {unreadCounts.support > 0 && (
+                      <span className="px-1.5 py-0.5 rounded-full bg-[#10B981] text-[#07090D] text-[10px] font-bold leading-none">
+                        {unreadCounts.support}
+                      </span>
+                    )}
+                  </button>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    setActiveChannel('support');
-                    setSendError('');
-                  }}
-                  className={`w-full flex items-center justify-between gap-2.5 p-2.5 rounded-xl text-left text-xs transition-colors ${
-                    activeChannel === 'support'
-                      ? 'bg-[#10B981]/15 border border-[#10B981]/35 text-[#34D399] font-semibold'
-                      : 'text-[#9CA3AF] hover:text-white hover:bg-white/5 border border-transparent'
-                  }`}
-                >
-                  <span className="flex items-center gap-2.5 min-w-0">
-                    <ShieldCheck className="w-4 h-4 shrink-0 text-[#10B981]" />
-                    <span className="truncate">Direct Support Inquiries</span>
-                  </span>
-                  {unreadCounts.support > 0 && (
-                    <span className="text-[11px] font-mono-nums font-bold text-[#34D399] shrink-0">
-                      {unreadCounts.support}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveChannel('broadcasts');
+                      setSendError('');
+                      setMobileShowThread(true);
+                    }}
+                    className={`flex items-center justify-center gap-1.5 py-2 rounded-xl text-xs font-medium transition-all border-0 ${
+                      activeChannel === 'broadcasts'
+                        ? 'bg-amber-400/20 text-amber-300 shadow-sm'
+                        : 'text-white/55 hover:text-white'
+                    }`}
+                  >
+                    <Megaphone className="w-3.5 h-3.5 shrink-0" />
+                    <span>Broadcast</span>
+                  </button>
+                </div>
+
+                {sellerThreads.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveChannel('sellers');
+                      setSendError('');
+                    }}
+                    className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-xs font-medium transition-all border-0 ${
+                      activeChannel === 'sellers'
+                        ? 'bg-blue-400/20 text-blue-300'
+                        : 'text-white/55 hover:text-white hover:bg-white/[0.05]'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2">
+                      <Store className="w-3.5 h-3.5" />
+                      Publisher Chats
                     </span>
-                  )}
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setActiveChannel('broadcasts');
-                    setSendError('');
-                    setMobileShowThread(true);
-                  }}
-                  className={`w-full flex items-center justify-between gap-2.5 p-2.5 rounded-xl text-left text-xs transition-colors ${
-                    activeChannel === 'broadcasts'
-                      ? 'bg-amber-500/15 border border-amber-500/35 text-amber-300 font-semibold'
-                      : 'text-[#9CA3AF] hover:text-white hover:bg-white/5 border border-transparent'
-                  }`}
-                >
-                  <span className="flex items-center gap-2.5 min-w-0">
-                    <Megaphone className="w-4 h-4 shrink-0 text-amber-400" />
-                    <span className="truncate">Broadcast Alerts</span>
-                  </span>
-                </button>
+                    <span className="text-[11px] font-mono-nums opacity-75">
+                      {sellerThreads.length}
+                    </span>
+                  </button>
+                )}
               </div>
             )}
 
+            {/* Live Search */}
+            {activeChannel !== 'broadcasts' && (
+              <div className="relative shrink-0">
+                <Search className="w-3.5 h-3.5 text-white/40 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Tafuta mazungumzo..."
+                  className="w-full h-9 pl-9 pr-3 rounded-full bg-white/[0.07] focus:bg-white/[0.11] text-xs text-white placeholder:text-white/40 outline-none border-0 transition-colors"
+                />
+              </div>
+            )}
+
+            {/* Support Threads */}
             {currentUser && activeChannel === 'support' && isAdmin && (
-              <div className="flex-1 min-h-0 flex flex-col border-t border-white/[0.08] pt-3">
-                <p className="text-[11px] font-semibold text-[#8E8E93] uppercase tracking-wider px-2 pb-2">
-                  Users ({supportThreads.length})
+              <div className="flex-1 min-h-0 flex flex-col">
+                <p className="text-[10px] font-semibold text-white/40 uppercase tracking-widest px-2 pb-2">
+                  Watumiaji ({filteredSupportThreads.length})
                 </p>
-                <div className="flex-1 overflow-y-auto space-y-1.5 pr-0.5">
-                  {supportThreads.length === 0 ? (
-                    <p className="px-2 py-4 text-xs text-[#7E8696]">
-                      No support messages from users yet.
-                    </p>
+                <div className="flex-1 overflow-y-auto space-y-1 pr-0.5">
+                  {filteredSupportThreads.length === 0 ? (
+                    <div className="px-3 py-8 text-center text-xs text-white/45 space-y-1.5">
+                      <MessageSquare className="w-6 h-6 mx-auto opacity-35" />
+                      <p>Hakuna ujumbe bado.</p>
+                    </div>
                   ) : (
-                    supportThreads.map((thread) => {
+                    filteredSupportThreads.map((thread) => {
                       const active = selectedSupportUid === thread.partnerUid;
                       return (
                         <button
@@ -569,25 +777,38 @@ export function InAppChatModal({
                             setMobileShowThread(true);
                             setSendError('');
                           }}
-                          className={`w-full p-2.5 rounded-xl text-left transition-colors ${
+                          className={`w-full p-2.5 rounded-2xl text-left transition-all border-0 flex items-center gap-3 ${
                             active
-                              ? 'bg-white/[0.08] border border-white/15'
-                              : 'hover:bg-white/[0.04] border border-transparent'
+                              ? 'bg-[#10B981]/18 shadow-[inset_0_0_0_1px_rgba(52,211,153,0.18)]'
+                              : 'hover:bg-white/[0.06]'
                           }`}
                         >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-xs font-semibold text-white truncate">
-                              {thread.partnerName}
-                            </span>
+                          <div className="relative w-10 h-10 rounded-2xl bg-gradient-to-br from-[#10B981]/30 to-[#0EA5E9]/20 flex items-center justify-center text-xs font-bold text-white shrink-0">
+                            {getInitials(thread.partnerName)}
                             {thread.unreadCount > 0 && (
-                              <span className="text-[10px] font-mono-nums font-bold text-[#34D399] shrink-0">
-                                {thread.unreadCount} new
-                              </span>
+                              <span className="absolute -top-0.5 -right-0.5 w-3 h-3 rounded-full bg-[#34D399] shadow-[0_0_10px_#34D399]" />
                             )}
                           </div>
-                          <p className="text-[11px] text-[#9CA3AF] truncate mt-0.5">
-                            {thread.lastText}
-                          </p>
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[13px] font-semibold text-white truncate">
+                                {thread.partnerName}
+                              </span>
+                              <span className="text-[10px] font-mono-nums text-white/40 shrink-0">
+                                {formatThreadTime(thread.lastTimeMs)}
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between gap-2 mt-0.5">
+                              <p className="text-[11.5px] text-white/55 truncate">
+                                {thread.lastText}
+                              </p>
+                              {thread.unreadCount > 0 && (
+                                <span className="px-1.5 py-0.5 rounded-full bg-[#10B981] text-[#07090D] text-[10px] font-bold leading-none shrink-0">
+                                  {thread.unreadCount}
+                                </span>
+                              )}
+                            </div>
+                          </div>
                         </button>
                       );
                     })
@@ -596,72 +817,113 @@ export function InAppChatModal({
               </div>
             )}
 
-            {activeChannel === 'sellers' && sellerThreads.length > 0 && (
-              <div className="flex-1 min-h-0 flex flex-col border-t border-white/[0.08] pt-3">
-                <p className="text-[11px] font-semibold text-[#8E8E93] uppercase tracking-wider px-2 pb-2">
-                  Publisher Threads ({sellerThreads.length})
+            {/* Seller Threads */}
+            {activeChannel === 'sellers' && (
+              <div className="flex-1 min-h-0 flex flex-col">
+                <p className="text-[10px] font-semibold text-white/40 uppercase tracking-widest px-2 pb-2">
+                  Publishers ({filteredSellerThreads.length})
                 </p>
-                <div className="flex-1 overflow-y-auto space-y-1.5 pr-0.5">
-                  {sellerThreads.map((thread) => (
-                    <button
-                      key={thread.partnerUid}
-                      type="button"
-                      onClick={() => {
-                        setSelectedSellerPartner({
-                          uid: thread.partnerUid,
-                          name: thread.partnerName,
-                          appId: thread.appId,
-                          appTitle: thread.appTitle,
-                        });
-                        setMobileShowThread(true);
-                      }}
-                      className={`w-full p-2.5 rounded-xl text-left transition-colors ${
-                        selectedSellerPartner?.uid === thread.partnerUid
-                          ? 'bg-white/[0.08] border border-white/15'
-                          : 'hover:bg-white/[0.04] border border-transparent'
-                      }`}
-                    >
-                      <p className="text-xs font-semibold text-white truncate">
-                        {thread.partnerName}
-                      </p>
-                      <p className="text-[11px] text-[#9CA3AF] truncate mt-0.5">{thread.lastText}</p>
-                    </button>
-                  ))}
+                <div className="flex-1 overflow-y-auto space-y-1 pr-0.5">
+                  {filteredSellerThreads.map((thread) => {
+                    const active = selectedSellerPartner?.uid === thread.partnerUid;
+                    return (
+                      <button
+                        key={thread.partnerUid}
+                        type="button"
+                        onClick={() => {
+                          setSelectedSellerPartner({
+                            uid: thread.partnerUid,
+                            name: thread.partnerName,
+                            appId: thread.appId,
+                            appTitle: thread.appTitle,
+                          });
+                          setMobileShowThread(true);
+                        }}
+                        className={`w-full p-2.5 rounded-2xl text-left transition-all border-0 flex items-center gap-3 ${
+                          active ? 'bg-blue-400/18' : 'hover:bg-white/[0.06]'
+                        }`}
+                      >
+                        <div className="w-10 h-10 rounded-2xl bg-blue-400/20 flex items-center justify-center text-xs font-bold text-blue-200 shrink-0">
+                          {getInitials(thread.partnerName)}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[13px] font-semibold text-white truncate">
+                              {thread.partnerName}
+                            </span>
+                            <span className="text-[10px] font-mono-nums text-white/40 shrink-0">
+                              {formatThreadTime(thread.lastTimeMs)}
+                            </span>
+                          </div>
+                          <p className="text-[11.5px] text-white/55 truncate mt-0.5">
+                            {thread.lastText}
+                          </p>
+                        </div>
+                      </button>
+                    );
+                  })}
                 </div>
+              </div>
+            )}
+
+            {activeChannel === 'broadcasts' && isAdmin && (
+              <div className="flex-1 flex flex-col items-center justify-center text-center px-3 py-6 gap-2 text-white/55">
+                <div className="w-12 h-12 rounded-2xl bg-amber-400/15 flex items-center justify-center text-amber-300">
+                  <Megaphone className="w-5 h-5" />
+                </div>
+                <p className="text-xs font-semibold text-white">Broadcast Mode</p>
+                <p className="text-[11px] leading-relaxed">
+                  Kila ujumbe utakaotuma hapa utaonekana kwa watumiaji wote wa Vortex Market.
+                </p>
               </div>
             )}
           </aside>
         )}
 
-        {/* Direct Chat Stream & Composer */}
-        <div
-          className={`flex-1 min-h-0 flex flex-col rounded-2xl bg-[#13161F] border border-white/10 overflow-hidden ${
+        {/* Active Chat Surface (Borderless Frosted Glass) */}
+        <section
+          className={`relative flex-1 min-h-0 flex flex-col rounded-[30px] bg-gradient-to-b from-[#0F141E]/78 via-[#0B0F17]/74 to-[#090D14]/82 backdrop-blur-3xl border-0 shadow-[0_28px_80px_rgba(0,0,0,0.6)] overflow-hidden ${
             showSidebar && !mobileShowThread ? 'hidden md:flex' : 'flex'
           }`}
+          style={{ WebkitBackdropFilter: 'blur(30px) saturate(150%)' }}
         >
-          {/* Header Banner */}
-          <div className="px-4 py-3.5 border-b border-white/10 bg-[#161924] flex items-center justify-between gap-3 shrink-0">
-            <div className="flex items-center gap-2.5 min-w-0">
+          {/* Thread Header (borderless) */}
+          <div className="px-4 sm:px-5 py-3.5 bg-gradient-to-b from-white/[0.06] to-transparent flex items-center justify-between gap-3 shrink-0">
+            <div className="flex items-center gap-3 min-w-0">
               {showSidebar && (
                 <button
                   type="button"
                   onClick={() => setMobileShowThread(false)}
-                  aria-label="Back to conversations"
-                  className="md:hidden p-1.5 rounded-lg bg-white/5 text-[#D1D5DB] hover:text-white shrink-0"
+                  aria-label="Rudi kwenye mazungumzo"
+                  className="md:hidden w-9 h-9 rounded-full bg-white/[0.08] flex items-center justify-center text-white/80 hover:text-white shrink-0 border-0"
                 >
                   <ArrowLeft className="w-4 h-4" />
                 </button>
               )}
-              {activeChannel === 'broadcasts' ? (
-                <Megaphone className="w-4 h-4 text-amber-400 shrink-0" />
-              ) : activeChannel === 'sellers' && selectedSellerPartner ? (
-                <Store className="w-4 h-4 text-blue-400 shrink-0" />
-              ) : (
-                <ShieldCheck className="w-4 h-4 text-[#10B981] shrink-0" />
-              )}
+
+              <div
+                className={`w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 ${
+                  activeChannel === 'broadcasts'
+                    ? 'bg-amber-400/20 text-amber-300'
+                    : activeChannel === 'sellers' && selectedSellerPartner
+                      ? 'bg-blue-400/20 text-blue-300'
+                      : 'bg-[#10B981]/20 text-[#34D399]'
+                }`}
+              >
+                {activeChannel === 'broadcasts' ? (
+                  <Megaphone className="w-4.5 h-4.5" />
+                ) : activeChannel === 'sellers' && selectedSellerPartner ? (
+                  <Store className="w-4.5 h-4.5" />
+                ) : (
+                  <ShieldCheck className="w-4.5 h-4.5" />
+                )}
+              </div>
+
               <div className="min-w-0">
-                <h3 className="text-sm font-semibold text-white truncate">{headerTitle}</h3>
-                <p className="text-[11px] text-[#9CA3AF] truncate">{headerSubtitle}</p>
+                <h2 className="text-[14px] sm:text-[15px] font-semibold text-white truncate leading-tight">
+                  {headerTitle}
+                </h2>
+                <p className="text-[11px] text-white/55 truncate mt-0.5">{headerSubtitle}</p>
               </div>
             </div>
 
@@ -672,159 +934,325 @@ export function InAppChatModal({
                   setSelectedSellerPartner(null);
                   setActiveChannel('support');
                 }}
-                className="text-[11px] font-semibold text-[#10B981] hover:text-[#34D399] shrink-0"
+                className="px-3 py-1.5 rounded-full bg-white/[0.08] hover:bg-white/[0.14] text-[11px] font-medium text-[#34D399] shrink-0 transition-colors border-0"
               >
-                Switch to Admin Support
+                Admin Support
               </button>
             ) : (
-              <span className="text-[11px] font-mono-nums text-[#34D399] shrink-0" data-studios={extraDevelopersCount}>
+              <span
+                className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/[0.06] text-[11px] text-white/70 shrink-0"
+                data-studios={extraDevelopersCount}
+              >
+                <Lock className="w-3 h-3 text-[#34D399]" />
                 Direct Live
               </span>
             )}
           </div>
 
           {/* Messages Stream */}
-          <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-6 space-y-4">
+          <div
+            ref={streamRef}
+            onScroll={handleStreamScroll}
+            className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-6 py-3 flex flex-col scroll-smooth"
+          >
             {!currentUser ? (
-              <div className="h-full flex flex-col items-center justify-center text-center p-6 space-y-3">
-                <Lock className="w-8 h-8 text-[#9CA3AF]" />
-                <p className="text-sm text-white font-medium">Authentication Required</p>
-                <p className="text-xs text-[#9CA3AF] max-w-sm">
-                  Sign in to your account to send messages directly to our Admin Support team.
-                </p>
+              <div className="flex-1 flex flex-col items-center justify-center text-center p-6 gap-4">
+                <div className="w-16 h-16 rounded-3xl bg-white/[0.06] flex items-center justify-center">
+                  <Lock className="w-7 h-7 text-[#34D399]" />
+                </div>
+                <div className="space-y-1.5 max-w-xs">
+                  <p className="text-base font-semibold text-white">Ingia kwanza kuchat</p>
+                  <p className="text-xs text-white/60 leading-relaxed">
+                    Ingia kwenye akaunti yako ili uwasiliane moja kwa moja na timu ya msaada ya Vortex.
+                  </p>
+                </div>
                 <button
                   type="button"
                   onClick={onRequestAuth}
-                  className="px-5 py-2.5 rounded-xl bg-[#10B981] hover:bg-[#34D399] text-[#090A0F] font-bold text-xs transition-colors"
+                  className="px-6 py-2.5 rounded-full bg-[#10B981] hover:bg-[#34D399] text-[#07090D] font-semibold text-xs transition-all active:scale-95 shadow-[0_10px_28px_rgba(16,185,129,0.3)] border-0"
                 >
                   Sign In
                 </button>
               </div>
             ) : activeChannel === 'support' && isAdmin && !selectedSupportUid ? (
-              <div className="h-full flex flex-col items-center justify-center text-center p-6 space-y-2 text-[#9CA3AF]">
-                <ShieldCheck className="w-8 h-8 text-[#4E5669]" />
-                <p className="text-sm text-white font-medium">Admin Support Inbox</p>
-                <p className="text-xs max-w-sm">
-                  User messages sent to Support appear on the left. Select a user to view history and reply directly.
+              <div className="flex-1 flex flex-col items-center justify-center text-center p-6 gap-3 text-white/55">
+                <div className="w-14 h-14 rounded-3xl bg-white/[0.06] flex items-center justify-center">
+                  <ShieldCheck className="w-6 h-6 text-[#34D399]/80" />
+                </div>
+                <p className="text-sm text-white font-semibold">Support Inbox</p>
+                <p className="text-xs max-w-xs leading-relaxed">
+                  Chagua ujumbe wa mtumiaji upande wa kushoto ili uone historia na umjibu moja kwa moja.
                 </p>
               </div>
             ) : visibleMessages.length === 0 ? (
-              <div className="h-full flex flex-col items-center justify-center text-center p-6 space-y-2 text-[#9CA3AF]">
-                <MessageSquare className="w-8 h-8 text-[#4E5669]" />
-                <p className="text-sm text-white font-medium">
-                  {activeChannel === 'broadcasts' ? 'No broadcast alerts yet' : 'Message Admin Support'}
-                </p>
-                <p className="text-xs max-w-sm">
-                  {activeChannel === 'broadcasts'
-                    ? 'Official platform notices will appear here.'
-                    : 'Type your message below and it will go directly to our Admin team.'}
-                </p>
+              <div className="flex-1 flex flex-col items-center justify-center text-center p-4 gap-5">
+                <div className="relative">
+                  <div
+                    aria-hidden="true"
+                    className="absolute inset-0 rounded-full bg-[#10B981]/20 blur-2xl scale-150 pointer-events-none"
+                  />
+                  <div className="relative w-16 h-16 rounded-3xl bg-white/[0.08] flex items-center justify-center">
+                    {activeChannel === 'broadcasts' ? (
+                      <Megaphone className="w-7 h-7 text-amber-300" />
+                    ) : (
+                      <Sparkles className="w-7 h-7 text-[#34D399]" />
+                    )}
+                  </div>
+                </div>
+
+                <div className="space-y-1.5 max-w-sm">
+                  <p className="text-base font-semibold text-white">
+                    {activeChannel === 'broadcasts'
+                      ? 'Hakuna matangazo kwa sasa'
+                      : activeChannel === 'sellers' && selectedSellerPartner
+                        ? `Anza mazungumzo na ${selectedSellerPartner.name}`
+                        : 'Tunawezaje kukusaidia leo?'}
+                  </p>
+                  <p className="text-xs text-white/60 leading-relaxed">
+                    {activeChannel === 'broadcasts'
+                      ? 'Taarifa rasmi za Vortex zitaonekana hapa.'
+                      : 'Andika ujumbe wako hapa chini na utafika moja kwa moja kwenye inbox yetu.'}
+                  </p>
+                </div>
+
+                {!isAdmin && activeChannel === 'support' && (
+                  <div className="w-full max-w-md flex flex-wrap justify-center gap-2 pt-1">
+                    {SUPPORT_STARTERS.map((starter) => (
+                      <button
+                        key={starter}
+                        type="button"
+                        onClick={() => void submitMessage(starter)}
+                        className="px-3.5 py-2 rounded-full bg-white/[0.07] hover:bg-[#10B981]/22 text-xs text-white/85 hover:text-white transition-all active:scale-95 border-0"
+                      >
+                        {starter}
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
             ) : (
-              visibleMessages.map((msg) => {
-                const isMe = msg.senderUid === currentUser.uid;
-                const isAdminMsg = msg.senderRole === 'admin';
-                const isSellerMsgRole = msg.senderRole === 'seller';
+              <div className="space-y-1.5 pb-2 mt-auto">
+                {visibleMessages.map((msg, idx) => {
+                  const isMe = msg.senderUid === currentUser.uid;
+                  const isAdminMsg = msg.senderRole === 'admin';
+                  const isSellerMsgRole = msg.senderRole === 'seller';
+                  const msgMs = getMsgMs(msg.createdAt);
+                  const prev = idx > 0 ? visibleMessages[idx - 1] : null;
+                  const next = idx < visibleMessages.length - 1 ? visibleMessages[idx + 1] : null;
+                  const dateLabel = getDateBucketLabel(msgMs);
+                  const prevDateLabel = prev ? getDateBucketLabel(getMsgMs(prev.createdAt)) : null;
+                  const showDateDivider = dateLabel !== prevDateLabel;
 
-                return (
-                  <div
-                    key={msg.id}
-                    className={`flex flex-col ${isMe ? 'items-end' : 'items-start'} space-y-1`}
-                  >
-                    <div className="flex items-center gap-2 text-[11px] text-[#9CA3AF]">
-                      <span className="font-semibold text-white/90">
-                        {isMe ? 'You' : isAdminMsg ? 'Admin Support' : msg.senderName}
-                      </span>
-                      {(isAdminMsg || isSellerMsgRole) && !isMe && (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span className={isAdminMsg ? 'text-amber-300 font-medium' : 'text-blue-300 font-medium'}>
-                            {isAdminMsg ? 'Admin' : 'Seller'}
+                  const sameAsPrev =
+                    Boolean(prev) && !showDateDivider && prev!.senderUid === msg.senderUid;
+                  const sameAsNext =
+                    Boolean(next) &&
+                    getDateBucketLabel(getMsgMs(next!.createdAt)) === dateLabel &&
+                    next!.senderUid === msg.senderUid;
+
+                  const bubbleCorners = isMe
+                    ? `${sameAsPrev ? 'rounded-tr-md' : 'rounded-tr-[22px]'} ${
+                        sameAsNext ? 'rounded-br-md' : 'rounded-br-[6px]'
+                      } rounded-l-[22px]`
+                    : `${sameAsPrev ? 'rounded-tl-md' : 'rounded-tl-[22px]'} ${
+                        sameAsNext ? 'rounded-bl-md' : 'rounded-bl-[6px]'
+                      } rounded-r-[22px]`;
+
+                  return (
+                    <React.Fragment key={msg.id}>
+                      {showDateDivider && (
+                        <div className="py-3 flex justify-center">
+                          <span className="px-3 py-1 rounded-full bg-white/[0.06] text-[10px] font-medium text-white/55 tracking-wide">
+                            {dateLabel}
                           </span>
-                        </>
-                      )}
-                      <span aria-hidden="true">·</span>
-                      <span className="font-mono-nums text-[10px]">
-                        {formatTimestamp(msg.createdAt)}
-                      </span>
-                      {isMe && !isBroadcastMsg(msg) && (
-                        msg.read ? (
-                          <CheckCheck className="w-3.5 h-3.5 text-[#34D399]" aria-label="Read" />
-                        ) : (
-                          <Check className="w-3.5 h-3.5 text-[#6B7280]" aria-label="Sent" />
-                        )
-                      )}
-                    </div>
-
-                    <div
-                      className={`max-w-md sm:max-w-lg px-4 py-3 rounded-2xl text-xs sm:text-sm leading-relaxed ${
-                        isMe
-                          ? 'bg-[#059669] text-white rounded-br-sm'
-                          : isAdminMsg
-                          ? 'bg-amber-950/35 border border-amber-500/30 text-amber-100 rounded-bl-sm'
-                          : 'bg-[#1A1E2B] border border-white/10 text-white rounded-bl-sm'
-                      }`}
-                    >
-                      {msg.appTitle && (
-                        <div className="text-[11px] font-medium text-emerald-200 mb-1.5 pb-1 border-b border-white/10">
-                          App: {msg.appTitle}
                         </div>
                       )}
-                      <p className="whitespace-pre-wrap break-words">{msg.text}</p>
-                    </div>
-                  </div>
-                );
-              })
+
+                      <motion.div
+                        initial={{ opacity: 0, y: 8 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        transition={{ duration: 0.18 }}
+                        className={`flex flex-col ${isMe ? 'items-end' : 'items-start'} ${
+                          sameAsPrev ? 'mt-0.5' : 'mt-3'
+                        }`}
+                      >
+                        {!isMe && !sameAsPrev && (
+                          <span className="px-11 pb-1 text-[10.5px] font-medium text-white/50 flex items-center gap-1.5">
+                            <span>{isAdminMsg ? 'Admin Support' : msg.senderName}</span>
+                            {isAdminMsg && (
+                              <span className="text-amber-300 text-[10px] font-semibold">
+                                ADMIN
+                              </span>
+                            )}
+                            {!isAdminMsg && isSellerMsgRole && (
+                              <span className="text-blue-300 text-[10px] font-semibold">
+                                SELLER
+                              </span>
+                            )}
+                          </span>
+                        )}
+
+                        <div
+                          className={`group flex items-end gap-2 max-w-[88%] sm:max-w-[74%] ${
+                            isMe ? 'flex-row-reverse' : 'flex-row'
+                          }`}
+                        >
+                          {!isMe && (
+                            <div className="w-7 h-7 shrink-0">
+                              {!sameAsNext && (
+                                <div
+                                  className={`w-7 h-7 rounded-xl flex items-center justify-center text-[10px] font-bold ${
+                                    isAdminMsg
+                                      ? 'bg-amber-400/20 text-amber-300'
+                                      : isBroadcastMsg(msg)
+                                        ? 'bg-amber-400/20 text-amber-300'
+                                        : 'bg-white/[0.1] text-white/90'
+                                  }`}
+                                >
+                                  {isAdminMsg ? (
+                                    <ShieldCheck className="w-3.5 h-3.5" />
+                                  ) : isBroadcastMsg(msg) ? (
+                                    <Megaphone className="w-3.5 h-3.5" />
+                                  ) : (
+                                    getInitials(msg.senderName)
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          )}
+
+                          <div
+                            className={`relative px-4 py-2.5 text-[13.5px] leading-relaxed whitespace-pre-wrap break-words border-0 ${bubbleCorners} ${
+                              isMe
+                                ? 'bg-gradient-to-br from-[#10B981]/90 to-[#059669]/92 text-white shadow-[0_8px_24px_rgba(16,185,129,0.2)]'
+                                : isAdminMsg
+                                  ? 'bg-amber-400/[0.14] text-amber-50'
+                                  : isBroadcastMsg(msg)
+                                    ? 'bg-amber-400/[0.12] text-amber-50'
+                                    : 'bg-white/[0.09] text-[#F3F4F6]'
+                            }`}
+                          >
+                            {msg.appTitle && (
+                              <div className="text-[10.5px] font-semibold text-white/80 mb-1 opacity-90">
+                                {msg.appTitle}
+                              </div>
+                            )}
+                            <p>{msg.text}</p>
+                            <div
+                              className={`mt-1 flex items-center justify-end gap-1 text-[10px] font-mono-nums ${
+                                isMe ? 'text-white/75' : 'text-white/40'
+                              }`}
+                            >
+                              <span>{formatTimeShort(msg.createdAt)}</span>
+                              {isMe && !isBroadcastMsg(msg) && (
+                                msg.read ? (
+                                  <CheckCheck className="w-3 h-3 text-white" aria-label="Read" />
+                                ) : (
+                                  <Check className="w-3 h-3 text-white/65" aria-label="Sent" />
+                                )
+                              )}
+                            </div>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => void handleCopy(msg.id, msg.text)}
+                            aria-label="Nakili ujumbe"
+                            title="Copy"
+                            className="opacity-0 group-hover:opacity-100 focus:opacity-100 w-7 h-7 rounded-full bg-white/[0.07] hover:bg-white/[0.14] flex items-center justify-center text-white/55 hover:text-white transition-all shrink-0 border-0"
+                          >
+                            {copiedId === msg.id ? (
+                              <Check className="w-3.5 h-3.5 text-[#34D399]" />
+                            ) : (
+                              <Copy className="w-3 h-3" />
+                            )}
+                          </button>
+                        </div>
+                      </motion.div>
+                    </React.Fragment>
+                  );
+                })}
+                <div ref={messagesEndRef} />
+              </div>
             )}
-            <div ref={messagesEndRef} />
           </div>
 
-          {/* Direct Composer Form */}
+          {/* Scroll to bottom floating pill */}
+          <AnimatePresence>
+            {showScrollBottom && (
+              <motion.button
+                type="button"
+                initial={{ opacity: 0, scale: 0.8, y: 8 }}
+                animate={{ opacity: 1, scale: 1, y: 0 }}
+                exit={{ opacity: 0, scale: 0.8, y: 8 }}
+                onClick={scrollToBottom}
+                aria-label="Shuka chini"
+                className="absolute bottom-20 right-5 z-20 w-9 h-9 rounded-full bg-[#101824]/90 backdrop-blur-xl shadow-[0_10px_28px_rgba(0,0,0,0.55)] flex items-center justify-center text-white/85 hover:text-white border-0"
+              >
+                <ArrowDown className="w-4 h-4" />
+              </motion.button>
+            )}
+          </AnimatePresence>
+
+          {/* Borderless Frosted Composer Bar */}
           {currentUser && (
             <form
-              onSubmit={handleSendMessage}
-              className="p-3 sm:p-4 border-t border-white/10 bg-[#161924] space-y-2 shrink-0"
+              onSubmit={handleFormSubmit}
+              className="px-3.5 sm:px-5 pb-3.5 sm:pb-4 pt-2 bg-gradient-to-t from-white/[0.04] to-transparent space-y-2 shrink-0"
             >
               {sendError && (
-                <p className="text-xs text-red-400 flex items-center gap-1.5">
+                <div className="px-3.5 py-2 rounded-2xl bg-rose-500/18 text-xs text-rose-200 flex items-center gap-2">
                   <AlertCircle className="w-3.5 h-3.5 shrink-0" />
                   <span>{sendError}</span>
-                </p>
+                </div>
               )}
 
-              <div className="flex items-center gap-2">
-                <input
-                  type="text"
+              <div className="flex items-end gap-2">
+                <textarea
+                  ref={textareaRef}
+                  rows={1}
                   disabled={!canSendInCurrentView || sending}
                   value={inputText}
                   onChange={(e) => {
                     setInputText(e.target.value);
                     if (sendError) setSendError('');
                   }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.shiftKey) {
+                      e.preventDefault();
+                      void submitMessage();
+                    }
+                  }}
                   placeholder={
                     activeChannel === 'broadcasts'
-                      ? 'Post an official broadcast message to all users…'
+                      ? isAdmin
+                        ? 'Andika tangazo kwa watumiaji wote...'
+                        : 'Matangazo rasmi ya Vortex (read-only)'
                       : activeChannel === 'sellers' && selectedSellerPartner
-                      ? `Message ${selectedSellerPartner.name}…`
-                      : isAdmin && activeSupportPartner
-                      ? `Reply directly to ${activeSupportPartner.partnerName}…`
-                      : 'Write a message directly to Admin Support…'
+                        ? `Mwandikie ${selectedSellerPartner.name}...`
+                        : isAdmin && activeSupportPartner
+                          ? `Mjibu ${activeSupportPartner.partnerName}...`
+                          : 'Andika ujumbe kwa Vortex Support...'
                   }
-                  className="flex-1 h-11 px-4 bg-[#0D0F14] border border-white/10 focus:border-[#10B981] rounded-xl text-xs sm:text-sm text-white placeholder:text-[#6B7280] outline-none disabled:opacity-50"
+                  className="flex-1 min-w-0 min-h-[44px] max-h-[120px] py-3 px-4 rounded-[24px] bg-white/[0.09] focus:bg-white/[0.14] text-[13.5px] text-white placeholder:text-white/45 outline-none border-0 resize-none transition-colors disabled:opacity-45 leading-snug"
                 />
                 <button
                   type="submit"
                   disabled={!canSendInCurrentView || sending || !inputText.trim()}
-                  className="h-11 px-4 rounded-xl bg-[#10B981] hover:bg-[#34D399] text-[#090A0F] font-bold text-xs transition-colors active:scale-[0.98] disabled:opacity-45 flex items-center gap-1.5 shrink-0"
+                  aria-label="Tuma ujumbe"
+                  className="w-11 h-11 rounded-full bg-[#10B981] hover:bg-[#34D399] text-[#07090D] flex items-center justify-center shrink-0 transition-all active:scale-95 disabled:opacity-35 border-0 shadow-[0_8px_24px_rgba(16,185,129,0.34)]"
                 >
-                  <Send className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">Send</span>
+                  {sending ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Send className="w-[17px] h-[17px] -translate-x-[1px] translate-y-[0.5px]" />
+                  )}
                 </button>
               </div>
             </form>
           )}
-        </div>
+        </section>
       </div>
-    </div>
+    </motion.div>
   );
 }

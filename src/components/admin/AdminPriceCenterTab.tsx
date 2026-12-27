@@ -133,7 +133,7 @@ export function AdminPriceCenterTab({
     if (inputCurrency === 'USD') {
       return Number(Math.min(5000, parsed).toFixed(2));
     }
-    return Number(Math.min(5000, convertToUsd(parsed, inputCurrency)).toFixed(2));
+    return Number(Math.min(5000, convertToUsd(parsed, inputCurrency)).toFixed(6));
   };
 
   // --- VIP Draft Updaters ---

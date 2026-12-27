@@ -1536,11 +1536,14 @@ export function AdminVipControlCenter({
                   onChange={(e) => setProdPriceUsd(Number(e.target.value))}
                   className="mt-1 w-full px-3 py-2 rounded-lg bg-[#1A1A1A] border border-white/10 font-mono-nums text-[#F8F4E8]"
                 />
-                {currencyCode !== 'USD' && prodPriceUsd > 0 && (
-                  <span className="block text-[10px] text-emerald-400 mt-0.5 font-mono">
-                    ≈ ${convertToUsd(prodPriceUsd, currencyCode).toFixed(2)} USD
-                  </span>
-                )}
+                {currencyCode !== 'USD' && prodPriceUsd > 0 && (() => {
+                  const previewUsd = convertToUsd(prodPriceUsd, currencyCode);
+                  return (
+                    <span className="block text-[10px] text-emerald-400 mt-0.5 font-mono">
+                      ≈ ${previewUsd.toFixed(previewUsd < 1 ? 4 : 2)} USD
+                    </span>
+                  );
+                })()}
               </label>
               <label className="text-[#AAA18E]">
                 Standard Token Cost (VTX)
@@ -1562,11 +1565,14 @@ export function AdminVipControlCenter({
                   onChange={(e) => setProdVipPriceUsd(Number(e.target.value))}
                   className="mt-1 w-full px-3 py-2 rounded-lg bg-[#1A1A1A] border border-white/10 font-mono-nums text-[#F4E2A1]"
                 />
-                {currencyCode !== 'USD' && prodVipPriceUsd > 0 && (
-                  <span className="block text-[10px] text-amber-300 mt-0.5 font-mono">
-                    ≈ ${convertToUsd(prodVipPriceUsd, currencyCode).toFixed(2)} USD
-                  </span>
-                )}
+                {currencyCode !== 'USD' && prodVipPriceUsd > 0 && (() => {
+                  const previewUsd = convertToUsd(prodVipPriceUsd, currencyCode);
+                  return (
+                    <span className="block text-[10px] text-amber-300 mt-0.5 font-mono">
+                      ≈ ${previewUsd.toFixed(previewUsd < 1 ? 4 : 2)} USD
+                    </span>
+                  );
+                })()}
               </label>
               <label className="text-[#AAA18E]">
                 VIP Discount (%)

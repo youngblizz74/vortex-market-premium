@@ -153,6 +153,8 @@
         "licenseConfirmed": { "type": "boolean" },
         "pricingType": { "type": "string", "enum": ["free", "paid", "token"] },
         "priceUsd": { "type": "number" },
+        "localPrice": { "type": "number" },
+        "localCurrency": { "type": "string", "maxLength": 10 },
         "tokenPrice": { "type": "number" },
         "vipAccessTypes": { "type": "array" },
         "vipPriceUsd": { "type": "number" },
@@ -751,6 +753,23 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "name", "billingMonths", "priceUsd", "currency", "description", "features", "createdAt", "updatedAt"]
+    },
+    "MediaAsset": {
+      "title": "MediaAsset",
+      "description": "Uploaded or imported marketplace image artwork persisted across server restarts and environments.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fileName": { "type": "string", "minLength": 6, "maxLength": 140 },
+        "mime": { "type": "string", "enum": ["image/png", "image/jpeg", "image/webp", "image/gif"] },
+        "sizeBytes": { "type": "number" },
+        "dataBase64": { "type": "string", "minLength": 8, "maxLength": 920000 },
+        "uploadedBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sourceUrl": { "type": "string", "maxLength": 1000 },
+        "createdAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "fileName", "mime", "sizeBytes", "dataBase64", "uploadedBy", "createdAtMs", "createdAt"]
     }
   },
   "firestore": {
@@ -771,6 +790,7 @@
     "/apps/{appId}/versions/{versionId}": { "schema": { "$ref": "#/entities/AppVersion" }, "description": "Multi-version APK release history." },
     "/apps/{appId}/reviews/{authorUid}": { "schema": { "$ref": "#/entities/AppReview" }, "description": "User reviews keyed by author UID to prevent duplicates." },
     "/apps/{appId}/reviews/{authorUid}/votes/{voterUid}": { "schema": { "$ref": "#/entities/ReviewVote" }, "description": "Helpful votes keyed by voter UID." },
+    "/mediaAssets/{assetId}": { "schema": { "$ref": "#/entities/MediaAsset" }, "description": "Persistent uploaded or imported app icons, covers, and preview screenshots." },
     "/notifications/{notifId}": { "schema": { "$ref": "#/entities/Notification" }, "description": "User notifications and broadcast announcements." },
     "/reports/{reportId}": { "schema": { "$ref": "#/entities/Report" }, "description": "Abuse, malware, and review reports." },
     "/auditLogs/{logId}": { "schema": { "$ref": "#/entities/AuditLog" }, "description": "Immutable administrative audit logs." },

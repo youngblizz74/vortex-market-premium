@@ -121,7 +121,7 @@ export async function fetchSellerPlans(): Promise<SellerPlan[]> {
 export async function adminSaveSellerPlan(admin: UserPrivate, plan: SellerPlan): Promise<void> {
   try {
     const cleanId = plan.id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
-    const cleanPrice = Number(Math.max(0, Math.min(5000, Number(plan.priceUsd) || 0)).toFixed(2));
+    const cleanPrice = Number(Math.max(0, Math.min(5000, Number(plan.priceUsd) || 0)).toFixed(4));
     const cleanMonths = Math.max(1, Math.min(36, Math.round(Number(plan.billingMonths) || 1)));
     const cleanFeatures = (plan.features || [])
       .map((f) => String(f).trim())

@@ -43,12 +43,72 @@ async function parseJsonSafe<T = Record<string, unknown>>(res: Response): Promis
   }
 }
 
-async function fetchWithAuthRetry(input: string, buildInit: (headers: Record<string, string>) => RequestInit): Promise<Response> {
+function isNetworkFetchError(err: unknown): boolean {
+  if (!(err instanceof TypeError)) return false;
+  const msg = err.message.toLowerCase();
+  return msg.includes('failed to fetch') || msg.includes('networkerror') || msg.includes('load failed');
+}
+
+function isStaticHostingWithoutApi(): boolean {
+  if (typeof window === 'undefined') return false;
+  const host = window.location.hostname.toLowerCase();
+  return host.endsWith('.github.io') || host.endsWith('.pages.dev') || host.endsWith('.netlify.app');
+}
+
+function buildUnreachableApiError(input: string): Error {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return new Error('Hakuna mtandao wa intaneti. Angalia connection yako kisha jaribu tena.');
+  }
+  if (isStaticHostingWithoutApi()) {
+    return new Error(
+      'Upload inahitaji backend server (/api). Tovuti hii ya static (kama GitHub Pages) haina server ya kuhifadhi mafaili — tumia link ya live server.'
+    );
+  }
+  return new Error(
+    `Imeshindwa kuwasiliana na server (${input}). Jaribu ku-refresh ukurasa (session inaweza kuwa imeisha), au hakikisha server ya app iko hewani.`
+  );
+}
+
+async function materializeBlobForUpload(blob: Blob, fileName: string, mimeType?: string): Promise<File> {
+  const bytes = await blob.arrayBuffer();
+  return new File([bytes], fileName, {
+    type: mimeType || blob.type || 'application/octet-stream',
+    lastModified: Date.now(),
+  });
+}
+
+async function fetchWithAuthRetry(
+  input: string,
+  buildInit: (headers: Record<string, string>) => RequestInit
+): Promise<Response> {
   let headers = await authHeaders(false);
-  let res = await fetch(input, buildInit(headers));
+  let res: Response;
+  try {
+    res = await fetch(input, buildInit(headers));
+  } catch (err) {
+    if (!isNetworkFetchError(err)) throw err;
+    await new Promise((r) => setTimeout(r, 650));
+    try {
+      headers = await authHeaders(false);
+      res = await fetch(input, buildInit(headers));
+    } catch (retryErr) {
+      if (isNetworkFetchError(retryErr)) {
+        throw buildUnreachableApiError(input);
+      }
+      throw retryErr;
+    }
+  }
+
   if (res.status === 401 && auth.currentUser) {
     headers = await authHeaders(true);
-    res = await fetch(input, buildInit(headers));
+    try {
+      res = await fetch(input, buildInit(headers));
+    } catch (err) {
+      if (isNetworkFetchError(err)) {
+        throw buildUnreachableApiError(input);
+      }
+      throw err;
+    }
   }
   return res;
 }
@@ -133,7 +193,7 @@ export async function requestUnlockProof(appId: string): Promise<string | null> 
 }
 
 const MAX_APK_UPLOAD_BYTES = 500 * 1024 * 1024;
-const DIRECT_APK_THRESHOLD_BYTES = 4 * 1024 * 1024;
+const DIRECT_APK_THRESHOLD_BYTES = 1 * 1024 * 1024;
 
 export interface PackageScanReport {
   passed: boolean;
@@ -167,12 +227,13 @@ export async function uploadApkFile(
 
   const normalizedName = (file.name || '').trim() || 'package.bin';
 
-  // Fast single-request upload for smaller files (<= 4 MB)
+  // Fast single-request upload for smaller files (<= 1 MB)
   if (file.size <= DIRECT_APK_THRESHOLD_BYTES) {
     onProgress?.(20);
+    const stableFile = await materializeBlobForUpload(file, normalizedName, file.type);
     const res = await fetchWithAuthRetry('/api/apks/upload', (headers) => {
       const form = new FormData();
-      form.append('apk', file, normalizedName);
+      form.append('apk', stableFile, normalizedName);
       return { method: 'POST', headers, body: form };
     });
     const data = await parseJsonSafe<UploadedApkResult>(res);
@@ -205,7 +266,11 @@ export async function uploadApkFile(
   for (let idx = 0; idx < totalChunks; idx += 1) {
     const start = idx * chunkSize;
     const end = Math.min(file.size, start + chunkSize);
-    const blob = file.slice(start, end);
+    const chunkBlob = await materializeBlobForUpload(
+      file.slice(start, end),
+      `chunk-${idx}.bin`,
+      'application/octet-stream'
+    );
 
     let lastErr: Error | null = null;
     for (let attempt = 0; attempt < 3; attempt += 1) {
@@ -214,7 +279,7 @@ export async function uploadApkFile(
           const form = new FormData();
           form.append('uploadId', initData.uploadId);
           form.append('chunkIndex', String(idx));
-          form.append('chunk', blob, `chunk-${idx}.bin`);
+          form.append('chunk', chunkBlob, `chunk-${idx}.bin`);
           return { method: 'POST', headers, body: form };
         });
         const chunkJson = await parseJsonSafe(chunkRes);
@@ -257,9 +322,14 @@ export async function uploadImageAsset(
   kind: UploadImageKind = 'screenshot'
 ): Promise<{ url: string }> {
   const preparedFile = await normalizeImageForUpload(file, kind);
+  const stableFile = await materializeBlobForUpload(
+    preparedFile,
+    preparedFile.name || `${kind}.png`,
+    preparedFile.type || 'image/png'
+  );
   const res = await fetchWithAuthRetry('/api/assets/upload', (headers) => {
     const form = new FormData();
-    form.append('image', preparedFile);
+    form.append('image', stableFile, stableFile.name);
     return { method: 'POST', headers, body: form };
   });
   const data = await parseJsonSafe<{ url: string }>(res);
@@ -289,15 +359,43 @@ export async function listUploadedAssets(): Promise<UploadedAssetItem[]> {
   return Array.isArray(data.items) ? data.items : [];
 }
 
-export async function importImageFromUrl(url: string): Promise<{ url: string; fileName: string; mime: string }> {
+export async function importImageFromUrl(
+  url: string,
+  kind: UploadImageKind = 'screenshot'
+): Promise<{ url: string; fileName: string; mime: string }> {
   const res = await fetchWithAuthRetry('/api/assets/import-url', (headers) => ({
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...headers },
     body: JSON.stringify({ url: url.trim() }),
   }));
-  const data = await parseJsonSafe<{ url: string; fileName: string; mime: string }>(res);
+  const data = await parseJsonSafe<{
+    url: string;
+    fileName: string;
+    mime: string;
+    sizeBytes?: number;
+    persisted?: boolean;
+  }>(res);
   if (!res.ok) {
     throw new Error(data.error || 'Could not fetch image from URL.');
+  }
+  if (!data.persisted || (typeof data.sizeBytes === 'number' && data.sizeBytes > 600_000)) {
+    try {
+      const imgResp = await fetch(data.url);
+      if (imgResp.ok) {
+        const blob = await imgResp.blob();
+        const file = new File([blob], data.fileName || `${kind}.png`, {
+          type: blob.type || data.mime || 'image/png',
+        });
+        const uploaded = await uploadImageAsset(file, kind);
+        return {
+          url: uploaded.url,
+          fileName: uploaded.url.split('/').pop() || data.fileName,
+          mime: data.mime,
+        };
+      }
+    } catch {
+      // Fall back to imported URL if client optimization fails
+    }
   }
   return data;
 }

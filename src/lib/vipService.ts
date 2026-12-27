@@ -1260,7 +1260,7 @@ export async function adminUpdateAppVipConfig(
           : 'free';
     const normalizedPriceUsd =
       normalizedType === 'paid'
-        ? Math.max(0.01, Math.min(999, Number((rawPrice > 0 ? rawPrice : 2.99).toFixed(2))))
+        ? Math.max(0.000001, Math.min(999, Number((rawPrice > 0 ? rawPrice : 2.99).toFixed(6))))
         : 0;
     const normalizedTokenPrice =
       normalizedType === 'token'

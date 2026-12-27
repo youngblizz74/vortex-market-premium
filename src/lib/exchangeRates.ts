@@ -148,7 +148,7 @@ export function convertCurrencyToUsdLive(amountLocal: number, currencyCode: stri
   const safe = Number.isFinite(amountLocal) ? amountLocal : 0;
   const rate = getLiveRateFromUsd(currencyCode);
   if (rate <= 0) return safe;
-  return Number((safe / rate).toFixed(4));
+  return Number((safe / rate).toFixed(6));
 }
 
 export function roundLocalPrice(amountLocal: number, currencyCode: string): number {

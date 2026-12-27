@@ -1,4 +1,6 @@
 import type { AchievementDefinition, AppEntry, AppPricingType } from '../types/marketplace';
+import { formatLocalCurrencyAmount, type CurrencyCode } from './preferences';
+import { roundLocalPrice } from './exchangeRates';
 
 export interface ResolvedPricing {
   type: AppPricingType;
@@ -26,7 +28,7 @@ export function getAppPricing(app: AppEntry): ResolvedPricing {
     return { type: 'token', priceUsd: 0, tokenPrice: tokens, label: `${tokens} Tokens` };
   }
   if (rawPriceUsd > 0 || app.pricingType === 'paid') {
-    const price = rawPriceUsd > 0 ? Math.max(0.01, Number(rawPriceUsd.toFixed(2))) : 2.99;
+    const price = rawPriceUsd > 0 ? Math.max(0.000001, Number(rawPriceUsd.toFixed(6))) : 2.99;
     return { type: 'paid', priceUsd: price, tokenPrice: 0, label: `$${price.toFixed(2)}` };
   }
   if (app.pricingType === 'free') {
@@ -51,6 +53,49 @@ export function getAppPricing(app: AppEntry): ResolvedPricing {
     };
   }
   return { type: 'free', priceUsd: 0, tokenPrice: 0, label: 'Free' };
+}
+
+export function getExactLocalAppPrice(
+  app: AppEntry,
+  displayCurrency: CurrencyCode | string,
+  options?: { discountPct?: number; overrideUsd?: number }
+): number | null {
+  if (
+    !app.localCurrency ||
+    app.localCurrency.toUpperCase() !== displayCurrency.toUpperCase() ||
+    typeof app.localPrice !== 'number' ||
+    !Number.isFinite(app.localPrice) ||
+    app.localPrice <= 0
+  ) {
+    return null;
+  }
+  if (options?.overrideUsd !== undefined) {
+    const baseUsd = Number(app.priceUsd || 0);
+    if (options.overrideUsd <= 0) return 0;
+    if (baseUsd > 0 && Math.abs(options.overrideUsd - baseUsd) > 1e-6) {
+      const ratio = options.overrideUsd / baseUsd;
+      return roundLocalPrice(app.localPrice * ratio, displayCurrency);
+    }
+  }
+  if (options?.discountPct && options.discountPct > 0) {
+    return roundLocalPrice(app.localPrice * (1 - options.discountPct / 100), displayCurrency);
+  }
+  return roundLocalPrice(app.localPrice, displayCurrency);
+}
+
+export function formatAppDisplayPrice(
+  app: AppEntry,
+  displayCurrency: CurrencyCode | string,
+  formatPrice: (usdAmount: number) => string,
+  options?: { discountPct?: number; overrideUsd?: number }
+): string {
+  const exactLocal = getExactLocalAppPrice(app, displayCurrency, options);
+  if (exactLocal !== null) {
+    return formatLocalCurrencyAmount(exactLocal, displayCurrency);
+  }
+  const pricing = getAppPricing(app);
+  const usd = options?.overrideUsd !== undefined ? options.overrideUsd : pricing.priceUsd;
+  return formatPrice(usd);
 }
 
 export function getReferralCode(uid: string): string {

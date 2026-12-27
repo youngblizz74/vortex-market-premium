@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Download, X, Smartphone, Share, Monitor } from 'lucide-react';
+import { Download, X, Smartphone, Share, Monitor, ExternalLink } from 'lucide-react';
 import { openInstallGuideModal, usePWAInstall } from '../lib/pwaInstall';
 
 const DISMISS_DAYS = 7;
@@ -65,17 +65,19 @@ export function GetAppButton({
     <button
       type="button"
       onClick={handleClick}
-      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-[#0D0F13] text-[11px] font-extrabold transition-colors whitespace-nowrap shrink-0 shadow-sm"
+      className="inline-flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-[#0D0F13] text-[11px] font-extrabold transition-colors whitespace-nowrap shrink-0 shadow-sm active:scale-95"
       title={appMode === 'admin' ? 'Install Blizz Admin App' : 'Install Vortex App'}
     >
       <Download className="w-3.5 h-3.5 shrink-0" />
-      <span>Get App</span>
+      <span className="hidden min-[420px]:inline">{isInstallable ? 'Install App' : 'Get App'}</span>
+      <span className="min-[420px]:hidden">{isInstallable ? 'Install' : 'Get'}</span>
     </button>
   );
 }
 
 export function InstallAppBanner({ appMode = 'user' }: InstallAppBannerProps) {
-  const { isInstallable, isInstalled, isIOS, triggerInstall } = usePWAInstall();
+  const { isInstallable, isInstalled, isIOS, isInIframe, isInAppBrowser, triggerInstall } =
+    usePWAInstall();
   const appTitle = appMode === 'admin' ? 'Get Blizz Admin App' : 'Get Vortex Market App';
   const appDescription =
     appMode === 'admin'
@@ -143,13 +145,15 @@ export function InstallAppBanner({ appMode = 'user' }: InstallAppBannerProps) {
 
   if (isInstalled || (!showBanner && !showInstructions)) return null;
 
-  const isInIframe = typeof window !== 'undefined' && window.self !== window.top;
+  const currentUrl = typeof window !== 'undefined' ? window.location.href : '/';
 
   return (
     <>
       {showBanner && (
         <aside
-          className="fixed bottom-4 left-4 right-4 sm:left-auto sm:right-6 sm:max-w-md z-[100] rounded-2xl border border-emerald-500/35 bg-[#13161D]/95 p-4 shadow-2xl backdrop-blur-xl"
+          className={`fixed left-4 right-4 sm:left-auto sm:right-6 sm:max-w-md z-[100] rounded-2xl border border-emerald-500/35 bg-[#13161D]/95 p-4 shadow-2xl backdrop-blur-xl ${
+            appMode === 'user' ? 'bottom-[88px] sm:bottom-6' : 'bottom-4'
+          }`}
           aria-label={appTitle}
         >
           <div className="flex items-start gap-3.5">
@@ -231,9 +235,40 @@ export function InstallAppBanner({ appMode = 'user' }: InstallAppBannerProps) {
             </div>
 
             <div className="mt-4 space-y-3 text-sm text-[#D1D5DB]">
+              {isInstallable && (
+                <button
+                  type="button"
+                  onClick={handleInstall}
+                  className="w-full rounded-2xl bg-emerald-500 hover:bg-emerald-400 px-4 py-3 text-sm font-extrabold text-[#0D0F13] transition-colors flex items-center justify-center gap-2 shadow-lg"
+                >
+                  <Download className="w-4 h-4" />
+                  <span>Install {appMode === 'admin' ? 'Blizz Admin App' : 'Vortex App'} Now</span>
+                </button>
+              )}
+
               {isInIframe && (
+                <div className="rounded-2xl border border-amber-400/30 bg-amber-400/10 p-3 text-xs text-amber-200 leading-relaxed space-y-2">
+                  <p>
+                    Browsers disable direct app installation inside embedded previews (or only show{' '}
+                    <strong>Create shortcut</strong>). Open this page directly in Chrome, Edge, or Safari to get the 1-tap{' '}
+                    <strong>Install</strong> button.
+                  </p>
+                  <a
+                    href={currentUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-amber-400 text-[#0D0F13] px-3 py-1.5 text-xs font-extrabold hover:bg-amber-300 transition-colors"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span>Open Directly in Browser</span>
+                  </a>
+                </div>
+              )}
+
+              {isInAppBrowser && !isInIframe && (
                 <div className="rounded-2xl border border-amber-400/30 bg-amber-400/10 p-3 text-xs text-amber-200 leading-relaxed">
-                  Direct browser installation is disabled inside embedded previews. Open this page directly in Chrome, Edge, or Safari to get the 1-tap <strong>Install</strong> button.
+                  You are inside an in-app browser, which only supports shortcuts. Tap the top-right menu (⋮) and choose{' '}
+                  <strong>Open in Chrome</strong> or <strong>Open in Safari</strong> to install the full app.
                 </div>
               )}
 
@@ -245,8 +280,8 @@ export function InstallAppBanner({ appMode = 'user' }: InstallAppBannerProps) {
                   </p>
                   <p className="mt-1 text-xs text-[#D1D5DB]">
                     Tap the browser menu (<strong className="text-white">⋮</strong>) and choose{' '}
-                    <strong className="text-emerald-300">Install app</strong> or{' '}
-                    <strong className="text-emerald-300">Add to Home screen</strong>.
+                    <strong className="text-emerald-300">Add to Home screen</strong> →{' '}
+                    <strong className="text-emerald-300">Install</strong> (avoid <em>Create shortcut</em> or Incognito tabs).
                   </p>
                 </div>
               )}
@@ -269,7 +304,10 @@ export function InstallAppBanner({ appMode = 'user' }: InstallAppBannerProps) {
                     <span>Desktop · Chrome / Edge</span>
                   </p>
                   <p className="mt-1 text-xs text-[#D1D5DB]">
-                    Click the <strong className="text-emerald-300">Install</strong> icon in the address bar or open browser menu → <strong className="text-emerald-300">Install {appMode === 'admin' ? 'Vortex Admin Console' : 'Vortex Premium Market'}</strong>.
+                    Click the <strong className="text-emerald-300">Install</strong> icon in the address bar or open browser menu →{' '}
+                    <strong className="text-emerald-300">
+                      Cast, save, and share → Install {appMode === 'admin' ? 'Vortex Admin Console' : 'Vortex Premium Market'}
+                    </strong>.
                   </p>
                 </div>
               )}

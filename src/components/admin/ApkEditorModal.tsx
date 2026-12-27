@@ -12,10 +12,11 @@ import {
   Layers,
   CheckCircle2,
   AlertTriangle,
+  FileUp,
   X,
 } from 'lucide-react';
 import type { AppEntry } from '../../types/marketplace';
-import { uploadImageAsset } from '../../lib/api';
+import { uploadApkFile, uploadImageAsset } from '../../lib/api';
 import { INITIAL_CATEGORIES } from '../../data/seedCatalog';
 import {
   CURRENCY_MAP,
@@ -46,6 +47,29 @@ function toValidStatus(status?: string): AppEntry['status'] {
   return 'approved';
 }
 
+function formatEditorError(err: unknown, fallback: string): string {
+  const raw = err instanceof Error ? err.message : typeof err === 'string' ? err : '';
+  if (!raw) return fallback;
+  const trimmed = raw.trim();
+  if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+    try {
+      const parsed = JSON.parse(trimmed) as {
+        error?: unknown;
+        operationType?: unknown;
+        path?: unknown;
+      };
+      const baseMsg = typeof parsed.error === 'string' && parsed.error.trim() ? parsed.error.trim() : fallback;
+      const op = typeof parsed.operationType === 'string' ? parsed.operationType : '';
+      const targetPath = typeof parsed.path === 'string' ? parsed.path : '';
+      const detail = [op, targetPath].filter(Boolean).join(' · ');
+      return detail ? `${baseMsg} (${detail})` : baseMsg;
+    } catch {
+      return trimmed;
+    }
+  }
+  return trimmed;
+}
+
 export function ApkEditorModal({
   app,
   open,
@@ -54,19 +78,42 @@ export function ApkEditorModal({
   onSaveApp,
 }: ApkEditorModalProps) {
   const activeCurrency = CURRENCY_MAP[currencyCode] || CURRENCY_MAP.USD;
-  const toLocalStr = (usd?: number) => {
-    const val = Number(usd || 0);
+  const toLocalStr = (targetApp?: AppEntry | null) => {
+    if (!targetApp) return '0';
+    if (
+      targetApp.localCurrency &&
+      targetApp.localCurrency.toUpperCase() === currencyCode.toUpperCase() &&
+      typeof targetApp.localPrice === 'number' &&
+      targetApp.localPrice > 0
+    ) {
+      return String(roundLocalPrice(targetApp.localPrice, currencyCode));
+    }
+    const val = Number(targetApp.priceUsd || 0);
     if (val <= 0) return '0';
     return String(roundLocalPrice(convertFromUsd(val, currencyCode), currencyCode));
   };
 
   const [title, setTitle] = useState(app?.title || '');
-  const [price, setPrice] = useState(() => toLocalStr(app?.priceUsd));
+  const [price, setPrice] = useState(() => toLocalStr(app));
   const [category, setCategory] = useState(app?.category || 'Tools');
   const [status, setStatus] = useState<AppEntry['status']>(toValidStatus(app?.status));
   const [description, setDescription] = useState(app?.description || '');
   const [version, setVersion] = useState(app?.currentVersion || '1.0.0');
+  const [versionCode, setVersionCode] = useState<number>(app?.currentVersionCode || 1);
+  const [whatsNew, setWhatsNew] = useState(app?.whatsNew || '');
+  const [minAndroid, setMinAndroid] = useState(app?.minAndroid || '8.0+');
   const [featured, setFeatured] = useState(Boolean(app?.featured));
+
+  // New APK build upload state (for pushing an app update)
+  const [uploadingApk, setUploadingApk] = useState(false);
+  const [apkUploadPct, setApkUploadPct] = useState(0);
+  const [apkFileName, setApkFileName] = useState('');
+  const [newApkMeta, setNewApkMeta] = useState<{
+    apkStorageId: string;
+    fileSizeBytes: number;
+    fileSizeLabel: string;
+    sha256: string;
+  } | null>(null);
 
   // Icon state
   const [iconUrl, setIconUrl] = useState(app?.iconUrl || '');
@@ -109,13 +156,29 @@ export function ApkEditorModal({
   React.useEffect(() => {
     if (app) {
       setTitle(app.title || '');
-      const val = Number(app.priceUsd ?? 0);
-      setPrice(val <= 0 ? '0' : String(roundLocalPrice(convertFromUsd(val, currencyCode), currencyCode)));
+      if (
+        app.localCurrency &&
+        app.localCurrency.toUpperCase() === currencyCode.toUpperCase() &&
+        typeof app.localPrice === 'number' &&
+        app.localPrice > 0
+      ) {
+        setPrice(String(roundLocalPrice(app.localPrice, currencyCode)));
+      } else {
+        const val = Number(app.priceUsd ?? 0);
+        setPrice(val <= 0 ? '0' : String(roundLocalPrice(convertFromUsd(val, currencyCode), currencyCode)));
+      }
       setCategory(app.category || 'Tools');
       setStatus(toValidStatus(app.status));
       setDescription(app.description || '');
       setVersion(app.currentVersion || '1.0.0');
+      setVersionCode(app.currentVersionCode || 1);
+      setWhatsNew(app.whatsNew || '');
+      setMinAndroid(app.minAndroid || '8.0+');
       setFeatured(Boolean(app.featured));
+      setUploadingApk(false);
+      setApkUploadPct(0);
+      setApkFileName('');
+      setNewApkMeta(null);
       setIconUrl(app.iconUrl || '');
       setBannerUrl(app.bannerUrl || '');
       setScreenshots(Array.isArray(app.screenshots) ? app.screenshots : []);
@@ -137,7 +200,7 @@ export function ApkEditorModal({
       setIconBroken(false);
       setIconUrl(res.url);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to upload app icon.');
+      setErrorMsg(formatEditorError(err, 'Failed to upload app icon.'));
     } finally {
       setUploadingIcon(false);
       e.target.value = '';
@@ -154,38 +217,89 @@ export function ApkEditorModal({
       setBannerBroken(false);
       setBannerUrl(res.url);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to upload cover/banner.');
+      setErrorMsg(formatEditorError(err, 'Failed to upload cover/banner.'));
     } finally {
       setUploadingBanner(false);
       e.target.value = '';
     }
   };
 
+  const handleApkUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || !app) return;
+    setUploadingApk(true);
+    setApkFileName(file.name);
+    setApkUploadPct(5);
+    setErrorMsg('');
+    try {
+      const res = await uploadApkFile(file, (pct) => setApkUploadPct(pct));
+      setNewApkMeta({
+        apkStorageId: res.storageId,
+        fileSizeBytes: res.fileSizeBytes,
+        fileSizeLabel: res.fileSizeLabel,
+        sha256: res.sha256,
+      });
+      const extracted = res.scanReport?.apkMetadata;
+      if (extracted?.versionName) {
+        setVersion(extracted.versionName);
+      }
+      if (extracted?.minAndroid) {
+        setMinAndroid(extracted.minAndroid);
+      }
+      const baseNextCode = Math.max(1, Number(app.currentVersionCode || 1)) + 1;
+      const extractedCode =
+        typeof extracted?.versionCode === 'number' && extracted.versionCode > 0
+          ? extracted.versionCode
+          : 0;
+      setVersionCode(Math.max(baseNextCode, extractedCode));
+    } catch (err) {
+      setApkFileName('');
+      setNewApkMeta(null);
+      setErrorMsg(formatEditorError(err, 'Failed to upload new APK build.'));
+    } finally {
+      setUploadingApk(false);
+      e.target.value = '';
+    }
+  };
+
   const handleSubmit = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
-    if (uploadingIcon || uploadingBanner) return;
+    if (uploadingIcon || uploadingBanner || uploadingApk) return;
     setSaving(true);
     setErrorMsg('');
     try {
       const numericLocal = Math.max(0, Number(price) || 0);
       const rawUsd = currencyCode === 'USD' ? numericLocal : convertToUsd(numericLocal, currencyCode);
       const canonicalUsd =
-        numericLocal > 0 ? Math.max(0.01, Math.min(999, Number(rawUsd.toFixed(2)))) : 0;
+        numericLocal > 0 ? Math.max(0.000001, Math.min(999, Number(rawUsd.toFixed(6)))) : 0;
       const nextPricingType: AppEntry['pricingType'] =
         canonicalUsd > 0
           ? 'paid'
           : app.pricingType === 'token' && Number(app.tokenPrice || 0) > 0
             ? 'token'
             : 'free';
+      const cleanVer = version.trim() || app.currentVersion;
+      const minNextCode =
+        cleanVer !== app.currentVersion || Boolean(newApkMeta)
+          ? Math.max(1, Number(app.currentVersionCode || 1)) + 1
+          : Math.max(1, Number(app.currentVersionCode || 1));
+      const finalVersionCode = Math.max(minNextCode, Math.round(Number(versionCode) || 1));
+
       await onSaveApp({
         ...app,
         title: title.trim(),
         pricingType: nextPricingType,
         priceUsd: canonicalUsd,
+        localPrice: nextPricingType === 'paid' && numericLocal > 0 ? numericLocal : 0,
+        localCurrency: nextPricingType === 'paid' && numericLocal > 0 ? currencyCode : '',
         category,
         status: toValidStatus(status),
         description: description.trim(),
-        currentVersion: version.trim() || app.currentVersion,
+        whatsNew: whatsNew.trim(),
+        currentVersion: cleanVer,
+        currentVersionCode: finalVersionCode,
+        minAndroid: minAndroid.trim() || app.minAndroid,
+        ...(newApkMeta || {}),
         featured,
         iconUrl: iconUrl.trim(),
         bannerUrl: bannerUrl.trim(),
@@ -197,14 +311,14 @@ export function ApkEditorModal({
         onClose();
       }, 1000);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to save changes. Please retry.');
+      setErrorMsg(formatEditorError(err, 'Failed to save changes. Please retry.'));
     } finally {
       setSaving(false);
     }
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-[#0D0F13] overflow-y-auto flex flex-col text-[#F3F4F6]">
+    <div className="fixed inset-0 z-50 bg-[#0D0F13] overflow-y-auto overflow-x-hidden flex flex-col text-[#F3F4F6]">
       {/* Top Enterprise Full-Page Navigation Header */}
       <header className="sticky top-0 z-40 bg-[#0D0F13]/95 backdrop-blur-md border-b border-white/10">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
@@ -231,42 +345,50 @@ export function ApkEditorModal({
             <button
               type="button"
               onClick={() => handleSubmit()}
-              disabled={saving || uploadingIcon || uploadingBanner}
+              disabled={saving || uploadingIcon || uploadingBanner || uploadingApk}
               className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-[#0D0F13] text-xs font-bold transition-all shadow-lg shadow-emerald-500/20 disabled:opacity-60 whitespace-nowrap"
             >
-              {saving || uploadingIcon || uploadingBanner ? (
+              {saving || uploadingIcon || uploadingBanner || uploadingApk ? (
                 <Loader2 className="w-4 h-4 animate-spin shrink-0" />
               ) : (
                 <Check className="w-4 h-4 shrink-0" />
               )}
-              <span>{saveSuccess ? 'Saved!' : uploadingIcon || uploadingBanner ? 'Uploading...' : 'Save & Publish'}</span>
+              <span>
+                {saveSuccess
+                  ? 'Saved!'
+                  : uploadingApk
+                    ? `Uploading APK (${apkUploadPct}%)...`
+                    : uploadingIcon || uploadingBanner
+                      ? 'Uploading...'
+                      : 'Save & Publish'}
+              </span>
             </button>
           </div>
         </div>
       </header>
 
       {/* Main Full Page Body */}
-      <main className="flex-1 max-w-6xl mx-auto w-full px-4 sm:px-6 py-8 space-y-6">
+      <main className="flex-1 max-w-6xl mx-auto w-full min-w-0 px-4 sm:px-6 py-8 space-y-6 overflow-x-hidden">
         {/* Banner with App ID and quick status info */}
-        <div className="p-4 rounded-2xl bg-[#13161D] border border-white/10 flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
+        <div className="p-4 rounded-2xl bg-[#13161D] border border-white/10 flex flex-wrap items-center justify-between gap-4 min-w-0">
+          <div className="flex items-center gap-3 min-w-0">
             <div className="w-12 h-12 rounded-xl bg-blue-500/15 border border-blue-500/30 flex items-center justify-center text-blue-400 shrink-0">
               <Edit3 className="w-6 h-6" />
             </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h1 className="text-lg font-bold text-white">{app.title}</h1>
-                <span className="px-2 py-0.5 rounded-full bg-yellow-500/10 text-yellow-400 font-mono text-[11px] border border-yellow-500/20">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h1 className="text-lg font-bold text-white truncate">{app.title}</h1>
+                <span className="px-2 py-0.5 rounded-full bg-yellow-500/10 text-yellow-400 font-mono text-[11px] border border-yellow-500/20 max-w-full truncate">
                   ID: {app.id}
                 </span>
               </div>
-              <p className="text-xs text-[#9CA3AF]">
+              <p className="text-xs text-[#9CA3AF] truncate">
                 Developer UID: <span className="text-[#D1D5DB] font-mono">{app.developerId || 'Platform Admin'}</span>
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 shrink-0">
             <span className="text-xs text-[#9CA3AF]">Current State:</span>
             <span
               className={`px-3 py-1 rounded-full text-xs font-bold uppercase tracking-wider ${
@@ -283,9 +405,11 @@ export function ApkEditorModal({
         </div>
 
         {errorMsg && (
-          <div className="p-4 rounded-xl bg-red-500/15 border border-red-500/35 flex items-center gap-3 text-red-300 text-xs font-semibold">
-            <AlertTriangle className="w-4 h-4 shrink-0 text-red-400" />
-            <span>{errorMsg}</span>
+          <div className="w-full max-w-full min-w-0 overflow-hidden p-4 rounded-xl bg-red-500/15 border border-red-500/35 flex items-start gap-3 text-red-300 text-xs font-semibold">
+            <AlertTriangle className="w-4 h-4 shrink-0 text-red-400 mt-0.5" />
+            <div className="min-w-0 flex-1 max-h-36 overflow-y-auto break-words [overflow-wrap:anywhere] leading-relaxed">
+              {errorMsg}
+            </div>
           </div>
         )}
 
@@ -296,9 +420,9 @@ export function ApkEditorModal({
           </div>
         )}
 
-        <form onSubmit={handleSubmit} className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <form onSubmit={handleSubmit} className="grid grid-cols-1 lg:grid-cols-12 gap-6 min-w-0">
           {/* Left Column: Core Fields */}
-          <div className="lg:col-span-7 space-y-6">
+          <div className="lg:col-span-7 space-y-6 min-w-0">
             <div className="p-6 rounded-2xl bg-[#13161D] border border-white/10 space-y-5 shadow-xl">
               <h2 className="text-sm font-bold text-white uppercase tracking-wider flex items-center gap-2">
                 <Tag className="w-4 h-4 text-emerald-400" />
@@ -338,11 +462,14 @@ export function ApkEditorModal({
                         className="w-full pl-12 pr-4 py-3 rounded-xl bg-[#1C2029] border border-white/10 text-white text-sm focus:border-emerald-500 outline-none font-mono"
                       />
                     </div>
-                    {currencyCode !== 'USD' && Number(price) > 0 && (
-                      <p className="text-[10px] text-emerald-400 mt-1 font-mono">
-                        ≈ ${convertToUsd(Number(price) || 0, currencyCode).toFixed(2)} USD stored (auto-converts for every user)
-                      </p>
-                    )}
+                    {currencyCode !== 'USD' && Number(price) > 0 && (() => {
+                      const previewUsd = convertToUsd(Number(price) || 0, currencyCode);
+                      return (
+                        <p className="text-[10px] text-emerald-400 mt-1 font-mono">
+                          ≈ ${previewUsd.toFixed(previewUsd < 1 ? 4 : 2)} USD stored (auto-converts for every user)
+                        </p>
+                      );
+                    })()}
                   </div>
 
                   <div>
@@ -381,11 +508,92 @@ export function ApkEditorModal({
                     <input
                       type="text"
                       value={version}
-                      onChange={(e) => setVersion(e.target.value)}
+                      onChange={(e) => {
+                        const nextVal = e.target.value;
+                        setVersion(nextVal);
+                        if (nextVal.trim() && nextVal.trim() !== (app.currentVersion || '').trim()) {
+                          setVersionCode((prev) =>
+                            Math.max(prev, Math.max(1, Number(app.currentVersionCode || 1)) + 1)
+                          );
+                        }
+                      }}
                       placeholder="e.g. 2.1.0"
                       className="w-full px-4 py-3 rounded-xl bg-[#1C2029] border border-white/10 text-white text-sm focus:border-emerald-500 outline-none font-mono"
                     />
                   </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-semibold text-[#D1D5DB] mb-1.5">
+                      Version Code (Update Trigger)
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      value={versionCode}
+                      onChange={(e) => setVersionCode(Math.max(1, Math.round(Number(e.target.value) || 1)))}
+                      className="w-full px-4 py-3 rounded-xl bg-[#1C2029] border border-white/10 text-white text-sm focus:border-emerald-500 outline-none font-mono"
+                    />
+                    <p className="text-[10px] text-[#9CA3AF] mt-1">
+                      Current build: #{app.currentVersionCode || 1}. Numbers higher than this push updates to user Libraries.
+                    </p>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-[#D1D5DB] mb-1.5">
+                      Minimum Android
+                    </label>
+                    <input
+                      type="text"
+                      value={minAndroid}
+                      onChange={(e) => setMinAndroid(e.target.value)}
+                      placeholder="8.0+"
+                      className="w-full px-4 py-3 rounded-xl bg-[#1C2029] border border-white/10 text-white text-sm focus:border-emerald-500 outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-[#D1D5DB] mb-1.5">
+                    What&apos;s New / Update Notes (Optional)
+                  </label>
+                  <textarea
+                    rows={2}
+                    maxLength={1500}
+                    value={whatsNew}
+                    onChange={(e) => setWhatsNew(e.target.value)}
+                    placeholder="Andika mabadiliko mapya ya update hii (mf. Bug fixes, speed boost, new features)..."
+                    className="w-full px-4 py-3 rounded-xl bg-[#1C2029] border border-white/10 text-white text-sm focus:border-emerald-500 outline-none leading-relaxed"
+                  />
+                </div>
+
+                {/* Push New APK File Update */}
+                <div className="p-4 rounded-xl border-2 border-dashed border-emerald-500/30 bg-emerald-500/[0.04] space-y-2.5">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="flex items-center gap-2">
+                      <FileUp className="w-4 h-4 text-emerald-400 shrink-0" />
+                      <span className="text-xs font-bold text-white">
+                        Upload New APK / Package Build (Push Update)
+                      </span>
+                    </div>
+                    <span className="text-[11px] font-mono text-[#9CA3AF]">
+                      Current: {newApkMeta ? newApkMeta.fileSizeLabel : app.fileSizeLabel}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-[#9CA3AF]">
+                    {uploadingApk
+                      ? `Uploading ${apkFileName} (${apkUploadPct}%)...`
+                      : newApkMeta
+                        ? `New build ready: ${apkFileName} (${newApkMeta.fileSizeLabel}) — Version & Code bumped automatically.`
+                        : 'Pakia APK mpya hapa ili kutuma update moja kwa moja kwa watumiaji wote waliowahi kudownload.'}
+                  </p>
+                  <input
+                    type="file"
+                    onChange={handleApkUpload}
+                    disabled={uploadingApk}
+                    className="text-xs text-[#9CA3AF] file:mr-4 file:py-2 file:px-4 file:rounded-xl file:border-0 file:text-xs file:font-semibold file:bg-emerald-500/15 file:text-emerald-300 hover:file:bg-emerald-500/25"
+                  />
                 </div>
 
                 <div>
@@ -458,7 +666,7 @@ export function ApkEditorModal({
           </div>
 
           {/* Right Column: Visual Assets & Live Preview */}
-          <div className="lg:col-span-5 space-y-6">
+          <div className="lg:col-span-5 space-y-6 min-w-0">
             {/* App Icon Upload / URL */}
             <div className="p-6 rounded-2xl bg-[#13161D] border border-white/10 space-y-4 shadow-xl">
               <div className="flex items-center justify-between">
@@ -521,13 +729,23 @@ export function ApkEditorModal({
               {iconUrl && (
                 <div className="flex items-center justify-between gap-3 p-3 rounded-xl bg-black/30 border border-white/5">
                   <div className="flex items-center gap-3 min-w-0">
-                    <img
-                      src={iconUrl}
-                      alt="Icon Preview"
-                      className="w-14 h-14 rounded-2xl object-cover border border-blue-500/40 shadow-md shrink-0"
-                    />
+                    {iconBroken ? (
+                      <div className="w-14 h-14 rounded-2xl bg-amber-500/15 border border-amber-500/40 flex items-center justify-center text-amber-300 shrink-0">
+                        <AlertTriangle className="w-5 h-5" />
+                      </div>
+                    ) : (
+                      <img
+                        src={iconUrl}
+                        alt="Icon Preview"
+                        referrerPolicy="no-referrer"
+                        onError={() => setIconBroken(true)}
+                        className="w-14 h-14 rounded-2xl object-cover border border-blue-500/40 shadow-md shrink-0"
+                      />
+                    )}
                     <div className="min-w-0">
-                      <p className="text-xs font-bold text-white truncate">Active Icon Preview</p>
+                      <p className="text-xs font-bold text-white truncate">
+                        {iconBroken ? 'Icon haipatikani — upload upya' : 'Active Icon Preview'}
+                      </p>
                       <p className="text-[10px] text-[#9CA3AF] truncate font-mono">{iconUrl}</p>
                     </div>
                   </div>
@@ -604,11 +822,20 @@ export function ApkEditorModal({
 
               {bannerUrl && (
                 <div className="rounded-xl overflow-hidden border border-amber-500/30 bg-black/40">
-                  <img
-                    src={bannerUrl}
-                    alt="Banner Preview"
-                    className="w-full h-32 object-cover"
-                  />
+                  {bannerBroken ? (
+                    <div className="w-full h-32 flex flex-col items-center justify-center gap-1.5 bg-amber-500/10 text-amber-300 text-xs px-4 text-center">
+                      <AlertTriangle className="w-5 h-5" />
+                      <span>Picha ya Cover imepotea — tafadhali upload upya</span>
+                    </div>
+                  ) : (
+                    <img
+                      src={bannerUrl}
+                      alt="Banner Preview"
+                      referrerPolicy="no-referrer"
+                      onError={() => setBannerBroken(true)}
+                      className="w-full h-32 object-cover"
+                    />
+                  )}
                   <div className="p-2.5 flex items-center justify-between text-[11px] text-[#9CA3AF]">
                     <span>Cover Artwork Preview</span>
                     <button
@@ -653,8 +880,8 @@ export function ApkEditorModal({
                       className="relative aspect-[16/10] rounded-xl overflow-hidden bg-black/40 border border-white/10"
                     >
                       {failedShots[shotUrl] ? (
-                        <div className="w-full h-full flex items-center justify-center text-[10px] text-amber-300 px-2 text-center">
-                          Failed to load
+                        <div className="w-full h-full flex items-center justify-center text-[10px] text-amber-300 px-2 text-center bg-amber-500/10">
+                          Haipatikani — upload upya
                         </div>
                       ) : (
                         <img

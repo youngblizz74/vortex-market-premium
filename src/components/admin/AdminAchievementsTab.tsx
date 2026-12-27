@@ -19,6 +19,7 @@ export function AdminAchievementsTab() {
 
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   const handleStartAdd = (tier: 'standard' | 'vip') => {
     setIsAdding(true);
@@ -99,10 +100,10 @@ export function AdminAchievementsTab() {
   };
 
   const handleDelete = (id: string, title: string) => {
-    if (!window.confirm(`Are you sure you want to delete achievement "${title}"?`)) return;
     const updated = achievements.filter((a) => a.id !== id);
     saveStoredAchievements(updated);
     setAchievements(updated);
+    setConfirmDeleteId(null);
     setNotice(`Achievement "${title}" removed.`);
     window.setTimeout(() => setNotice(''), 3000);
   };
@@ -347,24 +348,43 @@ export function AdminAchievementsTab() {
                     </span>
                   </td>
                   <td className="py-3 px-4 text-right">
-                    <div className="flex items-center justify-end gap-2">
-                      <button
-                        type="button"
-                        onClick={() => handleStartEdit(item)}
-                        title="Edit Achievement"
-                        className="p-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-emerald-400 transition-colors"
-                      >
-                        <Edit3 className="w-4 h-4" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleDelete(item.id, item.title)}
-                        title="Delete Achievement"
-                        className="p-1.5 rounded-lg bg-red-500/10 hover:bg-red-500/20 text-red-400 transition-colors"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
+                    {confirmDeleteId === item.id ? (
+                      <div className="flex items-center justify-end gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => handleDelete(item.id, item.title)}
+                          className="px-2.5 py-1 rounded-lg bg-red-500 text-white text-[11px] font-bold hover:bg-red-400"
+                        >
+                          Confirm
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(null)}
+                          className="px-2.5 py-1 rounded-lg bg-white/10 text-white text-[11px] hover:bg-white/15"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="flex items-center justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => handleStartEdit(item)}
+                          title="Edit Achievement"
+                          className="p-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-emerald-400 transition-colors"
+                        >
+                          <Edit3 className="w-4 h-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(item.id)}
+                          title="Delete Achievement"
+                          className="p-1.5 rounded-lg bg-red-500/10 hover:bg-red-500/20 text-red-400 transition-colors"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    )}
                   </td>
                 </tr>
               ))}

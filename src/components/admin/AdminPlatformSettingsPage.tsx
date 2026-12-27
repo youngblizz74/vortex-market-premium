@@ -33,7 +33,7 @@ import {
   subscribeLiveRates,
   type LiveFxSnapshot,
 } from '../../lib/exchangeRates';
-import { fetchNexusWalletBalance } from '../../lib/api';
+import { fetchNexusWalletBalance, fetchStorageStatus } from '../../lib/api';
 import { CustomSelect } from './CustomSelect';
 
 interface AdminPlatformSettingsPageProps {
@@ -151,9 +151,11 @@ export function AdminPlatformSettingsPage({
   const loadIntegrationStatus = React.useCallback(async () => {
     setCheckingIntegrations(true);
     try {
-      const [gwResp, otpResp] = await Promise.all([
+      const [gwResp, otpResp, healthResp, storageResp] = await Promise.all([
         fetch('/api/payments/gateways/status').then((r) => (r.ok ? r.json() : null)).catch(() => null),
         fetch('/api/auth/admin-otp/status').then((r) => (r.ok ? r.json() : null)).catch(() => null),
+        fetch('/api/health').then((r) => (r.ok ? r.json() : null)).catch(() => null),
+        fetchStorageStatus().catch(() => null),
       ]);
       const items: IntegrationCheck[] = [];
       if (gwResp?.gateways) {
@@ -221,6 +223,27 @@ export function AdminPlatformSettingsPage({
           hint: otpLive
             ? 'Real OTP codes deliver directly to admin inbox.'
             : 'Set RESEND_API_KEY or SENDGRID_API_KEY in Secrets.',
+        });
+      }
+      if (healthResp) {
+        const mode = String(healthResp.persistenceMode || 'unknown');
+        items.push({
+          id: 'server_health',
+          label: 'Backend Server & Health',
+          live: healthResp.status === 'ok',
+          badge: healthResp.status === 'ok' ? mode.toUpperCase() : 'DOWN',
+          hint: `Packages: ${Number(healthResp.uploadedPackagesCount ?? healthResp.packagesAvailable ?? 0)} APK(s) · Images: ${Number(healthResp.uploadedAssetsCount ?? 0)} file(s).${mode === 'memory' ? ' (Server cache is in-memory on Starter Tier; app records persist in Firestore.)' : ''}`,
+        });
+      }
+      if (storageResp) {
+        items.push({
+          id: 'storage_vault',
+          label: 'APK & Image Storage Vault',
+          live: storageResp.cloudBucketConfigured,
+          badge: storageResp.cloudBucketConfigured ? 'CLOUD GCS' : 'LOCAL DISK',
+          hint: storageResp.cloudBucketConfigured
+            ? `Bucket ${storageResp.gcsBucketName} · ${storageResp.apkCount} APK(s) (${storageResp.apkTotalLabel}) · ${storageResp.assetCount} image(s) (${storageResp.assetTotalLabel}).`
+            : `${storageResp.apkCount} APK(s) (${storageResp.apkTotalLabel}) · ${storageResp.assetCount} image(s) (${storageResp.assetTotalLabel}) stored on this server disk only. Set GCS_BUCKET_NAME for shared cloud storage.`,
         });
       }
       setIntegrations(items);

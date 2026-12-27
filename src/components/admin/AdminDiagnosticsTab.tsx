@@ -1,7 +1,27 @@
-import React, { useState } from 'react';
-import { Activity, ShieldCheck, AlertCircle, RefreshCw, Send, HardDrive, CheckCircle2, BellRing } from 'lucide-react';
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  Activity,
+  ShieldCheck,
+  AlertCircle,
+  RefreshCw,
+  Send,
+  HardDrive,
+  CheckCircle2,
+  BellRing,
+  Loader2,
+} from 'lucide-react';
 import { db } from '../../lib/firebase';
 import { doc, setDoc, serverTimestamp } from 'firebase/firestore';
+import {
+  fetchEmailProviderStatus,
+  fetchPaymentGatewaysStatus,
+  fetchStorageStatus,
+} from '../../lib/api';
+import {
+  adminFetchUsers,
+  fetchAllAppsForAdmin,
+  fetchCategories,
+} from '../../lib/marketplaceService';
 import type { UserPrivate } from '../../types/marketplace';
 
 interface AdminDiagnosticsTabProps {
@@ -9,17 +29,131 @@ interface AdminDiagnosticsTabProps {
   onRefresh: () => void;
 }
 
+interface DiagnosticCheckItem {
+  id: string;
+  timestamp: string;
+  level: 'ok' | 'warning' | 'error';
+  label: string;
+  message: string;
+}
+
 export function AdminDiagnosticsTab({ adminUser, onRefresh }: AdminDiagnosticsTabProps) {
   const [broadcastTitle, setBroadcastTitle] = useState('');
   const [broadcastMessage, setBroadcastMessage] = useState('');
   const [sendingBroadcast, setSendingBroadcast] = useState(false);
+  const [checkingHealth, setCheckingHealth] = useState(false);
+  const [backingUp, setBackingUp] = useState(false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
+  const [checks, setChecks] = useState<DiagnosticCheckItem[]>([]);
 
-  const [errorLogs, setErrorLogs] = useState<Array<{ id: string; timestamp: string; level: string; message: string }>>([
-    { id: 'err-1', timestamp: new Date(Date.now() - 3600_000).toISOString(), level: 'info', message: 'System healthy. Zero unhandled exceptions in last 24 hours.' },
-    { id: 'err-2', timestamp: new Date(Date.now() - 7200_000).toISOString(), level: 'warning', message: 'Rate limit threshold checked for upload endpoint (normal operation).' },
-  ]);
+  const runLiveDiagnostics = useCallback(async () => {
+    setCheckingHealth(true);
+    setError('');
+    const nowIso = new Date().toISOString();
+    const results: DiagnosticCheckItem[] = [];
+
+    try {
+      const [healthRes, storageRes, gatewaysRes, emailRes] = await Promise.allSettled([
+        fetch('/api/health').then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`)))),
+        fetchStorageStatus(),
+        fetchPaymentGatewaysStatus(),
+        fetchEmailProviderStatus(),
+      ]);
+
+      if (healthRes.status === 'fulfilled') {
+        const h = healthRes.value as {
+          status?: string;
+          packagesAvailable?: number;
+          uploadedPackagesCount?: number;
+          uploadedAssetsCount?: number;
+          persistenceMode?: string;
+        };
+        const mode = h.persistenceMode || 'unknown';
+        results.push({
+          id: 'api-health',
+          timestamp: nowIso,
+          level: h.status === 'ok' ? (mode === 'memory' ? 'warning' : 'ok') : 'error',
+          label: 'Backend Server (/api/health)',
+          message: `Status: ${h.status || 'unknown'} • APKs: ${h.uploadedPackagesCount ?? h.packagesAvailable ?? 0} • Images: ${h.uploadedAssetsCount ?? 0} • Server cache: ${mode}.`,
+        });
+      } else {
+        results.push({
+          id: 'api-health',
+          timestamp: nowIso,
+          level: 'error',
+          label: 'Backend Server (/api/health)',
+          message: `Unreachable: ${healthRes.reason instanceof Error ? healthRes.reason.message : 'Network error'}`,
+        });
+      }
+
+      if (storageRes.status === 'fulfilled') {
+        const s = storageRes.value;
+        results.push({
+          id: 'storage-vault',
+          timestamp: s.checkedAt || nowIso,
+          level: s.cloudBucketConfigured ? 'ok' : 'warning',
+          label: `Storage Vault (${s.backend === 'gcs' ? 'Cloud Bucket' : 'Local Server Disk'})`,
+          message: `${s.apkCount} APK(s) (${s.apkTotalLabel}) • ${s.assetCount} image asset(s) (${s.assetTotalLabel})${s.cloudBucketConfigured ? '' : ' — Local disk only; set GCS_BUCKET_NAME for cross-host persistence.'}`,
+        });
+      } else {
+        results.push({
+          id: 'storage-vault',
+          timestamp: nowIso,
+          level: 'warning',
+          label: 'Storage Vault (/api/storage/status)',
+          message: `Check failed: ${storageRes.reason instanceof Error ? storageRes.reason.message : 'Auth required'}`,
+        });
+      }
+
+      if (gatewaysRes.status === 'fulfilled') {
+        const g = gatewaysRes.value.gateways;
+        results.push({
+          id: 'payments-nexus',
+          timestamp: nowIso,
+          level: g.nexus?.live ? 'ok' : 'error',
+          label: 'Payments & Alerts',
+          message: `Nexus StunPay: ${g.nexus?.live ? 'LIVE' : 'OFF'} • Webhook: ${gatewaysRes.value.webhookConfigured ? 'Verified' : 'Optional'} • WhatsApp: ${g.whatsapp?.live ? `LIVE (${g.whatsapp.mode})` : 'OFF'}.`,
+        });
+      } else {
+        results.push({
+          id: 'payments-nexus',
+          timestamp: nowIso,
+          level: 'warning',
+          label: 'Payments & Alerts',
+          message: 'Could not read payment gateway status.',
+        });
+      }
+
+      if (emailRes.status === 'fulfilled') {
+        results.push({
+          id: 'email-otp',
+          timestamp: nowIso,
+          level: emailRes.value.emailProviderConfigured ? 'ok' : 'warning',
+          label: 'Admin OTP Email Service',
+          message: emailRes.value.emailProviderConfigured
+            ? `Configured via ${emailRes.value.provider.toUpperCase()}.`
+            : 'No email provider configured.',
+        });
+      } else {
+        results.push({
+          id: 'email-otp',
+          timestamp: nowIso,
+          level: 'warning',
+          label: 'Admin OTP Email Service',
+          message: 'Could not verify email provider status.',
+        });
+      }
+
+      setChecks(results);
+    } finally {
+      setCheckingHealth(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void runLiveDiagnostics();
+  }, [runLiveDiagnostics]);
 
   const handleSendVipBroadcast = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -53,25 +187,53 @@ export function AdminDiagnosticsTab({ adminUser, onRefresh }: AdminDiagnosticsTa
     }
   };
 
-  const handleTriggerAutoBackup = () => {
+  const handleTriggerAutoBackup = async () => {
+    setBackingUp(true);
+    setError('');
     try {
+      const [apps, users, categories] = await Promise.all([
+        fetchAllAppsForAdmin(),
+        adminFetchUsers(),
+        fetchCategories(),
+      ]);
       const backupReport = {
         system: 'Vortex Premium Market',
         version: '2.5.0',
-        timestamp: new Date().toISOString(),
-        status: 'Backup generated and secured successfully.',
+        exportedAt: new Date().toISOString(),
+        counts: {
+          apps: apps.length,
+          users: users.length,
+          categories: categories.length,
+        },
+        apps,
+        categories,
+        users: users.map((u) => ({
+          uid: u.uid,
+          email: u.email,
+          role: u.role,
+          displayName: u.displayName,
+        })),
       };
-      const dataStr = 'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(backupReport, null, 2));
+      const dataStr =
+        'data:text/json;charset=utf-8,' +
+        encodeURIComponent(JSON.stringify(backupReport, null, 2));
       const downloadAnchor = document.createElement('a');
       downloadAnchor.setAttribute('href', dataStr);
-      downloadAnchor.setAttribute('download', `vortex_automated_backup_${new Date().toISOString().slice(0, 10)}.json`);
+      downloadAnchor.setAttribute(
+        'download',
+        `vortex_backup_${new Date().toISOString().slice(0, 10)}.json`
+      );
       document.body.appendChild(downloadAnchor);
       downloadAnchor.click();
       downloadAnchor.remove();
-      setNotice('Automated system backup generated & downloaded successfully.');
-      window.setTimeout(() => setNotice(''), 4000);
+      setNotice(
+        `Backup downloaded (${apps.length} apps, ${users.length} users, ${categories.length} categories).`
+      );
+      window.setTimeout(() => setNotice(''), 4500);
     } catch (err) {
-      setError('Backup generation failed.');
+      setError(err instanceof Error ? err.message : 'Backup export failed.');
+    } finally {
+      setBackingUp(false);
     }
   };
 
@@ -84,9 +246,11 @@ export function AdminDiagnosticsTab({ adminUser, onRefresh }: AdminDiagnosticsTa
             <Activity className="w-5 h-5" />
           </div>
           <div>
-            <h2 className="font-display text-xl font-bold text-white">System Diagnostics &amp; VIP Broadcasts</h2>
+            <h2 className="font-display text-xl font-bold text-white">
+              System Diagnostics &amp; VIP Broadcasts
+            </h2>
             <p className="text-xs text-[#9CA3AF]">
-              Monitor system health, error logs, automated weekly backups, and VIP broadcast notifications.
+              Live server health, storage counts, Firestore backups, and VIP broadcast notifications.
             </p>
           </div>
         </div>
@@ -94,11 +258,12 @@ export function AdminDiagnosticsTab({ adminUser, onRefresh }: AdminDiagnosticsTa
         <div className="flex items-center gap-2.5">
           <button
             type="button"
-            onClick={handleTriggerAutoBackup}
-            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/35 text-indigo-300 text-xs font-semibold transition-colors"
+            disabled={backingUp}
+            onClick={() => void handleTriggerAutoBackup()}
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/35 text-indigo-300 text-xs font-semibold transition-colors disabled:opacity-60"
           >
-            <HardDrive className="w-4 h-4" />
-            <span>Trigger Weekly Backup Now</span>
+            {backingUp ? <Loader2 className="w-4 h-4 animate-spin" /> : <HardDrive className="w-4 h-4" />}
+            <span>{backingUp ? 'Exporting...' : 'Export Database Backup'}</span>
           </button>
         </div>
       </div>
@@ -133,7 +298,7 @@ export function AdminDiagnosticsTab({ adminUser, onRefresh }: AdminDiagnosticsTa
                 required
                 value={broadcastTitle}
                 onChange={(e) => setBroadcastTitle(e.target.value)}
-                placeholder="e.g. Exclusive VIP APK Drop 🚀"
+                placeholder="e.g. Exclusive VIP APK Drop"
                 className="w-full mt-1 px-3.5 py-2.5 bg-[#0D0F13] border border-white/10 focus:border-amber-400 rounded-xl text-xs text-white outline-none"
               />
             </label>
@@ -161,32 +326,57 @@ export function AdminDiagnosticsTab({ adminUser, onRefresh }: AdminDiagnosticsTa
           </form>
         </div>
 
-        {/* Error Monitoring & Sentry Log */}
+        {/* Live Server & Storage Checks */}
         <div className="bg-[#13161D] border border-white/10 rounded-2xl p-6 shadow-xl space-y-4">
           <div className="flex items-center justify-between border-b border-white/10 pb-3">
             <div className="flex items-center gap-2.5">
               <ShieldCheck className="w-5 h-5 text-emerald-400" />
-              <h3 className="font-display text-sm font-semibold text-white">Error Monitoring &amp; Sentry Diagnostics</h3>
+              <h3 className="font-display text-sm font-semibold text-white">
+                Live Server &amp; Storage Checks
+              </h3>
             </div>
             <button
               type="button"
-              onClick={onRefresh}
-              className="p-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-[#9CA3AF] hover:text-white"
+              disabled={checkingHealth}
+              onClick={() => {
+                void runLiveDiagnostics();
+                onRefresh();
+              }}
+              className="p-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-[#9CA3AF] hover:text-white disabled:opacity-60"
             >
-              <RefreshCw className="w-4 h-4" />
+              <RefreshCw className={`w-4 h-4 ${checkingHealth ? 'animate-spin' : ''}`} />
             </button>
           </div>
 
-          <div className="space-y-2.5 max-h-[240px] overflow-y-auto no-scrollbar">
-            {errorLogs.map((log) => (
-              <div key={log.id} className="p-3 rounded-xl bg-white/[0.02] border border-white/5 space-y-1">
-                <div className="flex items-center justify-between text-[10px] font-mono text-[#9CA3AF]">
-                  <span className="text-emerald-400 uppercase font-bold">{log.level}</span>
-                  <span>{new Date(log.timestamp).toLocaleTimeString()}</span>
-                </div>
-                <p className="text-xs text-white font-mono">{log.message}</p>
+          <div className="space-y-2.5 max-h-[280px] overflow-y-auto no-scrollbar">
+            {checkingHealth && checks.length === 0 ? (
+              <div className="p-4 rounded-xl bg-white/[0.02] border border-white/5 text-xs text-[#9CA3AF] flex items-center gap-2">
+                <Loader2 className="w-4 h-4 animate-spin text-emerald-400" />
+                <span>Checking live endpoints...</span>
               </div>
-            ))}
+            ) : (
+              checks.map((item) => {
+                const badgeColor =
+                  item.level === 'ok'
+                    ? 'text-emerald-400'
+                    : item.level === 'warning'
+                    ? 'text-amber-300'
+                    : 'text-red-400';
+                return (
+                  <div
+                    key={item.id}
+                    className="p-3 rounded-xl bg-white/[0.02] border border-white/5 space-y-1"
+                  >
+                    <div className="flex items-center justify-between gap-2 text-[10px] font-mono text-[#9CA3AF]">
+                      <span className={`${badgeColor} uppercase font-bold`}>{item.level}</span>
+                      <span>{new Date(item.timestamp).toLocaleTimeString()}</span>
+                    </div>
+                    <p className="text-xs font-semibold text-white">{item.label}</p>
+                    <p className="text-[11px] text-[#9CA3AF] font-mono break-words">{item.message}</p>
+                  </div>
+                );
+              })
+            )}
           </div>
         </div>
       </div>

@@ -3,7 +3,7 @@ import { Coins, Crown, Download, Star } from 'lucide-react';
 import type { AppEntry } from '../types/marketplace';
 import { AppIcon } from './AppIcon';
 import { formatCompactNumber, isSafeUrl } from '../lib/format';
-import { getAppPricing } from '../lib/rewards';
+import { formatAppDisplayPrice, getAppPricing } from '../lib/rewards';
 import { SHOWCASE_VIP_PRESETS } from '../lib/vipEngine';
 import { usePreferences } from '../contexts/PreferencesContext';
 
@@ -27,7 +27,7 @@ export function AppCard({
   onSelect,
   onDownload,
 }: AppCardProps) {
-  const { formatPrice, t } = usePreferences();
+  const { currency, formatPrice, t } = usePreferences();
   const [bannerFailed, setBannerFailed] = useState(false);
 
   useEffect(() => {
@@ -37,23 +37,22 @@ export function AppCard({
   const ratingText = app.ratingCount > 0 ? app.ratingAvg.toFixed(1) : t('home.new');
   const delayStyle = { animationDelay: `${Math.min(index, 10) * 35}ms` };
   const pricing = getAppPricing(app);
-  const priceLabel = pricing.type === 'paid' ? formatPrice(pricing.priceUsd) : pricing.label;
+  const priceLabel =
+    pricing.type === 'paid'
+      ? formatAppDisplayPrice(app, currency, formatPrice, { overrideUsd: pricing.priceUsd })
+      : pricing.label;
   const preset = SHOWCASE_VIP_PRESETS[app.id];
   const vipTypes = app.vipAccessTypes?.length ? app.vipAccessTypes : preset?.vipAccessTypes || [];
   const isVipOnlyTag = vipTypes.includes('vip_only') || vipTypes.includes('vip_token_exclusive');
   const isEarlyTag = vipTypes.includes('vip_early_access');
   const vipDiscPct = app.vipDiscountPct || preset?.vipDiscountPct || 0;
-
-  const renderVipTag = () => {
-    if (!isVipOnlyTag && !isEarlyTag && vipDiscPct <= 0) return null;
-    const text = isVipOnlyTag ? 'VIP' : isEarlyTag ? 'Early' : `-${vipDiscPct}% VIP`;
-    return (
-      <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-[#D4AF37]/15 border border-[#D4AF37]/35 text-[9px] font-bold uppercase tracking-wider text-[#F4E2A1] shrink-0">
-        <Crown className="w-2.5 h-2.5 text-[#D4AF37] shrink-0" />
-        {text}
-      </span>
-    );
-  };
+  const vipLabel = isVipOnlyTag
+    ? 'VIP'
+    : isEarlyTag
+      ? 'Early'
+      : vipDiscPct > 0
+        ? `-${vipDiscPct}% VIP`
+        : '';
 
   const renderPriceBadge = (compactOverlay = false) => {
     if (pricing.type === 'free') return null;
@@ -89,7 +88,7 @@ export function AppCard({
       <article
         style={delayStyle}
         onClick={() => onSelect(app)}
-        className="product-item-enter group flex items-center gap-3.5 py-2.5 px-2.5 -mx-2.5 rounded-2xl hover:bg-white/[0.045] active:scale-[0.99] transition-[background-color,transform] duration-150 cursor-pointer"
+        className="product-item-enter group flex items-center gap-3 py-2.5 px-2.5 -mx-2.5 rounded-2xl hover:bg-white/[0.045] active:scale-[0.99] transition-[background-color,transform] duration-150 cursor-pointer"
       >
         {typeof rank === 'number' && (
           <span className="font-mono-nums text-xs font-medium text-[#9CA3AF] w-5 text-center shrink-0">
@@ -103,31 +102,27 @@ export function AppCard({
           size="md"
           className="!rounded-[16px] app-squircle transition-transform duration-200 group-hover:scale-[1.04]"
         />
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-1.5 min-w-0">
-            <h3 className="text-[14px] font-medium text-[#F3F4F6] truncate group-hover:text-white transition-colors leading-snug">
-              {app.title}
-            </h3>
-            {renderVipTag()}
-            {renderPriceBadge()}
-          </div>
-          <p className="text-[12px] text-[#9CA3AF] truncate mt-0.5">
+        <div className="min-w-0 flex-1 space-y-0.5">
+          <h3 className="text-[14px] font-semibold text-[#F3F4F6] truncate group-hover:text-white transition-colors leading-snug">
+            {app.title}
+          </h3>
+          <p className="text-[12px] text-[#9CA3AF] truncate leading-tight">
             {app.category}
             {app.developerName ? ` · ${app.developerName}` : ''}
+            {vipLabel ? ` · ${vipLabel}` : ''}
           </p>
-          <div className="flex items-center gap-1.5 text-[11px] text-[#9CA3AF] font-mono-nums mt-0.5">
-            <span className="inline-flex items-center gap-0.5 text-[#E5E7EB]">
+          <div className="flex items-center gap-1.5 text-[11px] text-[#9CA3AF] font-mono-nums leading-tight overflow-hidden whitespace-nowrap">
+            <span className="inline-flex items-center gap-0.5 text-[#E5E7EB] shrink-0">
               {ratingText}
               {app.ratingCount > 0 && <Star className="w-2.5 h-2.5 fill-amber-400 text-amber-400" />}
             </span>
-            <span aria-hidden="true">·</span>
-            <span>{app.fileSizeLabel}</span>
-            {app.downloadCount > 0 && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span>{formatCompactNumber(app.downloadCount)}</span>
-              </>
-            )}
+            <span aria-hidden="true" className="shrink-0">·</span>
+            <span className="shrink-0">{app.fileSizeLabel}</span>
+            <span aria-hidden="true" className="shrink-0">·</span>
+            <span className="inline-flex items-center gap-0.5 shrink-0">
+              <Download className="w-2.5 h-2.5" />
+              {formatCompactNumber(app.downloadCount || 0)}
+            </span>
           </div>
         </div>
         <button
@@ -137,7 +132,7 @@ export function AppCard({
             if (pricing.type === 'free') onDownload(app);
             else onSelect(app);
           }}
-          className={`px-4 py-1.5 text-xs font-semibold rounded-full active:scale-95 transition-all duration-150 whitespace-nowrap shrink-0 ${
+          className={`px-3.5 py-1.5 text-xs font-semibold rounded-full active:scale-95 transition-all duration-150 whitespace-nowrap shrink-0 ${
             pricing.type === 'token'
               ? 'text-amber-300 bg-amber-400/12 hover:bg-amber-400 hover:text-[#141004]'
               : pricing.type === 'paid'
@@ -167,7 +162,7 @@ export function AppCard({
             className="!w-full !h-full !rounded-none !border-0 !text-3xl transition-transform duration-300 group-hover:scale-[1.04]"
           />
           {pricing.type !== 'free' && (
-            <div className="absolute top-2 left-2 z-10">{renderPriceBadge(true)}</div>
+            <div className="absolute top-2 left-2 z-10 max-w-[calc(100%-16px)]">{renderPriceBadge(true)}</div>
           )}
           <button
             type="button"
@@ -186,16 +181,19 @@ export function AppCard({
             )}
           </button>
         </div>
-        <h3 className="text-[13px] font-medium text-[#F3F4F6] truncate mt-2.5 group-hover:text-white transition-colors leading-snug">
+        <h3 className="text-[13px] font-medium text-[#F3F4F6] mt-2.5 group-hover:text-white transition-colors leading-[1.3] line-clamp-2 min-h-[2.6em]">
           {app.title}
         </h3>
-        <div className="flex items-center gap-1.5 text-[11px] text-[#9CA3AF] mt-0.5 truncate">
+        <div className="flex items-center gap-1.5 text-[11px] text-[#9CA3AF] mt-1 whitespace-nowrap overflow-hidden leading-tight">
           <span className="inline-flex items-center gap-0.5 text-[#D1D5DB] tabular-nums shrink-0">
             {ratingText}
             {app.ratingCount > 0 && <Star className="w-2.5 h-2.5 fill-amber-400 text-amber-400" />}
           </span>
-          <span aria-hidden="true">·</span>
-          <span className="font-mono-nums truncate">{app.fileSizeLabel}</span>
+          <span aria-hidden="true" className="shrink-0">·</span>
+          <span className="inline-flex items-center gap-0.5 font-mono-nums truncate">
+            <Download className="w-2.5 h-2.5 shrink-0" />
+            {formatCompactNumber(app.downloadCount || 0)}
+          </span>
         </div>
       </article>
     );
@@ -234,15 +232,23 @@ export function AppCard({
             size="sm"
             className="!w-11 !h-11 !rounded-[13px] app-squircle"
           />
-          <div className="min-w-0 flex-1">
-            <h3 className="text-[14px] font-medium text-[#F3F4F6] truncate group-hover:text-white transition-colors">
+          <div className="min-w-0 flex-1 space-y-0.5">
+            <h3 className="text-[14px] font-semibold text-[#F3F4F6] truncate group-hover:text-white transition-colors leading-snug">
               {app.title}
             </h3>
-            <p className="text-[11px] text-[#9CA3AF] truncate mt-0.5">
-              {app.category} ·{' '}
-              <span className="text-[#D1D5DB] tabular-nums">{ratingText}</span> ·{' '}
-              <span className="font-mono-nums">{app.fileSizeLabel}</span>
-            </p>
+            <div className="text-[11.5px] text-[#9CA3AF] flex items-center gap-1.5 min-w-0 overflow-hidden leading-tight">
+              <span className="truncate min-w-0">{app.category}</span>
+              <span aria-hidden="true" className="shrink-0">·</span>
+              <span className="inline-flex items-center gap-0.5 text-[#D1D5DB] tabular-nums shrink-0">
+                {ratingText}
+                {app.ratingCount > 0 && <Star className="w-2.5 h-2.5 fill-amber-400 text-amber-400" />}
+              </span>
+              <span aria-hidden="true" className="shrink-0">·</span>
+              <span className="inline-flex items-center gap-0.5 font-mono-nums shrink-0">
+                <Download className="w-2.5 h-2.5" />
+                {formatCompactNumber(app.downloadCount || 0)}
+              </span>
+            </div>
           </div>
           <button
             type="button"
@@ -251,7 +257,7 @@ export function AppCard({
               if (pricing.type === 'free') onDownload(app);
               else onSelect(app);
             }}
-            className={`px-4 py-1.5 text-xs font-semibold rounded-full active:scale-95 transition-all duration-150 whitespace-nowrap shrink-0 ${
+            className={`px-3.5 py-1.5 text-xs font-semibold rounded-full active:scale-95 transition-all duration-150 whitespace-nowrap shrink-0 ${
               pricing.type === 'token'
                 ? 'text-[#141004] bg-amber-400 hover:bg-amber-300'
                 : pricing.type === 'paid'
@@ -280,24 +286,30 @@ export function AppCard({
           size="md"
           className="!rounded-[16px] app-squircle"
         />
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-1.5 min-w-0">
-            <h3 className="text-[15px] font-medium text-[#F3F4F6] truncate group-hover:text-white transition-colors">
-              {app.title}
-            </h3>
-            {renderVipTag()}
-            {renderPriceBadge()}
-          </div>
-          <p className="text-xs text-[#9CA3AF] truncate mt-0.5">{app.developerName}</p>
-          <div className="flex items-center gap-1.5 text-[11px] text-[#9CA3AF] mt-1 font-mono-nums">
-            <span className="inline-flex items-center gap-0.5 text-[#D1D5DB]">
+        <div className="min-w-0 flex-1 space-y-0.5">
+          <h3 className="text-[15px] font-semibold text-[#F3F4F6] truncate group-hover:text-white transition-colors leading-snug">
+            {app.title}
+          </h3>
+          <p className="text-xs text-[#9CA3AF] truncate leading-tight flex items-center gap-1">
+            <span className="truncate">{app.developerName}</span>
+            {vipLabel && (
+              <span className="inline-flex items-center gap-0.5 text-[#F4E2A1] font-medium shrink-0">
+                · <Crown className="w-2.5 h-2.5 text-[#D4AF37]" /> {vipLabel}
+              </span>
+            )}
+          </p>
+          <div className="flex items-center gap-1.5 text-[11px] text-[#9CA3AF] font-mono-nums whitespace-nowrap overflow-hidden leading-tight">
+            <span className="inline-flex items-center gap-0.5 text-[#D1D5DB] shrink-0">
               {ratingText}
               {app.ratingCount > 0 && <Star className="w-2.5 h-2.5 fill-amber-400 text-amber-400" />}
             </span>
-            <span aria-hidden="true">·</span>
-            <span>{app.fileSizeLabel}</span>
-            <span aria-hidden="true">·</span>
-            <span>v{app.currentVersion}</span>
+            <span aria-hidden="true" className="shrink-0">·</span>
+            <span className="inline-flex items-center gap-0.5 shrink-0">
+              <Download className="w-2.5 h-2.5" />
+              {formatCompactNumber(app.downloadCount || 0)}
+            </span>
+            <span aria-hidden="true" className="shrink-0">·</span>
+            <span className="truncate">{app.fileSizeLabel}</span>
           </div>
         </div>
         <button
@@ -307,7 +319,7 @@ export function AppCard({
             if (pricing.type === 'free') onDownload(app);
             else onSelect(app);
           }}
-          className={`px-4 py-1.5 text-xs font-semibold rounded-full active:scale-95 transition-all duration-150 whitespace-nowrap shrink-0 ${
+          className={`px-3.5 py-1.5 text-xs font-semibold rounded-full active:scale-95 transition-all duration-150 whitespace-nowrap shrink-0 ${
             pricing.type === 'token'
               ? 'text-amber-300 bg-amber-400/12 hover:bg-amber-400 hover:text-[#141004]'
               : pricing.type === 'paid'
@@ -318,7 +330,7 @@ export function AppCard({
           {pricing.type === 'token' ? `${pricing.tokenPrice} Tkn` : pricing.type === 'paid' ? priceLabel : t('home.install')}
         </button>
       </div>
-      <p className="text-xs text-[#9CA3AF] leading-relaxed mt-3 line-clamp-2">
+      <p className="text-xs text-[#9CA3AF] leading-relaxed mt-3 line-clamp-2 min-h-[2.45rem]">
         {app.shortDescription}
       </p>
     </article>

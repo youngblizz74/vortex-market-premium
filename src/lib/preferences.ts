@@ -183,10 +183,10 @@ export function isLanguageCode(value: string | null | undefined): value is Langu
   return Boolean(value && value in LANGUAGE_MAP);
 }
 
-export function formatCurrencyAmount(usdAmount: number, currencyCode: CurrencyCode): string {
-  const opt = CURRENCY_MAP[currencyCode] || CURRENCY_MAP.USD;
-  const converted = convertUsdToCurrencyLive(usdAmount, opt.code);
-  const formattedNumber = converted.toLocaleString(undefined, {
+export function formatLocalCurrencyAmount(localAmount: number, currencyCode: CurrencyCode | string): string {
+  const opt = CURRENCY_MAP[currencyCode as CurrencyCode] || CURRENCY_MAP.USD;
+  const safe = Number.isFinite(localAmount) ? localAmount : 0;
+  const formattedNumber = safe.toLocaleString(undefined, {
     minimumFractionDigits: opt.decimals,
     maximumFractionDigits: opt.decimals,
   });
@@ -195,4 +195,10 @@ export function formatCurrencyAmount(usdAmount: number, currencyCode: CurrencyCo
     return `${opt.symbol} ${formattedNumber}`;
   }
   return `${opt.symbol}${formattedNumber}`;
+}
+
+export function formatCurrencyAmount(usdAmount: number, currencyCode: CurrencyCode): string {
+  const opt = CURRENCY_MAP[currencyCode] || CURRENCY_MAP.USD;
+  const converted = convertUsdToCurrencyLive(usdAmount, opt.code);
+  return formatLocalCurrencyAmount(converted, opt.code);
 }

@@ -108,9 +108,12 @@ export function ImagePickerSheet({
   if (!open || typeof document === 'undefined') return null;
 
   const handleFilesPicked = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const fileList = Array.from(e.target.files || []);
-    e.target.value = '';
-    if (!fileList.length) return;
+    const input = e.target;
+    const fileList = Array.from(input.files || []);
+    if (!fileList.length) {
+      input.value = '';
+      return;
+    }
 
     const filesToUpload = multiple
       ? fileList.slice(0, Math.max(1, remainingSlots))
@@ -141,6 +144,7 @@ export function ImagePickerSheet({
     } finally {
       setUploading(false);
       setUploadProgressText('');
+      input.value = '';
     }
   };
 
@@ -172,7 +176,7 @@ export function ImagePickerSheet({
     setImportedPreviewUrl('');
     setPreviewFailed(false);
     try {
-      const res = await importImageFromUrl(cleaned);
+      const res = await importImageFromUrl(cleaned, kind);
       setImportedPreviewUrl(res.url);
       setGalleryItems((prev) => [
         { url: res.url, fileName: res.fileName, mime: res.mime, sizeBytes: 0, createdAtMs: Date.now() },

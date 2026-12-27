@@ -62,6 +62,7 @@ export default defineConfig(() => {
       watch: null,
     },
     build: {
+      sourcemap: false,
       rollupOptions: {
         input: {
           main: path.resolve(__dirname, 'index.html'),

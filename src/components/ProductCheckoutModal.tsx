@@ -11,6 +11,7 @@ import type {
 } from '../types/marketplace';
 import { resolveAppVipAccess } from '../lib/vipEngine';
 import { resolvePaymentMethods } from '../lib/paymentMethods';
+import { formatAppDisplayPrice } from '../lib/rewards';
 import { usePreferences } from '../contexts/PreferencesContext';
 import {
   SubscriptionBentoShell,
@@ -91,6 +92,8 @@ export function ProductCheckoutModal({
   const isBundle = Boolean(bundledApps && bundledApps.length > 1);
   const finalUsd = vipRes.finalPriceUsd;
   const listUsd = vipRes.listPriceUsd;
+  const checkoutFormatPrice = (usd: number) =>
+    formatAppDisplayPrice(app, currency, formatPrice, { overrideUsd: usd });
 
   const summaryOptions: SubscriptionBentoPlanOption[] = useMemo(() => {
     const items: SubscriptionBentoPlanOption[] = [
@@ -101,8 +104,8 @@ export function ProductCheckoutModal({
         priceUsd: finalUsd,
         sublabel:
           vipRes.discountPct > 0
-            ? `Saved ${vipRes.discountPct}% VIP (${formatPrice(vipRes.discountUsd)})`
-            : `List ${formatPrice(listUsd)}`,
+            ? `Saved ${vipRes.discountPct}% VIP (${checkoutFormatPrice(vipRes.discountUsd)})`
+            : `List ${checkoutFormatPrice(listUsd)}`,
         barColor: '#22C55E',
         barFlex: 2.2,
       },
@@ -113,13 +116,13 @@ export function ProductCheckoutModal({
         label: 'List',
         fullLabel: 'Standard price',
         priceUsd: finalUsd,
-        sublabel: `Regular ${formatPrice(listUsd)} · You save ${formatPrice(vipRes.discountUsd)}`,
+        sublabel: `Regular ${checkoutFormatPrice(listUsd)} · You save ${checkoutFormatPrice(vipRes.discountUsd)}`,
         barColor: '#7C3AED',
         barFlex: 1.4,
       });
     }
     return items;
-  }, [app.title, bundledApps, finalUsd, formatPrice, isBundle, listUsd, vipRes.discountPct, vipRes.discountUsd]);
+  }, [app, bundledApps, currency, finalUsd, formatPrice, isBundle, listUsd, vipRes.discountPct, vipRes.discountUsd]);
 
   const [selectedOptionId, setSelectedOptionId] = useState('total');
 
@@ -134,10 +137,10 @@ export function ProductCheckoutModal({
       'Instant unlock synced to your Vortex account',
     ];
     if (vipRes.discountPct > 0) {
-      list.unshift(`VIP discount applied: -${vipRes.discountPct}% (${formatPrice(vipRes.discountUsd)} saved)`);
+      list.unshift(`VIP discount applied: -${vipRes.discountPct}% (${checkoutFormatPrice(vipRes.discountUsd)} saved)`);
     }
     return list;
-  }, [app, bundledApps, formatPrice, isBundle, vipRes.discountPct, vipRes.discountUsd]);
+  }, [app, bundledApps, currency, formatPrice, isBundle, vipRes.discountPct, vipRes.discountUsd]);
 
   const handleSubmit = async (e: React.FormEvent, paymentMeta?: BentoVerifiedPaymentMeta) => {
     e.preventDefault();
@@ -216,7 +219,7 @@ export function ProductCheckoutModal({
         else onClose();
       }}
       displayCurrency={currency}
-      formatPrice={formatPrice}
+      formatPrice={checkoutFormatPrice}
       planCurrency="USD"
     />
   );

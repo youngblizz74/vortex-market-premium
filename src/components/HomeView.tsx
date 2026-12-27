@@ -14,7 +14,7 @@ import { HERO_BANNER } from '../data/seedCatalog';
 import { AppCard } from './AppCard';
 import { AppIcon } from './AppIcon';
 import { HomeAdsCard } from './HomeAdsCard';
-import { formatDate, isSafeUrl } from '../lib/format';
+import { formatCompactNumber, formatDate, isSafeUrl } from '../lib/format';
 import { usePreferences } from '../contexts/PreferencesContext';
 
 interface HomeViewProps {
@@ -301,7 +301,8 @@ export function HomeView({
                     {currentSlide.title}
                   </h1>
                   <p className="text-xs text-[#D1D5DB] truncate mt-0.5">
-                    {currentSlide.developerName} · {currentSlide.fileSizeLabel}
+                    {currentSlide.developerName} · {currentSlide.fileSizeLabel} ·{' '}
+                    {formatCompactNumber(currentSlide.downloadCount || 0)} downloads
                   </p>
                 </div>
               </div>
@@ -382,7 +383,7 @@ export function HomeView({
               {t('home.seeAll')}
             </button>
           </div>
-          <div className="grid grid-flow-col auto-cols-[106px] sm:auto-cols-[120px] lg:auto-cols-auto lg:grid-flow-row lg:grid-cols-6 gap-4 sm:gap-5 overflow-x-auto no-scrollbar pb-1">
+          <div className="grid grid-flow-col auto-cols-[118px] sm:auto-cols-[132px] lg:auto-cols-auto lg:grid-flow-row lg:grid-cols-6 gap-4 sm:gap-5 overflow-x-auto no-scrollbar pb-1">
             {recommendedTiles.map((app, i) => (
               <AppCard
                 key={app.id}
@@ -518,7 +519,7 @@ export function HomeView({
           <h2 className="text-lg sm:text-xl font-semibold text-[#F3F4F6]">
             {t('home.staffPicks')}
           </h2>
-          <div className="grid grid-flow-col auto-cols-[106px] sm:auto-cols-[120px] lg:auto-cols-auto lg:grid-flow-row lg:grid-cols-6 gap-4 sm:gap-5 overflow-x-auto no-scrollbar pb-1">
+          <div className="grid grid-flow-col auto-cols-[118px] sm:auto-cols-[132px] lg:auto-cols-auto lg:grid-flow-row lg:grid-cols-6 gap-4 sm:gap-5 overflow-x-auto no-scrollbar pb-1">
             {editorsChoice.map((app, i) => (
               <AppCard
                 key={app.id}
@@ -556,7 +557,7 @@ export function HomeView({
                 onClick={() => onSelectApp(app)}
                 className="product-item-enter py-4 px-2 -mx-2 rounded-xl hover:bg-white/[0.03] active:scale-[0.995] transition-all cursor-pointer flex flex-col sm:flex-row sm:items-center justify-between gap-3"
               >
-                <div className="flex items-start gap-3.5 min-w-0">
+                <div className="flex items-start gap-3.5 min-w-0 flex-1">
                   <AppIcon
                     appId={app.id}
                     title={app.title}
@@ -564,7 +565,7 @@ export function HomeView({
                     size="sm"
                     className="!w-11 !h-11 !rounded-[13px] app-squircle"
                   />
-                  <div className="min-w-0">
+                  <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-baseline gap-2">
                       <h3 className="text-sm font-semibold text-[#F3F4F6]">{app.title}</h3>
                       <span className="font-mono-nums text-[11px] text-[#9CA3AF]">

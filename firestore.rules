@@ -22,7 +22,7 @@ service cloud.firestore {
     }
 
     function isValidId(id) {
-      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_-]+$');
     }
 
     function incoming() {
@@ -35,7 +35,7 @@ service cloud.firestore {
 
     function isAdmin() {
       return isSignedIn() && (
-        request.auth.token.email == 'youngblizz74@gmail.com' ||
+        ('email' in request.auth.token && request.auth.token.email is string && request.auth.token.email.lower() == 'youngblizz74@gmail.com') ||
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
     }
@@ -75,10 +75,7 @@ service cloud.firestore {
     function isValidUrlOrEmpty(val) {
       return val is string && val.size() <= 500 && (
         val.size() == 0 ||
-        val.matches('^https://.*') ||
-        val.matches('^http://.*') ||
-        val.matches('^/src/assets/.*') ||
-        val.matches('^/api/assets/.*')
+        val.matches('^(https?://|/src/assets/|/api/assets/).*')
       );
     }
 
@@ -165,7 +162,7 @@ service cloud.firestore {
           'iconUrl', 'bannerUrl', 'screenshots',
           'currentVersion', 'currentVersionCode', 'fileSizeBytes', 'fileSizeLabel',
           'minAndroid', 'sha256', 'apkStorageId', 'downloadCount', 'ratingAvg', 'ratingCount',
-          'licenseConfirmed', 'pricingType', 'priceUsd', 'tokenPrice',
+          'licenseConfirmed', 'pricingType', 'priceUsd', 'localPrice', 'localCurrency', 'tokenPrice',
           'vipAccessTypes', 'vipPriceUsd', 'vipDiscountPct', 'vipTiers', 'vipTokenPrice',
           'earlyAccessStartAt', 'earlyAccessTiers', 'publicReleaseAt', 'purchaseLimitPerUser',
           'vipCollection', 'isVipBundle', 'bundledAppIds',
@@ -208,6 +205,8 @@ service cloud.firestore {
         && data.licenseConfirmed == true
         && (!( 'pricingType' in data) || data.pricingType in ['free', 'paid', 'token'])
         && (!( 'priceUsd' in data) || (data.priceUsd is number && data.priceUsd >= 0 && data.priceUsd <= 999))
+        && (!( 'localPrice' in data) || (data.localPrice is number && data.localPrice >= 0 && data.localPrice <= 100000000))
+        && isOptStr(data, 'localCurrency', 10)
         && (!( 'tokenPrice' in data) || (data.tokenPrice is number && data.tokenPrice >= 0 && data.tokenPrice <= 100000))
         && (!( 'vipAccessTypes' in data) || isStringList(data.vipAccessTypes, 10))
         && (!( 'vipPriceUsd' in data) || (data.vipPriceUsd is number && data.vipPriceUsd >= 0 && data.vipPriceUsd <= 999))
@@ -958,12 +957,24 @@ service cloud.firestore {
       allow get: if isAdmin() || (resource != null && (existing().status == 'approved' || (isSignedIn() && isNotDeleted() && existing().developerOwnerUid == request.auth.uid)));
       allow list: if resource.data.status == 'approved' || isAdmin() || (isSignedIn() && resource.data.developerOwnerUid == request.auth.uid);
       allow create: if isSignedIn() && isValidId(appId)
-        && isValidAppEntry(incoming(), appId)
         && hasConsistentAppPricing(incoming())
         && (
-          isAdmin() ||
           (
-            isNotDeleted()
+            isAdmin()
+            && incoming().id == appId
+            && isStr(incoming().title, 2, 80)
+            && isValidId(incoming().developerOwnerUid)
+            && incoming().status in ['pending', 'approved', 'rejected', 'suspended']
+            && (!( 'iconUrl' in incoming()) || isValidUrlOrEmpty(incoming().iconUrl))
+            && (!( 'bannerUrl' in incoming()) || isValidUrlOrEmpty(incoming().bannerUrl))
+            && incoming().createdAt is timestamp
+            && incoming().updatedAt is timestamp
+          ) ||
+          (
+            isValidAppEntry(incoming(), appId)
+            && incoming().createdAt == request.time
+            && incoming().updatedAt == request.time
+            && isNotDeleted()
             && incoming().developerOwnerUid == request.auth.uid
             && incoming().status == 'pending'
             && incoming().featured == false
@@ -975,50 +986,64 @@ service cloud.firestore {
             && hasActiveSellerSub()
             && exists(/databases/$(database)/documents/developers/$(incoming().developerId))
           )
-        )
-        && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
+        );
       allow update: if isValidId(appId)
-        && isValidAppEntry(incoming(), appId)
-        && (!incoming().diff(existing()).affectedKeys().hasAny(['pricingType', 'priceUsd', 'tokenPrice']) || hasConsistentAppPricing(incoming()))
         && incoming().id == existing().id
         && incoming().createdAt == existing().createdAt
+        && (!incoming().diff(existing()).affectedKeys().hasAny(['pricingType', 'priceUsd', 'tokenPrice', 'localPrice', 'localCurrency']) || hasConsistentAppPricing(incoming()))
         && (
-          isAdmin() ||
           (
-            isSignedIn()
-            && isNotDeleted()
-            && existing().developerOwnerUid == request.auth.uid
-            && incoming().developerOwnerUid == existing().developerOwnerUid
-            && incoming().featured == existing().featured
-            && incoming().editorsChoice == existing().editorsChoice
-            && incoming().trending == existing().trending
-            && incoming().downloadCount == existing().downloadCount
-            && incoming().ratingAvg == existing().ratingAvg
-            && incoming().ratingCount == existing().ratingCount
-            && incoming().status in ['pending', existing().status]
-            && incoming().updatedAt == request.time
-            && incoming().diff(existing()).affectedKeys().hasOnly([
-              'title', 'category', 'shortDescription', 'description', 'whatsNew',
-              'features', 'permissions', 'tags', 'iconUrl', 'bannerUrl', 'screenshots',
-              'currentVersion', 'currentVersionCode', 'fileSizeBytes', 'fileSizeLabel',
-              'minAndroid', 'sha256', 'apkStorageId', 'pricingType', 'priceUsd', 'tokenPrice',
-              'status', 'updatedAt'
-            ])
+            isAdmin()
+            && isStr(incoming().title, 2, 80)
+            && isValidId(incoming().developerOwnerUid)
+            && incoming().status in ['pending', 'approved', 'rejected', 'suspended']
+            && (!( 'iconUrl' in incoming()) || isValidUrlOrEmpty(incoming().iconUrl))
+            && (!( 'bannerUrl' in incoming()) || isValidUrlOrEmpty(incoming().bannerUrl))
+            && (!( 'priceUsd' in incoming()) || (incoming().priceUsd is number && incoming().priceUsd >= 0 && incoming().priceUsd <= 999))
+            && (!( 'localPrice' in incoming()) || (incoming().localPrice is number && incoming().localPrice >= 0 && incoming().localPrice <= 100000000))
+            && isOptStr(incoming(), 'localCurrency', 10)
+            && (!( 'tokenPrice' in incoming()) || (incoming().tokenPrice is number && incoming().tokenPrice >= 0 && incoming().tokenPrice <= 100000))
+            && incoming().updatedAt is timestamp
           ) ||
           (
-            existing().status == 'approved'
-            && incoming().downloadCount == existing().downloadCount + 1
-            && incoming().diff(existing()).affectedKeys().hasOnly(['downloadCount'])
-          ) ||
-          (
-            isSignedIn()
-            && isNotDeleted()
-            && existing().status == 'approved'
-            && incoming().ratingCount is number
-            && incoming().ratingCount >= existing().ratingCount
-            && incoming().ratingCount <= existing().ratingCount + 1
-            && incoming().diff(existing()).affectedKeys().hasOnly(['ratingAvg', 'ratingCount'])
+            isValidAppEntry(incoming(), appId)
+            && (
+              (
+                isSignedIn()
+                && isNotDeleted()
+                && existing().developerOwnerUid == request.auth.uid
+                && incoming().developerOwnerUid == existing().developerOwnerUid
+                && incoming().featured == existing().featured
+                && incoming().editorsChoice == existing().editorsChoice
+                && incoming().trending == existing().trending
+                && incoming().downloadCount == existing().downloadCount
+                && incoming().ratingAvg == existing().ratingAvg
+                && incoming().ratingCount == existing().ratingCount
+                && incoming().status in ['pending', existing().status]
+                && incoming().updatedAt == request.time
+                && incoming().diff(existing()).affectedKeys().hasOnly([
+                  'title', 'category', 'shortDescription', 'description', 'whatsNew',
+                  'features', 'permissions', 'tags', 'iconUrl', 'bannerUrl', 'screenshots',
+                  'currentVersion', 'currentVersionCode', 'fileSizeBytes', 'fileSizeLabel',
+                  'minAndroid', 'sha256', 'apkStorageId', 'pricingType', 'priceUsd', 'localPrice', 'localCurrency', 'tokenPrice',
+                  'status', 'updatedAt'
+                ])
+              ) ||
+              (
+                existing().status == 'approved'
+                && incoming().downloadCount == existing().downloadCount + 1
+                && incoming().diff(existing()).affectedKeys().hasOnly(['downloadCount'])
+              ) ||
+              (
+                isSignedIn()
+                && isNotDeleted()
+                && existing().status == 'approved'
+                && incoming().ratingCount is number
+                && incoming().ratingCount >= existing().ratingCount
+                && incoming().ratingCount <= existing().ratingCount + 1
+                && incoming().diff(existing()).affectedKeys().hasOnly(['ratingAvg', 'ratingCount'])
+              )
+            )
           )
         );
       allow delete: if isAdmin() || (isSignedIn() && isNotDeleted() && existing().developerOwnerUid == request.auth.uid && existing().status != 'approved');
@@ -1539,6 +1564,40 @@ service cloud.firestore {
         && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminNote', 'resolvedAt'])
         && incoming().status in ['approved', 'rejected'];
       allow delete: if false;
+    }
+
+    function isValidMediaAsset(data, assetId) {
+      return data.keys().hasAll(['id', 'fileName', 'mime', 'sizeBytes', 'dataBase64', 'uploadedBy', 'createdAtMs', 'createdAt'])
+        && data.keys().hasOnly(['id', 'fileName', 'mime', 'sizeBytes', 'dataBase64', 'uploadedBy', 'sourceUrl', 'createdAtMs', 'createdAt'])
+        && data.id == assetId
+        && data.fileName is string
+        && data.fileName.size() >= 6
+        && data.fileName.size() <= 140
+        && data.fileName.matches('^asset-[a-zA-Z0-9_-]+\\.(png|jpg|jpeg|webp|gif)$')
+        && data.mime in ['image/png', 'image/jpeg', 'image/webp', 'image/gif']
+        && data.sizeBytes is number
+        && data.sizeBytes > 0
+        && data.sizeBytes <= 680000
+        && data.dataBase64 is string
+        && data.dataBase64.size() >= 8
+        && data.dataBase64.size() <= 920000
+        && isValidId(data.uploadedBy)
+        && isOptStr(data, 'sourceUrl', 1000)
+        && data.createdAtMs is number
+        && data.createdAtMs > 0
+        && data.createdAt is timestamp;
+    }
+
+    // Persistent uploaded media assets (public artwork bytes, owner/admin listed)
+    match /mediaAssets/{assetId} {
+      allow get: if true;
+      allow list: if isSignedIn() && (isAdmin() || resource.data.uploadedBy == request.auth.uid);
+      allow create: if isSignedIn() && isValidId(assetId)
+        && isValidMediaAsset(incoming(), assetId)
+        && incoming().createdAt == request.time
+        && (isAdmin() || (isNotDeleted() && incoming().uploadedBy == request.auth.uid));
+      allow update: if false;
+      allow delete: if isAdmin() || (isSignedIn() && isNotDeleted() && existing().uploadedBy == request.auth.uid);
     }
   }
 }
