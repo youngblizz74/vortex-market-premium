@@ -15,6 +15,8 @@ import {
   HardDrive,
   Award,
   DollarSign,
+  Sparkles,
+  Bell,
 } from 'lucide-react';
 import type { UserPrivate } from '../../types/marketplace';
 import { isSafeUrl } from '../../lib/format';
@@ -23,6 +25,7 @@ import { GetAppButton } from '../InstallAppBanner';
 
 export type AdminTab =
   | 'home'
+  | 'ai-supervisor'
   | 'users'
   | 'upload'
   | 'app-management'
@@ -43,9 +46,11 @@ interface AdminHeaderProps {
   onSelectTab: (tab: AdminTab) => void;
   onToggleSideDrawer: () => void;
   onOpenSettings: () => void;
+  onOpenNotifications?: () => void;
   onSignOut: () => void;
   currencyCode: CurrencyCode;
   safetyCount?: number;
+  notificationCount?: number;
 }
 
 const NAV_ITEMS: {
@@ -55,6 +60,7 @@ const NAV_ITEMS: {
   Icon: React.ComponentType<{ className?: string }>;
 }[] = [
   { id: 'home', label: 'Home', shortLabel: 'Home', Icon: Home },
+  { id: 'ai-supervisor', label: 'AI Supervisor', shortLabel: 'AI Ops', Icon: Sparkles },
   { id: 'users', label: 'Users', shortLabel: 'Users', Icon: Users },
   { id: 'upload', label: 'Uploads', shortLabel: 'APKs', Icon: UploadCloud },
   { id: 'app-management', label: 'Apps', shortLabel: 'Manage', Icon: HardDrive },
@@ -72,9 +78,11 @@ export function AdminHeader({
   onSelectTab,
   onToggleSideDrawer,
   onOpenSettings,
+  onOpenNotifications,
   onSignOut,
   currencyCode,
   safetyCount = 0,
+  notificationCount = 0,
 }: AdminHeaderProps) {
   const currency = CURRENCY_MAP[currencyCode] || CURRENCY_MAP.USD;
 
@@ -153,6 +161,21 @@ export function AdminHeader({
 
           <button
             type="button"
+            onClick={onOpenNotifications}
+            className="relative p-2 rounded-lg bg-white/5 border border-white/10 text-[#9CA3AF] hover:text-white hover:bg-white/10 transition-colors shrink-0"
+            title="Arifa na Ujumbe wa Watumiaji"
+            aria-label="Arifa na Ujumbe wa Watumiaji"
+          >
+            <Bell className="w-4 h-4" />
+            {(notificationCount ?? 0) > 0 && (
+              <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-violet-500 text-white font-mono text-[9px] font-bold flex items-center justify-center shadow-md animate-pulse">
+                {notificationCount}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
             onClick={onOpenSettings}
             className={`hidden sm:inline-flex items-center justify-center p-2 rounded-lg border transition-colors shrink-0 ${
               currentTab === 'settings'
@@ -164,6 +187,7 @@ export function AdminHeader({
           >
             <Settings className="w-4 h-4" />
           </button>
+
 
           <a
             href="/"

@@ -579,6 +579,7 @@ export const LEGAL_PAGES: Record<Exclude<LegalPageKey, 'report-issue'>, LegalPag
           'To ensure every request is properly logged, tracked, and routed to authorized administrators, use our built-in support workflows:',
         ],
         bullets: [
+          'Direct Support Email: Reach our support team directly at vortexsupport@gmail.com for general inquiries, downloads, refunds, billing, or account assistance.',
           'General Bugs, Broken Links & Policy Concerns: Use the full-page Report an Issue form while signed in so our team can respond and link your report to the exact app listing.',
           'VIP Priority Support: Active VIP members (Silver, Gold, Platinum) can open priority support tickets directly inside the VIP Market dashboard for billing, early access, and membership questions.',
           'Developer & Publisher Inquiries: Verified studios with an active Seller Subscription can manage build feedback, rejection notes, and version review queues directly inside the Developer Portal.',

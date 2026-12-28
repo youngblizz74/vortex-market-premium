@@ -188,6 +188,7 @@ export function AppDetailView({
   const [dlError, setDlError] = useState('');
   const [sessionDownloadsDelta, setSessionDownloadsDelta] = useState(0);
   const [unlockBusy, setUnlockBusy] = useState(false);
+  const downloadAbortRef = useRef<AbortController | null>(null);
   const [accessNotice, setAccessNotice] = useState<{
     ok: boolean;
     message: string;
@@ -294,6 +295,8 @@ export function AppDetailView({
   }, [heroBackdropSrc]);
 
   useEffect(() => {
+    downloadAbortRef.current?.abort();
+    downloadAbortRef.current = null;
     setSelectedVersion(null);
     setDescExpanded(false);
     setReviewNotice('');
@@ -309,6 +312,23 @@ export function AppDetailView({
     setLocalRefund(null);
     setRefundMsg('');
   }, [app.id]);
+
+  useEffect(() => {
+    return () => {
+      downloadAbortRef.current?.abort();
+      downloadAbortRef.current = null;
+    };
+  }, []);
+
+  const handleCancelDownload = useCallback(() => {
+    downloadAbortRef.current?.abort();
+    downloadAbortRef.current = null;
+    setDlStage('idle');
+    setDlProgress(0);
+    setDlLoadedBytes(0);
+    setDlTotalBytes(0);
+    setDlError('');
+  }, []);
 
   useEffect(() => {
     fetchAppVersions(app.id)
@@ -513,9 +533,16 @@ export function AppDetailView({
     setDlLoadedBytes(0);
     setDlTotalBytes(0);
 
+    downloadAbortRef.current?.abort();
+    const controller = new AbortController();
+    downloadAbortRef.current = controller;
+    const isAbortedError = (e: unknown): boolean =>
+      controller.signal.aborted || (e instanceof DOMException && e.name === 'AbortError');
+
     try {
       setDlStage('verifying');
       const availability = await checkApkAvailability(activeStorageId);
+      if (controller.signal.aborted) return;
       if (!availability.available) {
         setSecurityState('unavailable');
         throw new Error('Package unavailable on server.');
@@ -551,42 +578,148 @@ export function AppDetailView({
             : app.publicReleaseAt,
         },
       });
+      if (controller.signal.aborted) return;
       setDlUrl(signed.downloadUrl);
       setDlFileName(fileName);
       setDlTotalBytes(signed.fileSizeBytes);
 
       setDlStage('downloading');
-      const response = await fetch(signed.downloadUrl);
-      if (!response.ok) {
-        throw new Error('Download stream failed. Retry.');
-      }
-      const len = Number(response.headers.get('content-length') || 0);
-      const expectedTotal = len > 0 ? len : signed.fileSizeBytes;
-      setDlTotalBytes(expectedTotal);
+      const CHUNK_SIZE = 4 * 1024 * 1024; // 4 MB chunks stay well under Cloud Run / proxy response caps
+      const totalSize = signed.fileSizeBytes || 0;
+      const readErrorMsg = async (resp: Response): Promise<string> => {
+        try {
+          const data = (await resp.json()) as { error?: string };
+          if (data?.error) return data.error;
+        } catch {
+          // Non-JSON proxy error
+        }
+        return `Download stream failed (HTTP ${resp.status}). Retry.`;
+      };
 
       let blob: Blob;
-      if (response.body) {
-        const reader = response.body.getReader();
+      if (totalSize > 8 * 1024 * 1024) {
         const chunks: BlobPart[] = [];
-        let received = 0;
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          if (value) {
-            chunks.push(value);
-            received += value.byteLength;
-            setDlLoadedBytes(received);
-            if (expectedTotal > 0) {
-              setDlProgress(Math.min(100, Math.round((received / expectedTotal) * 100)));
+        let offset = 0;
+        let resolvedTotal = totalSize;
+        while (offset < resolvedTotal) {
+          if (controller.signal.aborted) return;
+          const end = Math.min(offset + CHUNK_SIZE - 1, resolvedTotal - 1);
+          let chunkResp: Response | null = null;
+          let lastErr: Error | null = null;
+          for (let attempt = 0; attempt < 3; attempt += 1) {
+            if (controller.signal.aborted) return;
+            try {
+              const r = await fetch(signed.downloadUrl, {
+                headers: { Range: `bytes=${offset}-${end}` },
+                signal: controller.signal,
+              });
+              if (r.ok || r.status === 206) {
+                chunkResp = r;
+                break;
+              }
+              lastErr = new Error(await readErrorMsg(r));
+              if (r.status === 403 || r.status === 404 || r.status === 409) {
+                throw lastErr;
+              }
+            } catch (e) {
+              if (isAbortedError(e)) return;
+              lastErr = e instanceof Error ? e : new Error('Download stream failed. Retry.');
+              if (
+                lastErr.message.includes('expired') ||
+                lastErr.message.includes('invalid') ||
+                lastErr.message.includes('integrity') ||
+                lastErr.message.includes('no longer available')
+              ) {
+                throw lastErr;
+              }
             }
+            if (controller.signal.aborted) return;
+            await new Promise<void>((resolve) => {
+              const timer = window.setTimeout(resolve, 600 * (attempt + 1));
+              controller.signal.addEventListener(
+                'abort',
+                () => {
+                  window.clearTimeout(timer);
+                  resolve();
+                },
+                { once: true }
+              );
+            });
+          }
+          if (controller.signal.aborted) return;
+          if (!chunkResp) {
+            throw lastErr || new Error('Download stream failed. Retry.');
+          }
+          if (chunkResp.status === 200 && offset === 0) {
+            const fullBlob = await chunkResp.blob();
+            if (controller.signal.aborted) return;
+            setDlLoadedBytes(fullBlob.size);
+            blob = fullBlob;
+            offset = resolvedTotal;
+            chunks.length = 0;
+            chunks.push(fullBlob);
+            break;
+          }
+          const rangeHeader = chunkResp.headers.get('content-range') || '';
+          const totalMatch = /\/(\d+)$/.exec(rangeHeader);
+          if (totalMatch) {
+            resolvedTotal = Number(totalMatch[1]);
+            setDlTotalBytes(resolvedTotal);
+          }
+          const buf = await chunkResp.arrayBuffer();
+          if (controller.signal.aborted) return;
+          if (buf.byteLength === 0) {
+            throw new Error('Download stream ended prematurely. Retry.');
+          }
+          chunks.push(buf);
+          offset += buf.byteLength;
+          setDlLoadedBytes(offset);
+          if (resolvedTotal > 0) {
+            setDlProgress(Math.min(100, Math.round((offset / resolvedTotal) * 100)));
           }
         }
-        blob = new Blob(chunks, { type: 'application/vnd.android.package-archive' });
+        if (controller.signal.aborted) return;
+        blob =
+          chunks.length === 1 && chunks[0] instanceof Blob
+            ? chunks[0]
+            : new Blob(chunks, { type: 'application/vnd.android.package-archive' });
       } else {
-        blob = await response.blob();
-        setDlLoadedBytes(blob.size);
+        const response = await fetch(signed.downloadUrl, { signal: controller.signal });
+        if (!response.ok) {
+          throw new Error(await readErrorMsg(response));
+        }
+        const len = Number(response.headers.get('content-length') || 0);
+        const expectedTotal = len > 0 ? len : totalSize;
+        setDlTotalBytes(expectedTotal);
+
+        if (response.body) {
+          const reader = response.body.getReader();
+          const chunks: BlobPart[] = [];
+          let received = 0;
+          while (true) {
+            if (controller.signal.aborted) {
+              await reader.cancel().catch(() => {});
+              return;
+            }
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (value) {
+              chunks.push(value);
+              received += value.byteLength;
+              setDlLoadedBytes(received);
+              if (expectedTotal > 0) {
+                setDlProgress(Math.min(100, Math.round((received / expectedTotal) * 100)));
+              }
+            }
+          }
+          blob = new Blob(chunks, { type: 'application/vnd.android.package-archive' });
+        } else {
+          blob = await response.blob();
+          setDlLoadedBytes(blob.size);
+        }
       }
 
+      if (controller.signal.aborted) return;
       setDlProgress(100);
 
       const objectUrl = URL.createObjectURL(blob);
@@ -616,8 +749,20 @@ export function AppDetailView({
       }
       setDlStage('completed');
     } catch (err) {
+      if (isAbortedError(err)) {
+        setDlStage('idle');
+        setDlProgress(0);
+        setDlLoadedBytes(0);
+        setDlTotalBytes(0);
+        setDlError('');
+        return;
+      }
       setDlStage('error');
       setDlError(err instanceof Error ? err.message : 'Download failed.');
+    } finally {
+      if (downloadAbortRef.current === controller) {
+        downloadAbortRef.current = null;
+      }
     }
   }, [
     activeStorageId,
@@ -1156,6 +1301,19 @@ export function AppDetailView({
                 {dlStage === 'completed' && `Verified APK saved (${shortHash(activeSha)})`}
                 {dlStage === 'error' && dlError}
               </span>
+              {(dlStage === 'verifying' ||
+                dlStage === 'checking-access' ||
+                dlStage === 'signing' ||
+                dlStage === 'downloading') && (
+                <button
+                  type="button"
+                  onClick={handleCancelDownload}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white/10 hover:bg-rose-500/25 border border-white/15 hover:border-rose-400/40 text-[11px] font-semibold text-white/90 hover:text-rose-200 transition-colors shrink-0"
+                >
+                  <X className="w-3 h-3" />
+                  <span>Cancel</span>
+                </button>
+              )}
               {dlStage === 'completed' && dlUrl && (
                 <a
                   href={dlUrl}
@@ -1197,77 +1355,106 @@ export function AppDetailView({
             </div>
           </div>
 
-          {/* Floating Primary Action Button (Download / Update / Unlock with Tokens / Buy USD / VIP Gate) */}
-          <button
-            type="button"
-            onClick={handlePrimaryAction}
-            disabled={
-              isBusy ||
-              unlockBusy ||
-              (!requiresVipGate && !requiresTokenUnlock && !requiresPaidPurchase && securityState === 'unavailable')
-            }
-            className={`cta-shimmer-wrap inline-flex items-center justify-center gap-2 px-5 sm:px-7 py-3 rounded-full text-sm font-semibold transition-all duration-200 active:scale-95 disabled:opacity-65 disabled:cursor-not-allowed shrink-0 ${
-              requiresVipGate
-                ? 'bg-gradient-to-r from-[#92701C] to-[#10B981] text-[#0D0F13] shadow-[0_14px_28px_-8px_rgba(212,175,55,0.45)] hover:brightness-105 hover:-translate-y-0.5'
-                : requiresTokenUnlock
-                  ? 'bg-gradient-to-r from-amber-400 to-orange-500 text-[#1A1103] shadow-[0_14px_28px_-8px_rgba(245,158,11,0.5)] hover:brightness-105 hover:-translate-y-0.5'
-                  : requiresPaidPurchase
-                    ? 'bg-gradient-to-r from-sky-500 to-indigo-600 text-white shadow-[0_14px_28px_-8px_rgba(14,165,233,0.45)] hover:brightness-105 hover:-translate-y-0.5'
-                    : dlStage === 'error'
-                      ? 'bg-rose-500 text-white shadow-[0_14px_28px_-8px_rgba(244,63,94,0.45)]'
-                      : dlStage === 'completed'
-                        ? 'bg-[#059669] text-white shadow-[0_14px_28px_-8px_rgba(5,150,105,0.48)]'
-                        : 'bg-gradient-to-r from-[#059669] to-[#10B981] text-white shadow-[0_14px_28px_-8px_rgba(5,150,105,0.48)] hover:brightness-105 hover:-translate-y-0.5'
-            }`}
-          >
-            {isBusy || unlockBusy ? (
-              <Loader2 className="w-4 h-4 animate-spin" />
-            ) : requiresVipGate ? (
-              <Crown className="w-4 h-4" />
-            ) : requiresTokenUnlock ? (
-              <Coins className="w-4 h-4" />
-            ) : requiresPaidPurchase ? (
-              <Lock className="w-4 h-4" />
-            ) : dlStage === 'completed' ? (
-              <Check className="w-4 h-4" />
-            ) : dlStage === 'error' ? (
-              <AlertCircle className="w-4 h-4" />
-            ) : (
-              <Download className="w-4 h-4" />
+          {/* Floating Primary Action Group (with Cancel button while actively downloading) */}
+          <div className="flex items-center gap-2 shrink-0">
+            {(dlStage === 'verifying' ||
+              dlStage === 'checking-access' ||
+              dlStage === 'signing' ||
+              dlStage === 'downloading') && (
+              <button
+                type="button"
+                onClick={handleCancelDownload}
+                aria-label="Cancel download"
+                title="Cancel download"
+                className="w-11 h-11 rounded-full bg-[#10131A]/85 hover:bg-rose-500/90 border border-white/20 hover:border-rose-400 text-white flex items-center justify-center shadow-[0_14px_28px_-10px_rgba(0,0,0,0.65)] backdrop-blur-xl transition-all active:scale-95 shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
             )}
-            <span>
-              {unlockBusy
-                ? 'Processing…'
-                : requiresVipGate
-                  ? 'VIP Access Required'
+            <button
+              type="button"
+              onClick={handlePrimaryAction}
+              disabled={
+                isBusy ||
+                unlockBusy ||
+                (!requiresVipGate && !requiresTokenUnlock && !requiresPaidPurchase && securityState === 'unavailable')
+              }
+              className={`cta-shimmer-wrap inline-flex items-center justify-center gap-2 px-5 sm:px-7 py-3 rounded-full text-sm font-semibold transition-all duration-200 active:scale-95 disabled:opacity-65 disabled:cursor-not-allowed shrink-0 ${
+                requiresVipGate
+                  ? 'bg-gradient-to-r from-[#92701C] to-[#10B981] text-[#0D0F13] shadow-[0_14px_28px_-8px_rgba(212,175,55,0.45)] hover:brightness-105 hover:-translate-y-0.5'
                   : requiresTokenUnlock
-                    ? `Unlock · ${effectiveTokenPrice} VTX`
+                    ? 'bg-gradient-to-r from-amber-400 to-orange-500 text-[#1A1103] shadow-[0_14px_28px_-8px_rgba(245,158,11,0.5)] hover:brightness-105 hover:-translate-y-0.5'
                     : requiresPaidPurchase
-                      ? vipRes.finalPriceUsd === 0
-                        ? 'Claim VIP Bonus'
-                        : `Buy · ${formatAppDisplayPrice(app, currency, formatPrice, {
-                            discountPct: vipRes.discountPct,
-                            overrideUsd: vipRes.finalPriceUsd,
-                          })}`
-                      : dlStage === 'downloading'
-                        ? `${dlProgress}%`
-                        : dlStage === 'verifying' || dlStage === 'signing' || dlStage === 'checking-access'
-                          ? 'Checking…'
-                          : dlStage === 'recording'
-                            ? 'Saving…'
-                            : dlStage === 'completed'
-                              ? actionMode === 'update'
-                                ? 'Updated'
-                                : 'Downloaded'
-                              : dlStage === 'error'
-                                ? 'Retry'
-                                : actionMode === 'update'
-                                  ? 'Update'
-                                  : 'Download'}
-            </span>
-          </button>
+                    ? 'bg-gradient-to-r from-sky-500 to-indigo-600 text-white shadow-[0_14px_28px_-8px_rgba(14,165,233,0.45)] hover:brightness-105 hover:-translate-y-0.5'
+                    : securityState === 'unavailable'
+                      ? 'bg-amber-500/20 border border-amber-400/35 text-amber-200 shadow-none'
+                      : dlStage === 'error'
+                        ? 'bg-rose-500 text-white shadow-[0_14px_28px_-8px_rgba(244,63,94,0.45)]'
+                        : dlStage === 'completed'
+                          ? 'bg-[#059669] text-white shadow-[0_14px_28px_-8px_rgba(5,150,105,0.48)]'
+                          : 'bg-gradient-to-r from-[#059669] to-[#10B981] text-white shadow-[0_14px_28px_-8px_rgba(5,150,105,0.48)] hover:brightness-105 hover:-translate-y-0.5'
+              }`}
+            >
+              {isBusy || unlockBusy ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : requiresVipGate ? (
+                <Crown className="w-4 h-4" />
+              ) : requiresTokenUnlock ? (
+                <Coins className="w-4 h-4" />
+              ) : requiresPaidPurchase ? (
+                <Lock className="w-4 h-4" />
+              ) : securityState === 'unavailable' ? (
+                <AlertCircle className="w-4 h-4" />
+              ) : dlStage === 'completed' ? (
+                <Check className="w-4 h-4" />
+              ) : dlStage === 'error' ? (
+                <AlertCircle className="w-4 h-4" />
+              ) : (
+                <Download className="w-4 h-4" />
+              )}
+              <span>
+                {unlockBusy
+                  ? 'Processing…'
+                  : requiresVipGate
+                    ? 'VIP Access Required'
+                    : requiresTokenUnlock
+                      ? `Unlock · ${effectiveTokenPrice} VTX`
+                      : requiresPaidPurchase
+                        ? vipRes.finalPriceUsd === 0
+                          ? 'Claim VIP Bonus'
+                          : `Buy · ${formatAppDisplayPrice(app, currency, formatPrice, {
+                              discountPct: vipRes.discountPct,
+                              overrideUsd: vipRes.finalPriceUsd,
+                            })}`
+                        : securityState === 'unavailable'
+                          ? 'Unavailable'
+                          : dlStage === 'downloading'
+                            ? `${dlProgress}%`
+                            : dlStage === 'verifying' || dlStage === 'signing' || dlStage === 'checking-access'
+                              ? 'Checking…'
+                              : dlStage === 'recording'
+                                ? 'Saving…'
+                                : dlStage === 'completed'
+                                  ? actionMode === 'update'
+                                    ? 'Updated'
+                                    : 'Downloaded'
+                                  : dlStage === 'error'
+                                    ? 'Retry'
+                                    : actionMode === 'update'
+                                      ? 'Update'
+                                      : 'Download'}
+              </span>
+            </button>
+          </div>
         </div>
       </section>
+
+      {!requiresVipGate && !requiresTokenUnlock && !requiresPaidPurchase && securityState === 'unavailable' && (
+        <div className="mx-1 px-4 py-3 rounded-2xl bg-amber-500/10 border border-amber-400/25 text-amber-200 text-xs flex items-center gap-2.5">
+          <AlertCircle className="w-4 h-4 text-amber-400 shrink-0" />
+          <span>Faili la APK halipo kwenye server kwa sasa. Admin au seller anapaswa ku-upload upya APK ili Download ifanye kazi.</span>
+        </div>
+      )}
 
       {/* 2. SHORT DESCRIPTION OF THE APP */}
       <section className="space-y-4 px-1">

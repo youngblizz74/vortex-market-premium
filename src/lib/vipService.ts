@@ -1251,20 +1251,23 @@ export async function adminUpdateAppVipConfig(
 ): Promise<void> {
   try {
     const rawPrice = Number(config.priceUsd ?? app.priceUsd ?? 0);
+    const hasPositivePrice = Number.isFinite(rawPrice) && rawPrice > 0;
+    const rawTokens = Number(config.tokenPrice ?? app.tokenPrice ?? 0);
+    const hasPositiveTokens = Number.isFinite(rawTokens) && rawTokens > 0;
     const requestedType = config.pricingType ?? app.pricingType ?? 'free';
     const normalizedType =
-      requestedType === 'token'
+      requestedType === 'token' && hasPositiveTokens
         ? 'token'
-        : rawPrice > 0 || requestedType === 'paid'
+        : hasPositivePrice && requestedType !== 'free'
           ? 'paid'
           : 'free';
     const normalizedPriceUsd =
       normalizedType === 'paid'
-        ? Math.max(0.000001, Math.min(999, Number((rawPrice > 0 ? rawPrice : 2.99).toFixed(6))))
+        ? Math.max(0.000001, Math.min(999, Number(rawPrice.toFixed(6))))
         : 0;
     const normalizedTokenPrice =
       normalizedType === 'token'
-        ? Math.max(1, Math.min(100000, Math.round(Number(config.tokenPrice ?? app.tokenPrice ?? 50) || 50)))
+        ? Math.max(1, Math.min(100000, Math.round(rawTokens)))
         : 0;
 
     await updateDoc(doc(db, 'apps', app.id), {

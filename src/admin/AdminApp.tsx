@@ -29,6 +29,7 @@ import {
   Banknote,
   DollarSign,
   CreditCard,
+  Sparkles,
 } from 'lucide-react';
 import {
   adminAuth as auth,
@@ -115,6 +116,8 @@ import { AdminAchievementsTab } from '../components/admin/AdminAchievementsTab';
 import { AdminDiagnosticsTab } from '../components/admin/AdminDiagnosticsTab';
 import { AdminPriceCenterTab } from '../components/admin/AdminPriceCenterTab';
 import { AdminPaymentMethodsTab } from '../components/admin/AdminPaymentMethodsTab';
+import { AdminAiSupervisorTab } from '../components/admin/AdminAiSupervisorTab';
+import { AdminNotificationsModal } from '../components/admin/AdminNotificationsModal';
 import { VortexSplashScreen } from '../components/VortexSplashScreen';
 import { GetAppButton, InstallAppBanner } from '../components/InstallAppBanner';
 
@@ -173,6 +176,7 @@ export default function AdminApp() {
   const [apkEditorOpen, setApkEditorOpen] = useState(false);
   const [analyzingApp, setAnalyzingApp] = useState<AppEntry | null>(null);
   const [healthModalOpen, setHealthModalOpen] = useState(false);
+  const [notificationModalOpen, setNotificationModalOpen] = useState(false);
 
   const openPlatformSettingsPage = () => {
     setCurrentTab('settings');
@@ -722,13 +726,19 @@ export default function AdminApp() {
               onSelectTab={(tab) => setCurrentTab(tab)}
               onToggleSideDrawer={() => setSideDrawerOpen(true)}
               onOpenSettings={openPlatformSettingsPage}
+              onOpenNotifications={() => setNotificationModalOpen(true)}
               onSignOut={() => signOut(auth)}
               currencyCode={platformSettings.currencyCode}
               safetyCount={
                 reports.filter((r) => r.status === 'open').length +
                 refundRequests.filter((r) => r.status === 'pending').length
               }
+              notificationCount={
+                allApps.filter((a) => a.status === 'pending').length +
+                reports.filter((r) => r.status === 'open').length
+              }
             />
+
 
             {/* Side Drawer: Clean Navigation, Full-Page Settings Button & Bulk Actions */}
             {sideDrawerOpen && (
@@ -772,6 +782,7 @@ export default function AdminApp() {
                       </p>
                       {[
                         { id: 'home', label: 'Home Dashboard', Icon: Home },
+                        { id: 'ai-supervisor', label: 'AI Supervisor (Sentinel)', Icon: Sparkles },
                         { id: 'users', label: 'Users & Sellers', Icon: Users },
                         { id: 'upload', label: 'Products & APKs', Icon: UploadCloud },
                         { id: 'ads', label: 'Ads & Notifications', Icon: Megaphone },
@@ -998,6 +1009,26 @@ export default function AdminApp() {
                   currencyCode={platformSettings.currencyCode}
                   defaultCommissionPct={platformSettings.defaultCommissionPct}
                   onNavigateTab={(tab) => setCurrentTab(tab)}
+                />
+              )}
+              {currentTab === 'ai-supervisor' && (
+                <AdminAiSupervisorTab
+                  allApps={allApps}
+                  users={users}
+                  totalRevenueUsd={payouts.reduce((sum, p) => sum + (p.amountUsd || 0), 0) + (vipOrders.length * 9.99)}
+                  currencyCode={platformSettings.currencyCode}
+                  onOpenAppHealthModal={(app) => {
+                    setAnalyzingApp(app);
+                    setHealthModalOpen(true);
+                  }}
+                  onApproveApp={async (appId) => {
+                    const targetApp = allApps.find((a) => a.id === appId);
+                    if (targetApp && userProfile) {
+                      await adminSetAppStatus({ admin: userProfile, app: targetApp, status: 'approved' });
+                      await loadAdminData();
+                    }
+                  }}
+                  onRefreshData={() => loadAdminData()}
                 />
               )}
               {currentTab === 'users' && (
@@ -1391,8 +1422,17 @@ export default function AdminApp() {
                 }
               }}
             />
+
+            <AdminNotificationsModal
+              open={notificationModalOpen}
+              onClose={() => setNotificationModalOpen(false)}
+              pendingApps={allApps.filter((a) => a.status === 'pending')}
+              reports={reports}
+              onNavigateTab={(tab) => setCurrentTab(tab)}
+            />
           </>
         )}
+
         {authReady && <InstallAppBanner appMode="admin" />}
       </div>
     </ErrorBoundary>

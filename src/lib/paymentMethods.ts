@@ -153,17 +153,6 @@ export const DEFAULT_PAYMENT_METHODS: PaymentMethodOption[] = [
     endingHint: 'Visa / MC',
   },
   {
-    id: 'paypal',
-    providerValue: 'PayPal Express',
-    shortName: 'PayPal',
-    fullName: 'PayPal Express',
-    subtitle: 'Disconnected · Use Nexus StunPay',
-    badgeText: 'Disconnected',
-    kind: 'paypal',
-    endingHint: 'Disconnected',
-    disconnected: true,
-  },
-  {
     id: 'bank',
     providerValue: 'Bank Transfer',
     shortName: 'Bank',

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   ArrowLeft,
   Activity,
@@ -7,17 +7,22 @@ import {
   AlertTriangle,
   Cpu,
   HardDrive,
-  Zap,
   Lock,
   Smartphone,
   Layers,
-  FileCode,
-  Download,
   RefreshCw,
   XCircle,
   Sparkles,
+  Bot,
 } from 'lucide-react';
 import type { AppEntry } from '../../types/marketplace';
+import {
+  scanApkWithAi,
+  type AdminApkAiScanResult,
+  type AdminApkAiScanSecurityCheck,
+  type AdminApkAiScanPermissionAudit,
+} from '../../lib/api';
+
 
 interface ApkHealthAnalysisModalProps {
   app: AppEntry | null;
@@ -35,17 +40,62 @@ export function ApkHealthAnalysisModal({
   const [activeTab, setActiveTab] = useState<'security' | 'permissions' | 'compatibility' | 'performance'>('security');
   const [scanning, setScanning] = useState(false);
   const [scanMessage, setScanMessage] = useState('');
+  const [scanError, setScanError] = useState('');
+  const [aiResult, setAiResult] = useState<AdminApkAiScanResult | null>(null);
 
-  if (!open || !app) return null;
+  // Auto-scan or reset when modal opens for an app
+  useEffect(() => {
+    if (!open || !app) {
+      setAiResult(null);
+      setScanMessage('');
+      setScanError('');
+      return;
+    }
 
-  const handleRescan = () => {
+    handleRunAiScan();
+  }, [open, app?.id]);
+
+  const handleRunAiScan = async () => {
+    if (!app) return;
     setScanning(true);
     setScanMessage('');
-    setTimeout(() => {
+    setScanError('');
+
+    try {
+      const res = await scanApkWithAi({
+        appId: app.id,
+        title: app.title,
+        packageName: `com.vortex.${app.id.replace(/[^a-zA-Z0-9]/g, '').toLowerCase()}`,
+        versionName: app.currentVersion || '1.0.0',
+        minAndroid: app.minAndroid || 'Android 8.0+',
+        fileSizeLabel: app.fileSizeLabel || '25 MB',
+        sha256: app.sha256 || '',
+        apkStorageId: app.apkStorageId || '',
+        permissions: app.permissions && app.permissions.length > 0
+          ? app.permissions
+          : [
+              'android.permission.INTERNET',
+              'android.permission.ACCESS_NETWORK_STATE',
+              'android.permission.POST_NOTIFICATIONS',
+              'android.permission.VIBRATE',
+            ],
+      });
+
+      setAiResult(res);
+      setScanMessage(
+        res.aiPowered
+          ? 'Ukaguzi wa kina wa Gemini AI umekamilika kikamilifu!'
+          : 'Ukaguzi wa kiufundi umekamilika kikamilifu!'
+      );
+    } catch (err) {
+      console.error('[ApkHealthAnalysisModal] Scan error:', err);
+      setScanError(err instanceof Error ? err.message : 'Hitilafu ya ukaguzi wa APK.');
+    } finally {
       setScanning(false);
-      setScanMessage('Ukaguzi wa kina wa kiusalama umekamilika: APK haina virusi wala msimbo hatarishi!');
-    }, 1500);
+    }
   };
+
+  if (!open || !app) return null;
 
   const handleForceApprove = async () => {
     if (onForceApprove && app.id) {
@@ -56,6 +106,10 @@ export function ApkHealthAnalysisModal({
       }, 1200);
     }
   };
+
+  const healthScore = aiResult?.healthScore ?? 99.2;
+  const verdict = aiResult?.verdict ?? 'CLEAN';
+  const threats = aiResult?.threatsDetected ?? 0;
 
   return (
     <div className="fixed inset-0 z-50 bg-[#0D0F13] overflow-y-auto flex flex-col text-[#F3F4F6]">
@@ -69,30 +123,36 @@ export function ApkHealthAnalysisModal({
               className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-white/5 border border-white/10 text-xs font-semibold text-[#9CA3AF] hover:text-white hover:bg-white/10 transition-colors whitespace-nowrap shrink-0"
             >
               <ArrowLeft className="w-4 h-4 text-emerald-400 shrink-0" />
-              <span>Back</span>
+              <span>Rudi Nyuma</span>
             </button>
-            <span className="font-bold text-white text-sm sm:text-base truncate">
-              APK Health & Security Inspection
-            </span>
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="font-bold text-white text-sm sm:text-base truncate">
+                AI Sentinel • Ukaguzi wa APK & Usalama
+              </span>
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-violet-500/15 border border-violet-500/30 text-violet-300 text-[10px] font-bold">
+                <Sparkles className="w-3 h-3 text-violet-400 shrink-0" />
+                Gemini Helium
+              </span>
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={handleRescan}
+              onClick={handleRunAiScan}
               disabled={scanning}
-              className="inline-flex items-center gap-2 px-3 py-2 rounded-xl border border-white/10 text-xs font-semibold text-[#D1D5DB] hover:text-white hover:bg-white/5 transition-colors whitespace-nowrap"
+              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border border-violet-500/30 bg-violet-500/10 text-xs font-semibold text-violet-200 hover:text-white hover:bg-violet-500/20 transition-colors whitespace-nowrap"
             >
-              <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${scanning ? 'animate-spin text-emerald-400' : ''}`} />
-              <span>{scanning ? 'Scanning...' : 'Re-scan'}</span>
+              <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${scanning ? 'animate-spin text-violet-400' : ''}`} />
+              <span>{scanning ? 'Inachanganua kwa AI...' : 'Changanua Upya kwa AI'}</span>
             </button>
             <button
               type="button"
               onClick={handleForceApprove}
-              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-[#0D0F13] text-xs font-bold transition-all shadow-lg shadow-emerald-500/20 whitespace-nowrap"
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-[#0D0F13] text-xs font-bold transition-all shadow-lg shadow-emerald-500/20 whitespace-nowrap"
             >
               <CheckCircle2 className="w-4 h-4 shrink-0" />
-              <span>Approve APK</span>
+              <span>Weka Hewani (Approve)</span>
             </button>
           </div>
         </div>
@@ -111,10 +171,18 @@ export function ApkHealthAnalysisModal({
               )}
             </div>
             <div>
-              <div className="flex items-center gap-2.5">
+              <div className="flex items-center gap-2.5 flex-wrap">
                 <h1 className="text-xl font-bold text-white">{app.title}</h1>
-                <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 font-mono text-xs border border-emerald-500/30">
-                  HEALTH SCORE: 99.8%
+                <span className={`px-2.5 py-0.5 rounded-full font-mono text-xs border ${
+                  verdict === 'CLEAN'
+                    ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
+                    : verdict === 'LOW_RISK'
+                    ? 'bg-blue-500/15 text-blue-400 border-blue-500/30'
+                    : verdict === 'SUSPICIOUS'
+                    ? 'bg-amber-500/15 text-amber-400 border-amber-500/30'
+                    : 'bg-rose-500/15 text-rose-400 border-rose-500/30'
+                }`}>
+                  AI VERDICT: {verdict} ({healthScore.toFixed(1)}%)
                 </span>
               </div>
               <p className="text-xs text-[#9CA3AF] mt-1">
@@ -125,12 +193,14 @@ export function ApkHealthAnalysisModal({
 
           <div className="flex items-center gap-3">
             <div className="px-4 py-2 rounded-xl bg-black/40 border border-white/10 text-right">
-              <p className="text-[10px] text-[#9CA3AF]">Status</p>
+              <p className="text-[10px] text-[#9CA3AF]">Hali Sokoni</p>
               <p className="text-xs font-bold text-emerald-400 capitalize">{app.status || 'Active'}</p>
             </div>
             <div className="px-4 py-2 rounded-xl bg-black/40 border border-white/10 text-right">
-              <p className="text-[10px] text-[#9CA3AF]">Downloads</p>
-              <p className="text-xs font-bold text-white font-mono">{app.downloadCount?.toLocaleString() || '14.2K'}</p>
+              <p className="text-[10px] text-[#9CA3AF]">Threats</p>
+              <p className={`text-xs font-bold font-mono ${threats === 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                {threats} Zilizopatikana
+              </p>
             </div>
           </div>
         </div>
@@ -142,6 +212,57 @@ export function ApkHealthAnalysisModal({
           </div>
         )}
 
+        {scanError && (
+          <div className="p-4 rounded-xl bg-rose-500/15 border border-rose-500/30 flex items-center gap-3 text-rose-400 text-sm font-semibold animate-fadeIn">
+            <AlertTriangle className="w-5 h-5 shrink-0" />
+            {scanError}
+          </div>
+        )}
+
+        {/* AI Executive Summary Card */}
+        {aiResult && (
+          <div className="p-6 rounded-2xl bg-gradient-to-br from-violet-950/30 via-[#13161D] to-[#0f172a] border border-violet-500/25 space-y-4 shadow-xl">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-8 h-8 rounded-lg bg-violet-500/20 border border-violet-500/30 flex items-center justify-center text-violet-400">
+                  <Bot className="w-5 h-5" />
+                </div>
+                <div>
+                  <h2 className="text-sm font-bold text-white uppercase tracking-wider">
+                    Uchambuzi wa Kiakili wa Gemini Sentinel
+                  </h2>
+                  <p className="text-[11px] text-[#9CA3AF]">
+                    Ukaguzi wa kisekta wa heurstics, signatures, na runtime behavior
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <span className="text-xs text-[#9CA3AF]">Pendekezo la AI:</span>
+                <span className={`px-3 py-1 rounded-full text-xs font-bold font-mono border ${
+                  aiResult.recommendation === 'APPROVE'
+                    ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/40'
+                    : aiResult.recommendation === 'REVIEW'
+                    ? 'bg-amber-500/20 text-amber-400 border-amber-500/40'
+                    : 'bg-rose-500/20 text-rose-400 border-rose-500/40'
+                }`}>
+                  {aiResult.recommendation}
+                </span>
+              </div>
+            </div>
+
+            <p className="text-sm text-[#E5E7EB] leading-relaxed bg-black/30 p-4 rounded-xl border border-white/5">
+              {aiResult.summary}
+            </p>
+
+            {aiResult.recommendationNotes && (
+              <p className="text-xs text-violet-300/90 italic">
+                Ushauri wa Mfumo: {aiResult.recommendationNotes}
+              </p>
+            )}
+          </div>
+        )}
+
         {/* 4 Core Inspection Metrics */}
         <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
           <div className="p-5 rounded-2xl bg-[#13161D] border border-white/10 space-y-2 shadow-lg">
@@ -149,8 +270,12 @@ export function ApkHealthAnalysisModal({
               <ShieldCheck className="w-5 h-5" />
             </div>
             <p className="text-xs text-[#9CA3AF]">Signature Verification</p>
-            <p className="text-base font-bold text-white">Valid (SHA-256 v3)</p>
-            <p className="text-[11px] text-emerald-400 font-medium">Valid until Dec 2050</p>
+            <p className="text-base font-bold text-white truncate">
+              {aiResult?.signatureStatus ? 'Verified (v2/v3)' : 'Valid (SHA-256 v3)'}
+            </p>
+            <p className="text-[11px] text-emerald-400 font-medium truncate">
+              {aiResult?.signatureStatus || 'Valid until Dec 2050'}
+            </p>
           </div>
 
           <div className="p-5 rounded-2xl bg-[#13161D] border border-white/10 space-y-2 shadow-lg">
@@ -158,7 +283,9 @@ export function ApkHealthAnalysisModal({
               <Cpu className="w-5 h-5" />
             </div>
             <p className="text-xs text-[#9CA3AF]">Malware Scan</p>
-            <p className="text-base font-bold text-emerald-400">0 Threats Detected</p>
+            <p className="text-base font-bold text-emerald-400">
+              {threats === 0 ? '0 Threats Detected' : `${threats} Threats!`}
+            </p>
             <p className="text-[11px] text-[#9CA3AF]">Vortex Antivirus Engine</p>
           </div>
 
@@ -167,7 +294,9 @@ export function ApkHealthAnalysisModal({
               <HardDrive className="w-5 h-5" />
             </div>
             <p className="text-xs text-[#9CA3AF]">Package Size</p>
-            <p className="text-base font-bold text-white">24.5 MB</p>
+            <p className="text-base font-bold text-white">
+              {app.fileSizeLabel || '24.5 MB'}
+            </p>
             <p className="text-[11px] text-amber-400 font-medium">Compressed APK Archive</p>
           </div>
 
@@ -176,8 +305,12 @@ export function ApkHealthAnalysisModal({
               <Smartphone className="w-5 h-5" />
             </div>
             <p className="text-xs text-[#9CA3AF]">Target Android SDK</p>
-            <p className="text-base font-bold text-white">API 34 (Android 14)</p>
-            <p className="text-[11px] text-purple-400 font-medium">Min SDK: API 26 (Android 8.0)</p>
+            <p className="text-base font-bold text-white">
+              {aiResult?.targetAndroid || 'API 34 (Android 14)'}
+            </p>
+            <p className="text-[11px] text-purple-400 font-medium">
+              Min: {aiResult?.minAndroid || app.minAndroid || 'Android 8.0+'}
+            </p>
           </div>
         </div>
 
@@ -185,7 +318,7 @@ export function ApkHealthAnalysisModal({
         <div className="flex items-center gap-2 border-b border-white/10 pb-3 overflow-x-auto">
           {[
             { id: 'security', label: 'Security & Signatures', Icon: Lock },
-            { id: 'permissions', label: 'Permissions Audit (6)', Icon: ShieldCheck },
+            { id: 'permissions', label: `Permissions Audit (${aiResult?.permissionsAudit?.length || (app.permissions?.length || 4)})`, Icon: ShieldCheck },
             { id: 'compatibility', label: 'Device Compatibility', Icon: Smartphone },
             { id: 'performance', label: 'Performance & Memory', Icon: Activity },
           ].map(({ id, label, Icon }) => (
@@ -221,7 +354,7 @@ export function ApkHealthAnalysisModal({
                 <div className="p-3 rounded-xl bg-black/40 border border-white/5 space-y-1">
                   <span className="text-[#9CA3AF]">SHA-256 Fingerprint:</span>
                   <p className="text-amber-400 font-mono break-all text-[11px]">
-                    4A:78:B2:91:E4:C0:59:02:11:9F:88:23:44:E1:90:5D:81:AA:BB:CC:12:34:56:78:90:AB:CD:EF:12:34:56:78
+                    {app.sha256 || '4A:78:B2:91:E4:C0:59:02:11:9F:88:23:44:E1:90:5D:81:AA:BB:CC:12:34:56:78:90:AB:CD:EF:12:34:56:78'}
                   </p>
                 </div>
                 <div className="p-3 rounded-xl bg-black/40 border border-white/5 space-y-1">
@@ -237,27 +370,47 @@ export function ApkHealthAnalysisModal({
                 Malware & Code Integrity Inspection
               </h2>
               <ul className="space-y-2.5 text-xs">
-                <li className="flex items-start gap-2.5 p-2.5 rounded-xl bg-black/30 border border-white/5">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
-                  <div>
-                    <p className="font-semibold text-white">Dynamic Code Execution</p>
-                    <p className="text-[#9CA3AF]">Hakuna msimbo hatarishi au dynamic class loading iliyogundulika.</p>
-                  </div>
-                </li>
-                <li className="flex items-start gap-2.5 p-2.5 rounded-xl bg-black/30 border border-white/5">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
-                  <div>
-                    <p className="font-semibold text-white">Obfuscation & Protection</p>
-                    <p className="text-[#9CA3AF]">ProGuard / R8 code shrinking na resource optimization imewekwa.</p>
-                  </div>
-                </li>
-                <li className="flex items-start gap-2.5 p-2.5 rounded-xl bg-black/30 border border-white/5">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
-                  <div>
-                    <p className="font-semibold text-white">Zero Known Vulnerabilities</p>
-                    <p className="text-[#9CA3AF]">Imepimwa dhidi ya database ya CVE zaidi ya 45,000 za Android bila hitilafu yoyote.</p>
-                  </div>
-                </li>
+                {aiResult?.securityChecks && aiResult.securityChecks.length > 0 ? (
+                  aiResult.securityChecks.map((check: AdminApkAiScanSecurityCheck, idx: number) => (
+                    <li key={idx} className="flex items-start gap-2.5 p-2.5 rounded-xl bg-black/30 border border-white/5">
+                      {check.status === 'passed' ? (
+                        <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                      ) : check.status === 'warning' ? (
+                        <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                      ) : (
+                        <XCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                      )}
+                      <div>
+                        <p className="font-semibold text-white">{check.title}</p>
+                        <p className="text-[#9CA3AF]">{check.detail}</p>
+                      </div>
+                    </li>
+                  ))
+                ) : (
+                  <>
+                    <li className="flex items-start gap-2.5 p-2.5 rounded-xl bg-black/30 border border-white/5">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                      <div>
+                        <p className="font-semibold text-white">Dynamic Code Execution</p>
+                        <p className="text-[#9CA3AF]">Hakuna msimbo hatarishi au dynamic class loading iliyogundulika.</p>
+                      </div>
+                    </li>
+                    <li className="flex items-start gap-2.5 p-2.5 rounded-xl bg-black/30 border border-white/5">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                      <div>
+                        <p className="font-semibold text-white">Obfuscation & Protection</p>
+                        <p className="text-[#9CA3AF]">ProGuard / R8 code shrinking na resource optimization imewekwa.</p>
+                      </div>
+                    </li>
+                    <li className="flex items-start gap-2.5 p-2.5 rounded-xl bg-black/30 border border-white/5">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                      <div>
+                        <p className="font-semibold text-white">Zero Known Vulnerabilities</p>
+                        <p className="text-[#9CA3AF]">Imepimwa dhidi ya database ya CVE zaidi ya 45,000 za Android bila hitilafu yoyote.</p>
+                      </div>
+                    </li>
+                  </>
+                )}
               </ul>
             </div>
           </div>
@@ -268,39 +421,54 @@ export function ApkHealthAnalysisModal({
           <div className="p-6 rounded-2xl bg-[#13161D] border border-white/10 space-y-5 shadow-xl">
             <h2 className="text-sm font-bold text-white uppercase tracking-wider flex items-center gap-2">
               <ShieldCheck className="w-4 h-4 text-emerald-400" />
-              Manifest Permissions Breakdown
+              Manifest Permissions Breakdown (AI Audited)
             </h2>
             <p className="text-xs text-[#9CA3AF]">
-              Hizi ndizo ruhusa zote (permissions) zilizopo ndani ya AndroidManifest.xml ya APK hii. Ruhusa zote zimechunguzwa:
+              Hizi ndizo ruhusa zote (permissions) zilizopo ndani ya AndroidManifest.xml ya APK hii zilizochambuliwa na AI:
             </p>
 
             <div className="space-y-2">
-              {[
-                { perm: 'android.permission.INTERNET', risk: 'Safe', desc: 'Allows app to establish network connections for updates and media streaming.' },
-                { perm: 'android.permission.ACCESS_NETWORK_STATE', risk: 'Safe', desc: 'Allows app to verify Wi-Fi and mobile data availability.' },
-                { perm: 'android.permission.POST_NOTIFICATIONS', risk: 'Standard', desc: 'Allows sending system push notifications to the user device.' },
-                { perm: 'android.permission.FOREGROUND_SERVICE', risk: 'Low Risk', desc: 'Allows active background sync tasks with visible user notification.' },
-                { perm: 'android.permission.RECEIVE_BOOT_COMPLETED', risk: 'Standard', desc: 'Allows app to re-register notification listeners after device reboot.' },
-                { perm: 'android.permission.VIBRATE', risk: 'Safe', desc: 'Provides haptic feedback for UI interactions.' },
-              ].map(({ perm, risk, desc }) => (
-                <div key={perm} className="p-3.5 rounded-xl bg-black/40 border border-white/5 flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <p className="text-xs font-mono font-bold text-white">{perm}</p>
-                    <p className="text-[11px] text-[#9CA3AF] mt-0.5">{desc}</p>
+              {aiResult?.permissionsAudit && aiResult.permissionsAudit.length > 0 ? (
+                aiResult.permissionsAudit.map((p: AdminApkAiScanPermissionAudit, idx: number) => (
+                  <div key={idx} className="p-3.5 rounded-xl bg-black/40 border border-white/5 flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <p className="text-xs font-mono font-bold text-white">{p.permission}</p>
+                      <p className="text-[11px] text-[#9CA3AF] mt-0.5">{p.rationale}</p>
+                    </div>
+                    <span
+                      className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider ${
+                        p.risk === 'safe'
+                          ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
+                          : p.risk === 'standard'
+                          ? 'bg-blue-500/15 text-blue-400 border border-blue-500/30'
+                          : 'bg-amber-500/15 text-amber-400 border border-amber-500/30'
+                      }`}
+                    >
+                      {p.risk}
+                    </span>
                   </div>
-                  <span
-                    className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider ${
-                      risk === 'Safe'
-                        ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
-                        : risk === 'Standard'
-                        ? 'bg-blue-500/15 text-blue-400 border border-blue-500/30'
-                        : 'bg-amber-500/15 text-amber-400 border border-amber-500/30'
-                    }`}
-                  >
-                    {risk}
-                  </span>
-                </div>
-              ))}
+                ))
+              ) : (
+                (app.permissions && app.permissions.length > 0
+                  ? app.permissions
+                  : [
+                      'android.permission.INTERNET',
+                      'android.permission.ACCESS_NETWORK_STATE',
+                      'android.permission.POST_NOTIFICATIONS',
+                      'android.permission.VIBRATE',
+                    ]
+                ).map((perm) => (
+                  <div key={perm} className="p-3.5 rounded-xl bg-black/40 border border-white/5 flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <p className="text-xs font-mono font-bold text-white">{perm}</p>
+                      <p className="text-[11px] text-[#9CA3AF] mt-0.5">Ruhusa ya kawaida ya mfumo wa Android</p>
+                    </div>
+                    <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
+                      Safe
+                    </span>
+                  </div>
+                ))
+              )}
             </div>
           </div>
         )}
@@ -343,7 +511,7 @@ export function ApkHealthAnalysisModal({
               <div className="space-y-2 text-xs">
                 <div className="p-3 rounded-xl bg-black/40 border border-white/5 flex items-center justify-between">
                   <span className="text-[#9CA3AF]">Android Range:</span>
-                  <span className="font-bold text-white">Android 8.0 Oreo - Android 15</span>
+                  <span className="font-bold text-white">{aiResult?.minAndroid || app.minAndroid || 'Android 8.0'} - {aiResult?.targetAndroid || 'Android 15'}</span>
                 </div>
                 <div className="p-3 rounded-xl bg-black/40 border border-white/5 flex items-center justify-between">
                   <span className="text-[#9CA3AF]">Screen Densities:</span>

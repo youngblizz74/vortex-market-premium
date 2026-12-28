@@ -369,13 +369,11 @@ export function AdminDashboardView({
                   Payments route exclusively through https://nexus.stanyxpro.com
                 </span>
               </div>
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                 {[
                   allGateways.gateways.nexus,
-                  allGateways.gateways.azampay,
                   allGateways.gateways.flutterwave,
                   allGateways.gateways.stripe,
-                  allGateways.gateways.paypal,
                 ].map((gw) => (
                   <div
                     key={gw.label}

@@ -720,7 +720,7 @@ export const LEGAL_AND_INFO_PAGES: Record<string, InfoModalContent> = {
     sections: [
       {
         heading: 'Publisher & Security Inquiries',
-        body: 'For authorized developer onboarding, signing key changes, or urgent security disclosures, please submit a ticket using the Report an Issue form or contact your assigned administrator inside the Developer Portal.',
+        body: 'For general support, download issues, or billing help, email vortexsupport@gmail.com. For authorized developer onboarding, signing key changes, or urgent security disclosures, please submit a ticket using the Report an Issue form or contact your assigned administrator inside the Developer Portal.',
       },
       {
         heading: 'Response Windows',

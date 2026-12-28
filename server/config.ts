@@ -9,6 +9,7 @@ const ROOT_DIR = path.resolve(__dirname, '..');
 
 export const IS_PROD = process.env.NODE_ENV === 'production';
 export const DEFAULT_ADMIN_EMAIL = 'youngblizz74@gmail.com';
+export const DEFAULT_SUPPORT_EMAIL = 'vortexsupport@gmail.com';
 const ADMIN_EMAIL_FORMAT_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export function cleanEnvValue(raw: string | undefined): string {
@@ -70,7 +71,18 @@ export const ADMIN_OTP_SECRET = resolveSecret('ADMIN_OTP_SECRET', DOWNLOAD_SECRE
 
 export function getAuthorizedAdminEmail(): string {
   const candidate = cleanEnvValue(process.env.ADMIN_EMAIL).toLowerCase();
-  return ADMIN_EMAIL_FORMAT_REGEX.test(candidate) ? candidate : DEFAULT_ADMIN_EMAIL;
+  if (!ADMIN_EMAIL_FORMAT_REGEX.test(candidate) || candidate === DEFAULT_SUPPORT_EMAIL) {
+    return DEFAULT_ADMIN_EMAIL;
+  }
+  return candidate;
+}
+
+export function getAuthorizedSupportEmail(): string {
+  const candidate = cleanEnvValue(process.env.SUPPORT_EMAIL).toLowerCase();
+  if (!ADMIN_EMAIL_FORMAT_REGEX.test(candidate) || candidate === DEFAULT_ADMIN_EMAIL) {
+    return DEFAULT_SUPPORT_EMAIL;
+  }
+  return candidate;
 }
 
 export function isAuthorizedAdminEmail(email: string): boolean {

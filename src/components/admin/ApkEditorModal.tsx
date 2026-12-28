@@ -456,20 +456,24 @@ export function ApkEditorModal({
                         type="number"
                         step={activeCurrency.decimals === 0 ? '1' : '0.01'}
                         min="0"
-                        required
+                        placeholder="0 (Free)"
                         value={price}
                         onChange={(e) => setPrice(e.target.value)}
                         className="w-full pl-12 pr-4 py-3 rounded-xl bg-[#1C2029] border border-white/10 text-white text-sm focus:border-emerald-500 outline-none font-mono"
                       />
                     </div>
-                    {currencyCode !== 'USD' && Number(price) > 0 && (() => {
+                    {Number(price) <= 0 ? (
+                      <p className="text-[10px] text-emerald-400 mt-1">
+                        Free download (leave blank or 0)
+                      </p>
+                    ) : currencyCode !== 'USD' ? (() => {
                       const previewUsd = convertToUsd(Number(price) || 0, currencyCode);
                       return (
                         <p className="text-[10px] text-emerald-400 mt-1 font-mono">
                           ≈ ${previewUsd.toFixed(previewUsd < 1 ? 4 : 2)} USD stored (auto-converts for every user)
                         </p>
                       );
-                    })()}
+                    })() : null}
                   </div>
 
                   <div>

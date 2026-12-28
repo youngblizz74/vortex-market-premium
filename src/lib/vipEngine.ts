@@ -381,10 +381,21 @@ export interface EvaluatedMembershipState {
   dueReminderDays: number[];
 }
 
-const ADMIN_VIP_EMAIL =
-  ((import.meta as unknown as { env?: Record<string, string> })?.env?.VITE_ADMIN_EMAIL ||
+const DEFAULT_ADMIN_VIP_EMAIL = 'youngblizz74@gmail.com';
+const DEFAULT_SUPPORT_VIP_EMAIL = 'vortexsupport@gmail.com';
+const ADMIN_VIP_EMAIL = (() => {
+  const candidate = (
+    (import.meta as unknown as { env?: Record<string, string> })?.env?.VITE_ADMIN_EMAIL ||
     (typeof process !== 'undefined' ? process.env?.VITE_ADMIN_EMAIL || process.env?.ADMIN_EMAIL : undefined) ||
-    'youngblizz74@gmail.com').trim().toLowerCase();
+    ''
+  )
+    .trim()
+    .toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(candidate) || candidate === DEFAULT_SUPPORT_VIP_EMAIL) {
+    return DEFAULT_ADMIN_VIP_EMAIL;
+  }
+  return candidate;
+})();
 const ADMIN_COMPLETE_VIP_PROOF = 'admin-complete-platinum-vip-access-verified-0001';
 const ADMIN_VIP_EXPIRES_MS = 4102444800000; // 2100-01-01T00:00:00Z
 
@@ -643,14 +654,24 @@ export function getAppBasePricing(app: AppEntry): {
   };
   const rawPriceUsd = Number(app.priceUsd ?? 0);
   const rawTokenPrice = Number(app.tokenPrice ?? 0);
-  if (app.pricingType === 'token' || (!app.pricingType && rawTokenPrice > 0)) {
-    return { type: 'token', priceUsd: 0, tokenPrice: Math.max(1, Math.round(rawTokenPrice || 50)) };
+  const hasPositiveUsd = Number.isFinite(rawPriceUsd) && rawPriceUsd > 0;
+  const hasPositiveTokens = Number.isFinite(rawTokenPrice) && rawTokenPrice > 0;
+  if (app.pricingType === 'token' || (!app.pricingType && hasPositiveTokens)) {
+    if (hasPositiveTokens) {
+      return { type: 'token', priceUsd: 0, tokenPrice: Math.max(1, Math.round(rawTokenPrice)) };
+    }
+    return { type: 'free', priceUsd: 0, tokenPrice: 0 };
   }
-  if (rawPriceUsd > 0 || app.pricingType === 'paid') {
-    const price = rawPriceUsd > 0 ? Math.max(0.000001, Number(rawPriceUsd.toFixed(6))) : 2.99;
+  if (hasPositiveUsd) {
+    const price = Math.max(0.000001, Number(rawPriceUsd.toFixed(6)));
     return { type: 'paid', priceUsd: price, tokenPrice: 0 };
   }
-  if (app.pricingType === 'free') {
+  if (
+    app.pricingType === 'free' ||
+    app.pricingType === 'paid' ||
+    app.priceUsd !== undefined ||
+    app.tokenPrice !== undefined
+  ) {
     return { type: 'free', priceUsd: 0, tokenPrice: 0 };
   }
   const p = presets[app.id];

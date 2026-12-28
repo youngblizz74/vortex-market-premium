@@ -93,8 +93,20 @@ export function AdminDiagnosticsTab({ adminUser, onRefresh }: AdminDiagnosticsTa
           id: 'storage-vault',
           timestamp: s.checkedAt || nowIso,
           level: s.cloudBucketConfigured ? 'ok' : 'warning',
-          label: `Storage Vault (${s.backend === 'gcs' ? 'Cloud Bucket' : 'Local Server Disk'})`,
-          message: `${s.apkCount} APK(s) (${s.apkTotalLabel}) • ${s.assetCount} image asset(s) (${s.assetTotalLabel})${s.cloudBucketConfigured ? '' : ' — Local disk only; set GCS_BUCKET_NAME for cross-host persistence.'}`,
+          label: `Storage Vault (${
+            s.backend === 'multi_pool'
+              ? 'Multi-Project Pool'
+              : s.backend === 'gcs'
+                ? 'Cloud Bucket'
+                : 'Local Server Disk'
+          })`,
+          message: `${s.apkCount} APK(s) (${s.apkTotalLabel}) • ${s.assetCount} image asset(s) (${s.assetTotalLabel})${
+            s.backend === 'multi_pool' && s.pool
+              ? ` — ${s.pool.healthyNodeCount}/${s.pool.nodeCount} projects online (${s.pool.combinedFreeLabel} free of ${s.pool.combinedCapacityLabel}).`
+              : s.cloudBucketConfigured
+                ? ''
+                : ' — Local disk only; configure STORAGE_NODE_* (or STORAGE_POOL_JSON) for persistent multi-project storage.'
+          }`,
         });
       } else {
         results.push({

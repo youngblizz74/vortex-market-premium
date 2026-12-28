@@ -18,6 +18,7 @@ import {
   Crown,
   RefreshCw,
   Landmark,
+  Sparkles,
 } from 'lucide-react';
 import type { AppEntry, UserPrivate } from '../../types/marketplace';
 import { CURRENCY_MAP, formatMoney, type CurrencyCode } from '../../lib/platformSettings';
@@ -29,8 +30,9 @@ interface AdminHomeTabProps {
   users: UserPrivate[];
   currencyCode: CurrencyCode;
   defaultCommissionPct: number;
-  onNavigateTab?: (tab: 'users' | 'upload' | 'settings') => void;
+  onNavigateTab?: (tab: any) => void;
 }
+
 
 export function AdminHomeTab({
   allApps,
@@ -96,6 +98,37 @@ export function AdminHomeTab({
 
   return (
     <div className="space-y-6">
+      {/* AI Sentinel Quick Launch Banner */}
+      <div className="rounded-2xl bg-gradient-to-r from-violet-950/70 via-[#181528] to-[#12161E] border border-violet-500/35 p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4 shadow-xl">
+        <div className="flex items-center gap-3.5">
+          <div className="w-11 h-11 rounded-xl bg-violet-500/20 border border-violet-500/35 flex items-center justify-center text-violet-400 shrink-0">
+            <Sparkles className="w-6 h-6 animate-pulse" />
+          </div>
+          <div>
+            <div className="flex items-center gap-2">
+              <h3 className="text-sm sm:text-base font-bold text-white">
+                Vortex Sentinel AI • Msimamizi Mkuu wa Kiakili
+              </h3>
+              <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 text-[10px] font-bold">
+                Online & Protecting
+              </span>
+            </div>
+            <p className="text-xs text-[#9CA3AF] mt-0.5">
+              Akili mnemba ya Gemini inasimamia usalama wa APKs zote, malware scan, mapato, na udhibiti wa soko.
+            </p>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => onNavigateTab?.('ai-supervisor')}
+          className="px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-white font-bold text-xs shadow-lg shadow-violet-600/25 transition-all flex items-center gap-2 shrink-0"
+        >
+          <span>Fungua AI Supervisor</span>
+          <ArrowUpRight className="w-4 h-4" />
+        </button>
+      </div>
+
       {/* Executive Wallet & Revenue Hero Grid */}
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-4 sm:gap-5">
         {/* Live Nexus StunPay Wallet Card */}

@@ -259,16 +259,26 @@ function toAppTimestampMs(val: unknown): number {
 export function normalizeAppEntry(raw: AppEntry): AppEntry {
   const priceNum = Number(raw.priceUsd ?? 0);
   const tokenNum = Number(raw.tokenPrice ?? 0);
-  if (raw.pricingType === 'token' || (!raw.pricingType && tokenNum > 0)) {
+  const hasPositiveUsd = Number.isFinite(priceNum) && priceNum > 0;
+  const hasPositiveTokens = Number.isFinite(tokenNum) && tokenNum > 0;
+  if (raw.pricingType === 'token' || (!raw.pricingType && hasPositiveTokens)) {
+    if (hasPositiveTokens) {
+      return {
+        ...raw,
+        pricingType: 'token',
+        priceUsd: 0,
+        tokenPrice: Math.max(1, Math.round(tokenNum)),
+      };
+    }
     return {
       ...raw,
-      pricingType: 'token',
+      pricingType: 'free',
       priceUsd: 0,
-      tokenPrice: Math.max(1, Math.round(tokenNum || 50)),
+      tokenPrice: 0,
     };
   }
-  if (priceNum > 0 || raw.pricingType === 'paid') {
-    const cleanUsd = priceNum > 0 ? Math.max(0.000001, Number(priceNum.toFixed(6))) : 2.99;
+  if (hasPositiveUsd) {
+    const cleanUsd = Math.max(0.000001, Number(priceNum.toFixed(6)));
     return {
       ...raw,
       pricingType: 'paid',
@@ -277,8 +287,9 @@ export function normalizeAppEntry(raw: AppEntry): AppEntry {
   }
   return {
     ...raw,
-    pricingType: raw.pricingType || 'free',
+    pricingType: 'free',
     priceUsd: 0,
+    tokenPrice: 0,
   };
 }
 
@@ -940,19 +951,26 @@ export async function submitDeveloperApp(params: {
   localCurrency?: string;
   tokenPrice?: number;
 }): Promise<string> {
+  const cleanStorageId = (params.apkStorageId || '').trim();
+  if (!cleanStorageId || cleanStorageId === 'pkg-default') {
+    throw new Error('Tafadhali upload faili halali ya APK kabla ya kusubmit.');
+  }
   const id = params.appId || `${slugifyId(params.title)}-${Date.now().toString(36).slice(-4)}`;
   const isNew = !params.appId;
 
   const rawDevPrice = Number(params.priceUsd || 0);
+  const hasDevPositivePrice = Number.isFinite(rawDevPrice) && rawDevPrice > 0;
+  const rawDevTokens = Number(params.tokenPrice || 0);
+  const hasDevPositiveTokens = Number.isFinite(rawDevTokens) && rawDevTokens > 0;
   const effectiveDevPricingType: AppEntry['pricingType'] =
-    params.pricingType === 'token'
+    params.pricingType === 'token' && hasDevPositiveTokens
       ? 'token'
-      : rawDevPrice > 0 || params.pricingType === 'paid'
+      : hasDevPositivePrice
         ? 'paid'
         : 'free';
   const cleanDevPrice =
     effectiveDevPricingType === 'paid'
-      ? Math.max(0.000001, Math.min(999, Number((rawDevPrice > 0 ? rawDevPrice : 2.99).toFixed(6))))
+      ? Math.max(0.000001, Math.min(999, Number(rawDevPrice.toFixed(6))))
       : 0;
   const rawDevLocal = Number(params.localPrice || 0);
   const cleanDevLocal =
@@ -963,7 +981,7 @@ export async function submitDeveloperApp(params: {
     cleanDevLocal > 0 && params.localCurrency ? params.localCurrency.trim().toUpperCase().slice(0, 10) : '';
   const cleanDevTokens =
     effectiveDevPricingType === 'token'
-      ? Math.max(1, Math.min(100000, Math.round(Number(params.tokenPrice || 50))))
+      ? Math.max(1, Math.min(100000, Math.round(rawDevTokens)))
       : 0;
 
   try {
@@ -1822,17 +1840,22 @@ export async function adminUpdateAppListing(
     }
     if (updates.priceUsd !== undefined || updates.pricingType !== undefined || updates.tokenPrice !== undefined || updates.localPrice !== undefined) {
       const rawPrice = Number(updates.priceUsd ?? 0);
-      const cleanPrice = rawPrice > 0 ? Math.max(0.000001, Math.min(999, Number(rawPrice.toFixed(6)))) : 0;
+      const cleanPrice =
+        Number.isFinite(rawPrice) && rawPrice > 0
+          ? Math.max(0.000001, Math.min(999, Number(rawPrice.toFixed(6))))
+          : 0;
+      const rawTokens = Number(updates.tokenPrice ?? prevApp?.tokenPrice ?? 0);
+      const cleanTokens = Number.isFinite(rawTokens) && rawTokens > 0 ? Math.min(100000, Math.round(rawTokens)) : 0;
       const requestedType = updates.pricingType;
-      if (requestedType === 'token') {
+      if (requestedType === 'token' && cleanTokens > 0) {
         payload.pricingType = 'token';
         payload.priceUsd = 0;
         payload.localPrice = 0;
         payload.localCurrency = '';
-        payload.tokenPrice = Math.max(1, Math.min(100000, Math.round(Number(updates.tokenPrice ?? 50) || 50)));
-      } else if (cleanPrice > 0 || requestedType === 'paid') {
+        payload.tokenPrice = cleanTokens;
+      } else if (cleanPrice > 0) {
         payload.pricingType = 'paid';
-        payload.priceUsd = cleanPrice > 0 ? cleanPrice : 2.99;
+        payload.priceUsd = cleanPrice;
         if (updates.localPrice !== undefined) {
           const cleanLocal = Math.max(0, Math.min(100_000_000, Number(updates.localPrice) || 0));
           payload.localPrice = cleanLocal;
@@ -1844,6 +1867,7 @@ export async function adminUpdateAppListing(
         payload.priceUsd = 0;
         payload.localPrice = 0;
         payload.localCurrency = '';
+        payload.tokenPrice = 0;
       }
     }
     if (updates.iconUrl !== undefined) {
@@ -2073,7 +2097,10 @@ export async function adminCreateAppListing(
   const initialFileSizeLabel = (data.fileSizeLabel || '25 MB').slice(0, 30);
   const initialMinAndroid = (data.minAndroid || '8.0+').trim().slice(0, 30) || '8.0+';
   const initialSha256 = normalizeValidSha256(data.sha256);
-  const initialStorageId = (data.apkStorageId || 'pkg-default').slice(0, 180);
+  const initialStorageId = (data.apkStorageId || '').trim();
+  if (!initialStorageId || initialStorageId === 'pkg-default') {
+    throw new Error('Tafadhali upload faili halali ya APK kabla ya kuchapisha.');
+  }
   const initialWhatsNew = (data.whatsNew || '').trim().slice(0, 1500);
 
   const payload = {

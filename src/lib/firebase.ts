@@ -31,8 +31,8 @@ export const db = (() => {
       return initializeFirestore(
         activeApp,
         {
-          experimentalForceLongPolling: true,
-          experimentalLongPollingOptions: { timeoutSeconds: 30 },
+          experimentalAutoDetectLongPolling: true,
+          experimentalLongPollingOptions: { timeoutSeconds: 15 },
         },
         firebaseConfig.firestoreDatabaseId
       );
@@ -92,10 +92,25 @@ export async function consumeGoogleRedirectResult(targetAuth = auth): Promise<Us
   }
 }
 
-export const INITIAL_ADMIN_EMAIL =
-  ((import.meta as unknown as { env?: Record<string, string> })?.env?.VITE_ADMIN_EMAIL ||
+export const DEFAULT_ADMIN_EMAIL = 'youngblizz74@gmail.com';
+export const DEFAULT_SUPPORT_EMAIL = 'vortexsupport@gmail.com';
+const EMAIL_FORMAT_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+function resolveInitialAdminEmail(): string {
+  const candidate = (
+    (import.meta as unknown as { env?: Record<string, string> })?.env?.VITE_ADMIN_EMAIL ||
     (typeof process !== 'undefined' ? process.env?.VITE_ADMIN_EMAIL || process.env?.ADMIN_EMAIL : undefined) ||
-    'youngblizz74@gmail.com').trim().toLowerCase();
+    ''
+  )
+    .trim()
+    .toLowerCase();
+  if (!EMAIL_FORMAT_REGEX.test(candidate) || candidate === DEFAULT_SUPPORT_EMAIL) {
+    return DEFAULT_ADMIN_EMAIL;
+  }
+  return candidate;
+}
+
+export const INITIAL_ADMIN_EMAIL = resolveInitialAdminEmail();
 
 export enum OperationType {
   CREATE = 'create',

@@ -537,7 +537,7 @@ export function AdminPlatformSettingsPage({
                 maxLength={120}
                 value={settings.supportEmail ?? ''}
                 onChange={(e) => onUpdateSetting('supportEmail', e.target.value)}
-                placeholder="support@example.com"
+                placeholder="vortexsupport@gmail.com"
                 className="w-full px-3.5 py-2.5 rounded-xl bg-[#161A23] border border-white/10 focus:border-emerald-500 text-white text-xs outline-none"
               />
             </label>

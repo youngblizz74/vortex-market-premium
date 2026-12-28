@@ -268,10 +268,11 @@ export function AdminVipControlCenter({
   const loadAppIntoProductEditor = (app: AppEntry) => {
     setSelectedProductId(app.id);
     const basePrice = Number(app.priceUsd || 0);
+    const baseTokens = Number(app.tokenPrice || 0);
     const effectiveType: AppPricingType =
-      app.pricingType === 'token'
+      app.pricingType === 'token' && baseTokens > 0
         ? 'token'
-        : basePrice > 0 || app.pricingType === 'paid'
+        : basePrice > 0
           ? 'paid'
           : 'free';
     setProdPricingType(effectiveType);

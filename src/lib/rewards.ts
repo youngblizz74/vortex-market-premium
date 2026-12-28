@@ -22,16 +22,26 @@ const SHOWCASE_PRICING: Record<string, { type: AppPricingType; priceUsd?: number
 export function getAppPricing(app: AppEntry): ResolvedPricing {
   const rawPriceUsd = Number(app.priceUsd ?? 0);
   const rawTokenPrice = Number(app.tokenPrice ?? 0);
+  const hasPositiveUsd = Number.isFinite(rawPriceUsd) && rawPriceUsd > 0;
+  const hasPositiveTokens = Number.isFinite(rawTokenPrice) && rawTokenPrice > 0;
 
-  if (app.pricingType === 'token' || (!app.pricingType && rawTokenPrice > 0)) {
-    const tokens = Math.max(1, Math.round(rawTokenPrice || 50));
-    return { type: 'token', priceUsd: 0, tokenPrice: tokens, label: `${tokens} Tokens` };
+  if (app.pricingType === 'token' || (!app.pricingType && hasPositiveTokens)) {
+    if (hasPositiveTokens) {
+      const tokens = Math.max(1, Math.round(rawTokenPrice));
+      return { type: 'token', priceUsd: 0, tokenPrice: tokens, label: `${tokens} Tokens` };
+    }
+    return { type: 'free', priceUsd: 0, tokenPrice: 0, label: 'Free' };
   }
-  if (rawPriceUsd > 0 || app.pricingType === 'paid') {
-    const price = rawPriceUsd > 0 ? Math.max(0.000001, Number(rawPriceUsd.toFixed(6))) : 2.99;
+  if (hasPositiveUsd) {
+    const price = Math.max(0.000001, Number(rawPriceUsd.toFixed(6)));
     return { type: 'paid', priceUsd: price, tokenPrice: 0, label: `$${price.toFixed(2)}` };
   }
-  if (app.pricingType === 'free') {
+  if (
+    app.pricingType === 'free' ||
+    app.pricingType === 'paid' ||
+    app.priceUsd !== undefined ||
+    app.tokenPrice !== undefined
+  ) {
     return { type: 'free', priceUsd: 0, tokenPrice: 0, label: 'Free' };
   }
 

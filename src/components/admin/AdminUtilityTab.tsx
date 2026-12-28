@@ -105,9 +105,6 @@ export function AdminUtilityTab({
         ...(webhooks.webhooks.flutterwave
           ? [{ key: 'flutterwave', label: 'Flutterwave (Disconnected)', ...webhooks.webhooks.flutterwave }]
           : []),
-        ...(webhooks.webhooks.paypal
-          ? [{ key: 'paypal', label: 'PayPal (Disconnected)', ...webhooks.webhooks.paypal }]
-          : []),
       ]
     : [];
 
@@ -187,35 +184,109 @@ export function AdminUtilityTab({
         )}
 
         {storage && (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
-            <div className="p-4 rounded-xl bg-[#1C2029] border border-white/5 space-y-1">
-              <span className="text-[#9CA3AF]">Active Backend</span>
-              <p className="text-sm font-bold text-white">
-                {storage.backend === 'gcs' ? 'Google Cloud Storage' : 'Local Persistent Vault'}
-              </p>
-              <p className="text-[11px] text-emerald-400 truncate">
-                {storage.gcsBucketName ? `Bucket: ${storage.gcsBucketName}` : 'Ready for GCS_BUCKET_NAME'}
-              </p>
+          <div className="space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+              <div className="p-4 rounded-xl bg-[#1C2029] border border-white/5 space-y-1">
+                <span className="text-[#9CA3AF]">Active Backend</span>
+                <p className="text-sm font-bold text-white">
+                  {storage.backend === 'multi_pool'
+                    ? 'Multi-Project Pool'
+                    : storage.backend === 'gcs'
+                      ? 'Google Cloud Storage'
+                      : 'Local Server Disk'}
+                </p>
+                <p className="text-[11px] text-emerald-400 truncate">
+                  {storage.pool?.configured
+                    ? `${storage.pool.healthyNodeCount}/${storage.pool.nodeCount} projects online`
+                    : storage.gcsBucketName
+                      ? `Bucket: ${storage.gcsBucketName}`
+                      : 'Add STORAGE_NODE_* in Secrets'}
+                </p>
+              </div>
+              <div className="p-4 rounded-xl bg-[#1C2029] border border-white/5 space-y-1">
+                <span className="text-[#9CA3AF]">Stored APK Packages</span>
+                <p className="text-sm font-bold text-white font-mono-nums">{storage.apkCount} files</p>
+                <p className="text-[11px] text-blue-400 font-mono-nums">{storage.apkTotalLabel}</p>
+              </div>
+              <div className="p-4 rounded-xl bg-[#1C2029] border border-white/5 space-y-1">
+                <span className="text-[#9CA3AF]">Stored Media Assets</span>
+                <p className="text-sm font-bold text-white font-mono-nums">{storage.assetCount} files</p>
+                <p className="text-[11px] text-amber-400 font-mono-nums">{storage.assetTotalLabel}</p>
+              </div>
+              <div className="p-4 rounded-xl bg-[#1C2029] border border-white/5 space-y-1">
+                <span className="text-[#9CA3AF]">Combined Cloud Capacity</span>
+                <p className="text-sm font-bold text-white font-mono-nums">
+                  {storage.pool?.configured ? storage.pool.combinedCapacityLabel : 'Not configured'}
+                </p>
+                <p className="text-[11px] text-[#9CA3AF]">
+                  {storage.pool?.configured
+                    ? `${storage.pool.combinedFreeLabel} free`
+                    : `Checked ${new Date(storage.checkedAt).toLocaleTimeString()}`}
+                </p>
+              </div>
             </div>
-            <div className="p-4 rounded-xl bg-[#1C2029] border border-white/5 space-y-1">
-              <span className="text-[#9CA3AF]">Stored APK Packages</span>
-              <p className="text-sm font-bold text-white font-mono-nums">{storage.apkCount} files</p>
-              <p className="text-[11px] text-blue-400 font-mono-nums">{storage.apkTotalLabel}</p>
-            </div>
-            <div className="p-4 rounded-xl bg-[#1C2029] border border-white/5 space-y-1">
-              <span className="text-[#9CA3AF]">Stored Media Assets</span>
-              <p className="text-sm font-bold text-white font-mono-nums">{storage.assetCount} files</p>
-              <p className="text-[11px] text-amber-400 font-mono-nums">{storage.assetTotalLabel}</p>
-            </div>
-            <div className="p-4 rounded-xl bg-[#1C2029] border border-white/5 space-y-1">
-              <span className="text-[#9CA3AF]">Showcase Verified Builds</span>
-              <p className="text-sm font-bold text-white font-mono-nums">
-                {storage.showcaseVerifiedCount} builds
-              </p>
-              <p className="text-[11px] text-[#9CA3AF]">
-                Checked {new Date(storage.checkedAt).toLocaleTimeString()}
-              </p>
-            </div>
+
+            {storage.pool?.configured ? (
+              <div className="p-4 rounded-xl bg-[#1C2029] border border-white/10 space-y-3 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-semibold text-white">
+                    Combined Pool Usage ({storage.pool.combinedUsedLabel} / {storage.pool.combinedCapacityLabel})
+                  </span>
+                  <span className="font-mono-nums text-emerald-400 font-semibold">
+                    {storage.pool.combinedUsedPct}% used · {storage.pool.combinedFreeLabel} free
+                  </span>
+                </div>
+                <div className="h-2.5 w-full rounded-full bg-white/10 overflow-hidden">
+                  <div
+                    className="h-full bg-gradient-to-r from-emerald-500 to-teal-400 rounded-full transition-all"
+                    style={{ width: `${Math.min(100, storage.pool.combinedUsedPct)}%` }}
+                  />
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 pt-1">
+                  {storage.pool.nodes.map((node) => (
+                    <div
+                      key={node.id}
+                      className="p-3 rounded-xl bg-[#13161D] border border-white/10 space-y-1.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-white truncate">{node.label}</span>
+                        <span
+                          className={`text-[10px] font-bold uppercase shrink-0 ${
+                            node.healthy ? 'text-emerald-400' : 'text-red-400'
+                          }`}
+                        >
+                          {node.healthy ? 'Online' : 'Offline'}
+                        </span>
+                      </div>
+                      <p className="text-[10px] text-[#9CA3AF] truncate font-mono">
+                        {node.bucket} · {node.endpointHost}
+                      </p>
+                      <div className="flex items-center justify-between text-[10px] font-mono-nums text-[#D1D5DB]">
+                        <span>{node.objectCount} files</span>
+                        <span>
+                          {node.usedLabel} / {node.maxLabel}
+                        </span>
+                      </div>
+                      <div className="h-1.5 w-full rounded-full bg-white/10 overflow-hidden">
+                        <div
+                          className={`h-full rounded-full ${
+                            node.usedPct >= 90 ? 'bg-red-500' : node.usedPct >= 75 ? 'bg-amber-400' : 'bg-emerald-500'
+                          }`}
+                          style={{ width: `${Math.min(100, node.usedPct)}%` }}
+                        />
+                      </div>
+                      {node.error && (
+                        <p className="text-[10px] text-red-400 truncate">{node.error}</p>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-400/20 text-[11px] text-amber-200 leading-relaxed">
+                Multi-project storage pool is ready. Configure one or more S3-compatible buckets (Cloudflare R2, Backblaze B2, Supabase S3, AWS S3, or GCS S3) via server secrets <span className="font-mono">STORAGE_NODE_1_*</span>, <span className="font-mono">STORAGE_NODE_2_*</span> (or <span className="font-mono">STORAGE_POOL_JSON</span>) to combine their storage permanently.
+              </div>
+            )}
           </div>
         )}
       </div>

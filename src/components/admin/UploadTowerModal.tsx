@@ -212,6 +212,10 @@ export function UploadTowerModal({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!title.trim() || uploadingIcon || uploadingBanner || uploadingApk) return;
+    if (!apkMeta || !apkMeta.apkStorageId) {
+      setFormError('Tafadhali upload faili halali ya APK kwanza kabla ya kuchapisha product hii.');
+      return;
+    }
     setSubmitting(true);
     setFormError('');
     try {
@@ -340,18 +344,23 @@ export function UploadTowerModal({
                         type="number"
                         step={activeCurrency.decimals === 0 ? '1' : '0.01'}
                         min="0"
+                        placeholder="0 (Free)"
                         value={price}
                         onChange={(e) => setPrice(e.target.value)}
                         className="w-full px-4 py-2.5 rounded-xl bg-[#1C2029] border border-white/10 text-white text-sm focus:border-emerald-500 outline-none font-mono"
                       />
-                      {currencyCode !== 'USD' && Number(price) > 0 && (() => {
+                      {Number(price) <= 0 ? (
+                        <p className="text-[10px] text-emerald-400 mt-1">
+                          Free download (leave blank or 0)
+                        </p>
+                      ) : currencyCode !== 'USD' ? (() => {
                         const previewUsd = convertToUsd(Number(price) || 0, currencyCode);
                         return (
                           <p className="text-[10px] text-emerald-400 mt-1 font-mono">
                             ≈ ${previewUsd.toFixed(previewUsd < 1 ? 4 : 2)} USD stored
                           </p>
                         );
-                      })()}
+                      })() : null}
                     </div>
                   </div>
 

@@ -851,10 +851,10 @@ export interface AllGatewaysStatus {
   gateways: {
     nexus: PaymentGatewayEntry;
     harakapay?: PaymentGatewayEntry;
-    azampay: PaymentGatewayEntry;
+    azampay?: PaymentGatewayEntry;
     flutterwave: PaymentGatewayEntry;
     stripe: PaymentGatewayEntry;
-    paypal: PaymentGatewayEntry;
+    paypal?: PaymentGatewayEntry;
     bankCrypto: PaymentGatewayEntry;
     whatsapp: PaymentGatewayEntry;
   };
@@ -941,8 +941,41 @@ export async function fetchWebhookDiagnostics(): Promise<WebhookDiagnosticsStatu
   return data as WebhookDiagnosticsStatus;
 }
 
+export interface StoragePoolNodeStatus {
+  id: string;
+  label: string;
+  bucket: string;
+  endpointHost: string;
+  prefix: string;
+  healthy: boolean;
+  error?: string;
+  objectCount: number;
+  usedBytes: number;
+  usedLabel: string;
+  maxBytes: number;
+  maxLabel: string;
+  freeBytes: number;
+  freeLabel: string;
+  usedPct: number;
+}
+
+export interface StoragePoolSummaryStatus {
+  configured: boolean;
+  nodeCount: number;
+  healthyNodeCount: number;
+  combinedCapacityBytes: number;
+  combinedCapacityLabel: string;
+  combinedUsedBytes: number;
+  combinedUsedLabel: string;
+  combinedFreeBytes: number;
+  combinedFreeLabel: string;
+  combinedUsedPct: number;
+  totalObjectCount: number;
+  nodes: StoragePoolNodeStatus[];
+}
+
 export interface StorageVaultStatus {
-  backend: 'gcs' | 'local_vault';
+  backend: 'multi_pool' | 'gcs' | 'local_vault';
   cloudBucketConfigured: boolean;
   gcsBucketName: string;
   publicStorageBaseUrl: string;
@@ -953,6 +986,7 @@ export interface StorageVaultStatus {
   assetTotalBytes: number;
   assetTotalLabel: string;
   showcaseVerifiedCount: number;
+  pool?: StoragePoolSummaryStatus;
   checkedAt: string;
 }
 
@@ -1058,3 +1092,103 @@ export async function adminWipeServerStorage(): Promise<{ ok: boolean; deletedFi
     return { ok: false, deletedFiles: 0 };
   }
 }
+
+// ==================== ADMIN AI TYPES & METHODS ====================
+export interface AdminApkAiScanSecurityCheck {
+  title: string;
+  status: 'passed' | 'warning' | 'failed';
+  detail: string;
+}
+
+export interface AdminApkAiScanPermissionAudit {
+  permission: string;
+  risk: 'safe' | 'standard' | 'high';
+  rationale: string;
+}
+
+export interface AdminApkAiScanResult {
+  healthScore: number;
+  verdict: 'CLEAN' | 'LOW_RISK' | 'SUSPICIOUS' | 'CRITICAL';
+  summary: string;
+  architectureSupport: string;
+  targetAndroid: string;
+  minAndroid: string;
+  signatureStatus: string;
+  threatsDetected: number;
+  securityChecks: AdminApkAiScanSecurityCheck[];
+  permissionsAudit: AdminApkAiScanPermissionAudit[];
+  recommendation: 'APPROVE' | 'REVIEW' | 'REJECT' | 'SUSPEND';
+  recommendationNotes: string;
+  scannedAt: string;
+  aiPowered?: boolean;
+}
+
+export interface AdminAiOpsContext {
+  totalApps?: number;
+  approvedApps?: number;
+  pendingApps?: number;
+  suspendedApps?: number;
+  totalUsers?: number;
+  onlineUsers?: number;
+  vipUsers?: number;
+  totalDownloads?: number;
+  totalRevenueUsd?: number;
+  activeCurrency?: string;
+  appsOverview?: Array<{
+    id: string;
+    title: string;
+    status: string;
+    downloads: number;
+    price: number;
+    version: string;
+  }>;
+}
+
+export interface AdminAiOpsMessage {
+  role: 'user' | 'model';
+  text: string;
+}
+
+export async function scanApkWithAi(params: {
+  appId: string;
+  title: string;
+  packageName?: string;
+  versionName?: string;
+  versionCode?: number;
+  minAndroid?: string;
+  fileSizeLabel?: string;
+  sha256?: string;
+  apkStorageId?: string;
+  permissions?: string[];
+}): Promise<AdminApkAiScanResult> {
+  const headers = await authHeaders();
+  const res = await fetch('/api/admin/ai/scan-apk', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...headers },
+    body: JSON.stringify(params),
+  });
+  if (!res.ok) {
+    const data = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(data.error || `Hitilafu ya ukaguzi wa APK (HTTP ${res.status})`);
+  }
+  return (await res.json()) as AdminApkAiScanResult;
+}
+
+export async function chatAdminAiOps(params: {
+  message: string;
+  history?: AdminAiOpsMessage[];
+  context?: AdminAiOpsContext;
+}): Promise<{ reply: string }> {
+  const headers = await authHeaders();
+  const res = await fetch('/api/admin/ai/ops', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...headers },
+    body: JSON.stringify(params),
+  });
+  if (!res.ok) {
+    const data = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(data.error || `Hitilafu ya AI Sentinel (HTTP ${res.status})`);
+  }
+  return (await res.json()) as { reply: string };
+}
+

@@ -135,7 +135,7 @@ export function DeveloperPortalView({
   const [category, setCategory] = useState(categories[0]?.name || 'Tools');
   const [type, setType] = useState<'app' | 'game'>('app');
   const [pricingType, setPricingType] = useState<AppPricingType>('free');
-  const [priceUsd, setPriceUsd] = useState(2.99);
+  const [priceUsd, setPriceUsd] = useState(0);
   const [tokenPrice, setTokenPrice] = useState(50);
   const [shortDescription, setShortDescription] = useState('');
   const [description, setDescription] = useState('');
@@ -427,27 +427,31 @@ export function DeveloperPortalView({
     setPackageName(app.packageName || '');
     setCategory(app.category || categories[0]?.name || 'Tools');
     setType(app.type || 'app');
+    const rawBaseUsd = Number(app.priceUsd || 0);
+    const rawBaseTokens = Number(app.tokenPrice || 0);
     const normalizedType: AppPricingType =
-      app.pricingType === 'token'
+      app.pricingType === 'token' && rawBaseTokens > 0
         ? 'token'
-        : Number(app.priceUsd || 0) > 0 || app.pricingType === 'paid'
+        : rawBaseUsd > 0
           ? 'paid'
           : 'free';
     setPricingType(normalizedType);
-    const baseUsd = app.priceUsd && app.priceUsd > 0 ? app.priceUsd : 2.99;
     if (
+      normalizedType === 'paid' &&
       app.localCurrency &&
       app.localCurrency.toUpperCase() === currency.toUpperCase() &&
       typeof app.localPrice === 'number' &&
       app.localPrice > 0
     ) {
       setPriceUsd(roundLocalPrice(app.localPrice, currency));
-    } else {
+    } else if (normalizedType === 'paid' && rawBaseUsd > 0) {
       setPriceUsd(
         currency === 'USD'
-          ? baseUsd
-          : roundLocalPrice(convertUsdToCurrencyLive(baseUsd, currency), currency)
+          ? rawBaseUsd
+          : roundLocalPrice(convertUsdToCurrencyLive(rawBaseUsd, currency), currency)
       );
+    } else {
+      setPriceUsd(0);
     }
     setTokenPrice(app.tokenPrice && app.tokenPrice > 0 ? app.tokenPrice : 50);
     setShortDescription(app.shortDescription || '');
@@ -488,7 +492,7 @@ export function DeveloperPortalView({
     setTitle('');
     setPackageName('');
     setPricingType('free');
-    setPriceUsd(2.99);
+    setPriceUsd(0);
     setTokenPrice(50);
     setShortDescription('');
     setDescription('');
@@ -907,19 +911,24 @@ export function DeveloperPortalView({
         packageName,
         category,
         type,
-        pricingType,
+        pricingType:
+          pricingType === 'paid' && Number(priceUsd) > 0
+            ? 'paid'
+            : pricingType === 'token' && Number(tokenPrice) > 0
+              ? 'token'
+              : 'free',
         priceUsd:
-          pricingType === 'paid'
+          pricingType === 'paid' && Number(priceUsd) > 0
             ? Math.max(
-                0.01,
+                0.000001,
                 currency === 'USD'
-                  ? Number(priceUsd) || 0.99
-                  : convertCurrencyToUsdLive(Number(priceUsd) || 0, currency)
+                  ? Number(priceUsd)
+                  : convertCurrencyToUsdLive(Number(priceUsd), currency)
               )
             : 0,
         localPrice: pricingType === 'paid' && Number(priceUsd) > 0 ? Number(priceUsd) : 0,
         localCurrency: pricingType === 'paid' && Number(priceUsd) > 0 ? currency : '',
-        tokenPrice: pricingType === 'token' ? Math.max(1, Math.round(Number(tokenPrice) || 50)) : 0,
+        tokenPrice: pricingType === 'token' && Number(tokenPrice) > 0 ? Math.max(1, Math.round(Number(tokenPrice))) : 0,
         shortDescription,
         description,
         whatsNew,
@@ -1655,21 +1664,25 @@ export function DeveloperPortalView({
                 Price ({currencyInfo.code} — {currencyInfo.symbol})
                 <input
                   type="number"
-                  min={currency === 'USD' ? 0.49 : 0}
+                  min={0}
                   step={currencyInfo.decimals === 0 ? 1 : 0.01}
-                  required
+                  placeholder="0 (Free)"
                   value={priceUsd}
-                  onChange={(e) => setPriceUsd(Number(e.target.value))}
+                  onChange={(e) => setPriceUsd(Number(e.target.value) || 0)}
                   className="mt-1 w-full px-3.5 py-2.5 bg-[#0D0F13] border border-white/10 rounded-xl text-sm font-mono-nums text-[#F3F4F6] outline-none"
                 />
-                {currency !== 'USD' && Number(priceUsd) > 0 && (() => {
+                {Number(priceUsd) <= 0 ? (
+                  <span className="block text-[10px] text-emerald-400 mt-1">
+                    Leave blank or 0 to publish as Free
+                  </span>
+                ) : currency !== 'USD' ? (() => {
                   const previewUsd = convertCurrencyToUsdLive(Number(priceUsd) || 0, currency);
                   return (
                     <span className="block text-[10px] text-emerald-400 mt-1 font-mono">
                       ≈ ${previewUsd.toFixed(previewUsd < 1 ? 4 : 2)} USD stored (auto-converts live for buyers)
                     </span>
                   );
-                })()}
+                })() : null}
               </label>
             )}
             {pricingType === 'token' && (

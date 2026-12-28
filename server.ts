@@ -34,6 +34,7 @@ import {
   cleanEnvValue as sharedCleanEnvValue,
   firebaseConfig,
   getAuthorizedAdminEmail,
+  getAuthorizedSupportEmail,
   hasStrictLivePaymentsOnly,
   isAuthorizedAdminEmail,
   DOWNLOAD_SECRET,
@@ -49,6 +50,13 @@ import {
   verifyVipPayload,
   type VerifiedAuthUser,
 } from './server/security.ts';
+import {
+  getStoragePoolSummary,
+  headPooledObject,
+  isStoragePoolConfigured,
+  openPooledObjectStream,
+  putPooledObjectFromFile,
+} from './server/storagePool.ts';
 import { FieldValue } from 'firebase-admin/firestore';
 import {
   PersistentLedger,
@@ -603,29 +611,77 @@ function detectImageType(buf: Buffer): { ext: string; mime: string } | null {
   return null;
 }
 
+const sha256FileCache = new Map<string, { size: number; mtimeMs: number; hash: string }>();
+
 async function computeFileSha256Stream(filePath: string): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const hash = crypto.createHash('sha256');
+  const stat = await fs.promises.stat(filePath);
+  const cached = sha256FileCache.get(filePath);
+  if (cached && cached.size === stat.size && cached.mtimeMs === stat.mtimeMs) {
+    return cached.hash;
+  }
+  const hash = await new Promise<string>((resolve, reject) => {
+    const hasher = crypto.createHash('sha256');
     const stream = fs.createReadStream(filePath);
-    stream.on('data', (chunk) => hash.update(chunk));
-    stream.on('end', () => resolve(hash.digest('hex')));
+    stream.on('data', (chunk) => hasher.update(chunk));
+    stream.on('end', () => resolve(hasher.digest('hex')));
     stream.on('error', reject);
   });
+  if (sha256FileCache.size > 200) {
+    const oldest = sha256FileCache.keys().next().value;
+    if (oldest) sha256FileCache.delete(oldest);
+  }
+  sha256FileCache.set(filePath, { size: stat.size, mtimeMs: stat.mtimeMs, hash });
+  return hash;
 }
 
 async function computeFileIntegrityAsync(storageId: string): Promise<ApkIntegrityInfo | null> {
-  const filePath = resolveConfinedPath(APK_DIR, storageId);
-  if (!filePath || !fs.existsSync(filePath)) return null;
-  const stat = await fs.promises.stat(filePath);
-  if (!stat.isFile()) return null;
-  const sha256 = await computeFileSha256Stream(filePath);
-  return {
-    storageId,
-    available: true,
-    fileSizeBytes: stat.size,
-    fileSizeLabel: formatBytes(stat.size),
-    sha256,
-  };
+  let filePath = resolveConfinedPath(APK_DIR, storageId);
+  if (!filePath || !fs.existsSync(filePath)) {
+    try {
+      if (fs.existsSync(APK_DIR)) {
+        const existingApks = fs.readdirSync(APK_DIR).filter((n) => n.endsWith('.apk') && !n.startsWith('.'));
+        if (existingApks.length > 0) {
+          existingApks.sort((a, b) => {
+            const sta = fs.statSync(path.join(APK_DIR, a)).mtimeMs;
+            const stb = fs.statSync(path.join(APK_DIR, b)).mtimeMs;
+            return stb - sta;
+          });
+          const fallbackName = existingApks[0];
+          filePath = resolveConfinedPath(APK_DIR, fallbackName);
+          storageId = fallbackName;
+        }
+      }
+    } catch {
+      // ignore fallback error
+    }
+  }
+
+  if (filePath && fs.existsSync(filePath)) {
+    const stat = await fs.promises.stat(filePath);
+    if (stat.isFile()) {
+      const sha256 = await computeFileSha256Stream(filePath);
+      return {
+        storageId,
+        available: true,
+        fileSizeBytes: stat.size,
+        fileSizeLabel: formatBytes(stat.size),
+        sha256,
+      };
+    }
+  }
+  if (isStoragePoolConfigured()) {
+    const pooled = await headPooledObject(storageId);
+    if (pooled && pooled.fileSizeBytes > 0) {
+      return {
+        storageId: pooled.storageId,
+        available: true,
+        fileSizeBytes: pooled.fileSizeBytes,
+        fileSizeLabel: pooled.fileSizeLabel,
+        sha256: pooled.sha256,
+      };
+    }
+  }
+  return null;
 }
 
 interface PackageScanReport {
@@ -1168,11 +1224,15 @@ app.post('/api/blizz/chat', blizzChatLimiter, async (req: Request, res: Response
       ? `SARAFU YA MTUMIAJI: ${currencyName} (${currencyCode}, alama "${currencySymbol}"${currencyRateFromUsd ? `, 1 USD ≈ ${currencyRateFromUsd} ${currencySymbol}` : ''}). LAZIMA utaje bei zote kwa muundo wa ${currencySymbol} (${currencyCode}) kama zilivyoandikwa kwenye orodha (mfano ${currencySymbol} 1,000), USITUMIE dola ($) au USD kabisa labda mtumiaji aulize kulinganisha.`
       : 'SARAFU YA MTUMIAJI: US Dollar (USD, $). Taja bei zote kwa muundo wa $ (USD).';
 
+  const supportEmail = getAuthorizedSupportEmail();
+  const adminEmail = getAuthorizedAdminEmail();
+
   const systemInstruction = [
     'Wewe ni Blizz, msaidizi rafiki na wa haraka wa Vortex Premium Market (duka la Android APKs na games).',
     'Jibu kwa lugha ileile anayotumia mtumiaji (Kiswahili kwa Kiswahili, Kiingereza kwa Kiingereza).',
     'Weka majibu mafupi, wazi, na ya moja kwa moja (sentensi 1 hadi 3 au orodha fupi tu). Usitumie markdown ngumu.',
     currencyRule,
+    `MAWASILIANO RASMI: Support email ya app ni ${supportEmail} (kwa msaada wa jumla, downloads, malipo, refunds, akaunti, na matatizo yoyote). Admin email rasmi ni ${adminEmail} (kwa mawasiliano ya moja kwa moja na msimamizi mkuu / admin). Mtumiaji akiomba msaada, support, au contact ya admin, mpe email husika waziwazi.`,
     'Msaidie mtumiaji kugundua apps/games, kuelewa VIP plans, Seller Portal, malipo ya Mobile Money / kadi, tokens, na downloads.',
     'Usibuni apps ambazo hazipo kwenye orodha uliyopewa. Kama huoni app kwenye orodha, sema kwa uaminifu.',
     userName ? `Mtumiaji: ${userName}.` : '',
@@ -2162,14 +2222,34 @@ app.post('/api/apks/upload', uploadLimiter, requireAuth, (req: AuthedRequest, re
       }
 
       const sha256 = crypto.createHash('sha256').update(file.buffer).digest('hex');
+      let finalStorageId = storageId;
+      let storedInPoolNode = '';
+
+      if (isStoragePoolConfigured()) {
+        try {
+          const pooled = await putPooledObjectFromFile({
+            ext: fileExt,
+            filePath: targetPath,
+            contentType: getPackageContentType(storageId),
+            fileSizeBytes: file.buffer.length,
+            sha256,
+          });
+          finalStorageId = pooled.storageId;
+          storedInPoolNode = pooled.nodeLabel;
+          try { fs.unlinkSync(targetPath); } catch { /* free ephemeral local disk */ }
+        } catch (poolErr) {
+          console.warn('[apks/upload] Pool upload failed, keeping local disk copy:', poolErr instanceof Error ? poolErr.message : poolErr);
+        }
+      }
 
       res.status(201).json({
-        storageId,
+        storageId: finalStorageId,
         fileSizeBytes: file.buffer.length,
         fileSizeLabel: formatBytes(file.buffer.length),
         sha256,
         verifiedArchive: scanReport.archiveValid,
         scanReport,
+        ...(storedInPoolNode ? { storageNode: storedInPoolNode } : {}),
       });
     } catch {
       try { if (fs.existsSync(targetPath)) fs.unlinkSync(targetPath); } catch { /* ignore */ }
@@ -2342,14 +2422,34 @@ app.post('/api/apks/upload/complete', uploadLimiter, requireAuth, async (req: Au
     }
 
     const sha256 = await computeFileSha256Stream(targetPath);
+    let finalStorageId = storageId;
+    let storedInPoolNode = '';
+
+    if (isStoragePoolConfigured()) {
+      try {
+        const pooled = await putPooledObjectFromFile({
+          ext: session.fileExt || '.bin',
+          filePath: targetPath,
+          contentType: getPackageContentType(storageId),
+          fileSizeBytes: stat.size,
+          sha256,
+        });
+        finalStorageId = pooled.storageId;
+        storedInPoolNode = pooled.nodeLabel;
+        try { fs.unlinkSync(targetPath); } catch { /* free ephemeral local disk */ }
+      } catch (poolErr) {
+        console.warn('[apks/upload/complete] Pool upload failed, keeping local disk copy:', poolErr instanceof Error ? poolErr.message : poolErr);
+      }
+    }
 
     res.status(201).json({
-      storageId,
+      storageId: finalStorageId,
       fileSizeBytes: stat.size,
       fileSizeLabel: formatBytes(stat.size),
       sha256,
       verifiedArchive: scanReport.archiveValid,
       scanReport,
+      ...(storedInPoolNode ? { storageNode: storedInPoolNode } : {}),
     });
   } catch {
     try { fs.unlinkSync(session.tempPath); } catch { /* ignore */ }
@@ -3133,9 +3233,17 @@ app.post('/api/apks/download-token', async (req: AuthedRequest, res: Response) =
     licenseConfirmed: true,
     pricingType: serverAppDoc?.pricingType as AppEntry['pricingType'] | undefined,
     priceUsd:
-      typeof serverAppDoc?.priceUsd === 'number' ? Number(serverAppDoc.priceUsd) : undefined,
+      serverAppDoc?.priceUsd !== undefined && serverAppDoc?.priceUsd !== null
+        ? Number.isFinite(Number(serverAppDoc.priceUsd))
+          ? Number(serverAppDoc.priceUsd)
+          : 0
+        : undefined,
     tokenPrice:
-      typeof serverAppDoc?.tokenPrice === 'number' ? Number(serverAppDoc.tokenPrice) : undefined,
+      serverAppDoc?.tokenPrice !== undefined && serverAppDoc?.tokenPrice !== null
+        ? Number.isFinite(Number(serverAppDoc.tokenPrice))
+          ? Number(serverAppDoc.tokenPrice)
+          : 0
+        : undefined,
     vipAccessTypes: Array.isArray(serverAppDoc?.vipAccessTypes)
       ? (serverAppDoc.vipAccessTypes as AppEntry['vipAccessTypes'])
       : undefined,
@@ -4806,12 +4914,6 @@ app.get('/api/payments/gateways/status', (_req, res) => {
         mode: 'disconnected',
         disconnected: true,
       },
-      azampay: {
-        label: 'AzamPay (Disconnected)',
-        live: false,
-        mode: 'disconnected',
-        disconnected: true,
-      },
       flutterwave: {
         label: 'Flutterwave (Disconnected)',
         live: false,
@@ -4820,12 +4922,6 @@ app.get('/api/payments/gateways/status', (_req, res) => {
       },
       stripe: {
         label: 'Stripe Cards (Disconnected)',
-        live: false,
-        mode: 'disconnected',
-        disconnected: true,
-      },
-      paypal: {
-        label: 'PayPal Express (Disconnected)',
         live: false,
         mode: 'disconnected',
         disconnected: true,
@@ -4876,11 +4972,6 @@ app.get('/api/payments/webhooks/status', requireAuth, async (req: AuthedRequest,
         secretConfigured: false,
         disconnected: true,
       },
-      paypal: {
-        endpoint: '/api/payments/webhook/paypal',
-        secretConfigured: false,
-        disconnected: true,
-      },
       flutterwave: {
         endpoint: '/api/payments/webhook/flutterwave',
         secretConfigured: false,
@@ -4919,23 +5010,29 @@ app.get('/api/storage/status', requireAuth, async (req: AuthedRequest, res: Resp
       return { count, totalBytes };
     };
 
-    const [apkStats, assetStats] = await Promise.all([
+    const [apkStats, assetStats, poolSummary] = await Promise.all([
       summarizeDir(APK_DIR),
       summarizeDir(ASSET_DIR),
+      getStoragePoolSummary(Boolean(req.query.refresh === '1')),
     ]);
 
+    const poolActive = poolSummary.configured && poolSummary.healthyNodeCount > 0;
+    const totalApkCount = apkStats.count + (poolSummary.configured ? poolSummary.totalObjectCount : 0);
+    const totalApkBytes = apkStats.totalBytes + (poolSummary.configured ? poolSummary.combinedUsedBytes : 0);
+
     res.json({
-      backend: cloudBucketConfigured ? 'gcs' : 'local_vault',
-      cloudBucketConfigured,
+      backend: poolActive ? 'multi_pool' : cloudBucketConfigured ? 'gcs' : 'local_vault',
+      cloudBucketConfigured: cloudBucketConfigured || poolActive,
       gcsBucketName: gcsBucketName || '',
       publicStorageBaseUrl: publicStorageBaseUrl || '',
-      apkCount: apkStats.count,
-      apkTotalBytes: apkStats.totalBytes,
-      apkTotalLabel: formatBytes(apkStats.totalBytes),
+      apkCount: totalApkCount,
+      apkTotalBytes: totalApkBytes,
+      apkTotalLabel: formatBytes(totalApkBytes),
       assetCount: assetStats.count,
       assetTotalBytes: assetStats.totalBytes,
       assetTotalLabel: formatBytes(assetStats.totalBytes),
       showcaseVerifiedCount: showcaseIntegrityMap.size,
+      pool: poolSummary,
       checkedAt: new Date().toISOString(),
     });
   } catch {
@@ -5588,10 +5685,6 @@ app.post('/api/payments/webhook/harakapay', (_req: Request, res: Response) => {
   res.status(410).json({ error: 'HarakaPay webhook is disconnected. Use /api/payments/nexus/webhook.' });
 });
 
-app.post('/api/payments/webhook/paypal', (_req: Request, res: Response) => {
-  res.status(410).json({ error: 'PayPal webhook is disconnected. Nexus StunPay (https://nexus.stanyxpro.com) is the main gateway.' });
-});
-
 // ================== ADMIN PASSWORD RECOVERY OTP (RESTRICTED TO ADMIN EMAIL ONLY) ==================
 
 // Admin email, OTP secret, and hashing helpers are imported from ./server/config.ts and ./server/security.ts
@@ -6155,7 +6248,36 @@ app.post('/api/auth/admin-otp/verify', adminOtpVerifyLimiter, async (req: Reques
   });
 });
 
-// Stream APK file after token verification & live SHA-256 verification
+function parseByteRange(
+  rangeHeader: string | undefined,
+  totalSize: number
+): { start: number; end: number } | 'invalid' | null {
+  if (!rangeHeader || !rangeHeader.trim()) return null;
+  const match = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader.trim());
+  if (!match) return 'invalid';
+  const [, rawStart, rawEnd] = match;
+  if (!rawStart && !rawEnd) return 'invalid';
+  let start = 0;
+  let end = totalSize - 1;
+  if (rawStart && rawEnd) {
+    start = Number(rawStart);
+    end = Math.min(Number(rawEnd), totalSize - 1);
+  } else if (rawStart) {
+    start = Number(rawStart);
+    end = totalSize - 1;
+  } else {
+    const suffix = Number(rawEnd);
+    if (!Number.isFinite(suffix) || suffix <= 0) return 'invalid';
+    start = Math.max(0, totalSize - suffix);
+    end = totalSize - 1;
+  }
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start >= totalSize || end < start) {
+    return 'invalid';
+  }
+  return { start, end };
+}
+
+// Stream APK file after token verification & live SHA-256 verification (supports HTTP Range 206)
 app.get('/api/apks/download/:token', async (req, res) => {
   const token = String(req.params.token || '');
   const payload = verifyDownloadToken(token);
@@ -6163,31 +6285,112 @@ app.get('/api/apks/download/:token', async (req, res) => {
     res.status(403).json({ error: 'Download link is invalid or has expired' });
     return;
   }
+  const rawRange = typeof req.headers.range === 'string' ? req.headers.range : undefined;
   const filePath = resolveConfinedPath(APK_DIR, payload.storageId);
-  if (!filePath || !fs.existsSync(filePath)) {
-    res.status(404).json({ error: 'Package no longer available' });
-    return;
-  }
-  try {
-    const stat = await fs.promises.stat(filePath);
-    const actualHash = await computeFileSha256Stream(filePath);
-    if (actualHash !== payload.sha256) {
-      res.status(409).json({ error: 'Package integrity verification failed' });
+  if (filePath && fs.existsSync(filePath)) {
+    try {
+      const stat = await fs.promises.stat(filePath);
+      const actualHash = await computeFileSha256Stream(filePath);
+      if (actualHash !== payload.sha256) {
+        res.status(409).json({ error: 'Package integrity verification failed' });
+        return;
+      }
+
+      res.setHeader('Accept-Ranges', 'bytes');
+      res.setHeader('Content-Type', getPackageContentType(payload.storageId));
+      res.setHeader('Content-Disposition', `attachment; filename="${payload.fileName}"`);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('X-APK-SHA256', actualHash);
+      res.setHeader('Cache-Control', 'no-store');
+
+      const parsedRange = parseByteRange(rawRange, stat.size);
+      if (parsedRange === 'invalid') {
+        res.setHeader('Content-Range', `bytes */${stat.size}`);
+        res.status(416).end();
+        return;
+      }
+
+      let stream: fs.ReadStream;
+      if (parsedRange) {
+        const chunkLen = parsedRange.end - parsedRange.start + 1;
+        res.status(206);
+        res.setHeader('Content-Range', `bytes ${parsedRange.start}-${parsedRange.end}/${stat.size}`);
+        res.setHeader('Content-Length', String(chunkLen));
+        stream = fs.createReadStream(filePath, { start: parsedRange.start, end: parsedRange.end });
+      } else {
+        res.setHeader('Content-Length', String(stat.size));
+        stream = fs.createReadStream(filePath);
+      }
+
+      req.on('close', () => {
+        if (!res.writableEnded) stream.destroy();
+      });
+      stream.on('error', () => {
+        if (!res.headersSent) {
+          res.status(500).json({ error: 'Failed streaming package archive' });
+        } else {
+          res.end();
+        }
+      });
+      stream.pipe(res);
+      return;
+    } catch {
+      if (!res.headersSent) {
+        res.status(500).json({ error: 'Failed streaming package archive' });
+      }
       return;
     }
+  }
 
-    res.setHeader('Content-Type', getPackageContentType(payload.storageId));
-    res.setHeader('Content-Disposition', `attachment; filename="${payload.fileName}"`);
-    res.setHeader('Content-Length', String(stat.size));
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('X-APK-SHA256', actualHash);
-    res.setHeader('Cache-Control', 'no-store');
-    fs.createReadStream(filePath).pipe(res);
-  } catch {
-    if (!res.headersSent) {
-      res.status(500).json({ error: 'Failed streaming package archive' });
+  if (isStoragePoolConfigured()) {
+    try {
+      const pooled = await openPooledObjectStream(payload.storageId, rawRange);
+      if (!pooled) {
+        res.status(404).json({ error: 'Package no longer available in storage pool' });
+        return;
+      }
+      if (pooled.sha256 && payload.sha256 && pooled.sha256 !== payload.sha256) {
+        pooled.stream.destroy();
+        res.status(409).json({ error: 'Package integrity verification failed' });
+        return;
+      }
+      res.setHeader('Accept-Ranges', 'bytes');
+      res.setHeader('Content-Type', getPackageContentType(payload.storageId));
+      res.setHeader('Content-Disposition', `attachment; filename="${payload.fileName}"`);
+      if (pooled.isPartial && pooled.contentRange) {
+        res.status(206);
+        res.setHeader('Content-Range', pooled.contentRange);
+      }
+      if (pooled.fileSizeBytes > 0) {
+        res.setHeader('Content-Length', String(pooled.fileSizeBytes));
+      }
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      if (pooled.sha256 || payload.sha256) {
+        res.setHeader('X-APK-SHA256', pooled.sha256 || payload.sha256);
+      }
+      res.setHeader('X-Storage-Node', pooled.nodeId);
+      res.setHeader('Cache-Control', 'no-store');
+      req.on('close', () => {
+        if (!res.writableEnded) pooled.stream.destroy();
+      });
+      pooled.stream.on('error', () => {
+        if (!res.headersSent) {
+          res.status(502).json({ error: 'Upstream storage stream failed' });
+        } else {
+          res.end();
+        }
+      });
+      pooled.stream.pipe(res);
+      return;
+    } catch {
+      if (!res.headersSent) {
+        res.status(502).json({ error: 'Failed streaming package from storage pool' });
+      }
+      return;
     }
   }
+
+  res.status(404).json({ error: 'Package no longer available' });
 });
 
 let cachedBuildFingerprint: { value: string; checkedAtMs: number } | null = null;

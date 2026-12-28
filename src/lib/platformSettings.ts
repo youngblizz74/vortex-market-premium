@@ -49,6 +49,8 @@ export interface PlatformSettings {
   announcementBanner: string;
 }
 
+export const DEFAULT_SUPPORT_EMAIL = 'vortexsupport@gmail.com';
+
 export const DEFAULT_PLATFORM_SETTINGS: PlatformSettings = {
   currencyCode: 'USD',
   defaultCommissionPct: 15,
@@ -59,7 +61,7 @@ export const DEFAULT_PLATFORM_SETTINGS: PlatformSettings = {
   enableSellerPayouts: true,
   enableVipSubscriptions: true,
   autoEndExpiredSubscriptions: false,
-  supportEmail: '',
+  supportEmail: DEFAULT_SUPPORT_EMAIL,
   announcementBanner: '',
 };
 
@@ -87,7 +89,10 @@ export function normalizePlatformSettings(raw: Partial<PlatformSettings> | null 
       typeof raw.enableVipSubscriptions === 'boolean' ? raw.enableVipSubscriptions : true,
     autoEndExpiredSubscriptions:
       typeof raw.autoEndExpiredSubscriptions === 'boolean' ? raw.autoEndExpiredSubscriptions : false,
-    supportEmail: typeof raw.supportEmail === 'string' ? raw.supportEmail.slice(0, 120) : '',
+    supportEmail:
+      typeof raw.supportEmail === 'string' && raw.supportEmail.trim().length > 0
+        ? raw.supportEmail.trim().slice(0, 120)
+        : DEFAULT_SUPPORT_EMAIL,
     announcementBanner: typeof raw.announcementBanner === 'string' ? raw.announcementBanner.slice(0, 240) : '',
   };
 }
