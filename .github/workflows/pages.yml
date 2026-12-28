@@ -33,6 +33,7 @@ jobs:
               -e 's|/vortex-market-premium/vortex-market-premium/|/vortex-market-premium/|g' \
               "$html"
           done
+          sed -i "s|__VORTEX_BUILD_ID__|${GITHUB_SHA}|g" dist/sw.js
 
           # Publish a stable, explicit directory entry for the private admin route.
           mkdir -p dist/vortex-ops-7d91c4e8b2f64a1f

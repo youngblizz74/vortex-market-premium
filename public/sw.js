@@ -1,19 +1,20 @@
 const BUILD_ID = '__VORTEX_BUILD_ID__';
 const CACHE_NAME = `vortex-shell-${BUILD_ID}`;
+const BASE_PATH = '/vortex-market-premium/';
 const APP_SHELL = [
-  '/',
-  '/manifest.webmanifest',
-  '/admin-manifest.webmanifest',
-  '/favicon.ico',
-  '/pwa-192x192.png',
-  '/pwa-512x512.png',
-  '/pwa-maskable-512x512.png',
-  '/apple-touch-icon.png',
-  '/admin-favicon.ico',
-  '/admin-pwa-192x192.png',
-  '/admin-pwa-512x512.png',
-  '/admin-pwa-maskable-512x512.png',
-  '/admin-apple-touch-icon.png',
+  BASE_PATH,
+  `${BASE_PATH}manifest.webmanifest`,
+  `${BASE_PATH}admin-manifest.webmanifest`,
+  `${BASE_PATH}favicon.ico`,
+  `${BASE_PATH}pwa-192x192.png`,
+  `${BASE_PATH}pwa-512x512.png`,
+  `${BASE_PATH}pwa-maskable-512x512.png`,
+  `${BASE_PATH}apple-touch-icon.png`,
+  `${BASE_PATH}admin-favicon.ico`,
+  `${BASE_PATH}admin-pwa-192x192.png`,
+  `${BASE_PATH}admin-pwa-512x512.png`,
+  `${BASE_PATH}admin-pwa-maskable-512x512.png`,
+  `${BASE_PATH}admin-apple-touch-icon.png`,
 ];
 
 self.addEventListener('install', (event) => {
@@ -60,7 +61,7 @@ self.addEventListener('message', (event) => {
 });
 
 function isContentHashedAsset(pathname) {
-  return pathname.startsWith('/assets/') && /-[a-zA-Z0-9_-]{8,}\.(?:js|css|woff2?)$/i.test(pathname);
+  return pathname.includes('/assets/') && /-[a-zA-Z0-9_-]{8,}\.(?:js|css|woff2?)$/i.test(pathname);
 }
 
 self.addEventListener('fetch', (event) => {
@@ -73,6 +74,7 @@ self.addEventListener('fetch', (event) => {
   // Never intercept or cache the service worker itself, API routes, auth helpers, or Vite source modules.
   if (
     url.pathname === '/sw.js' ||
+    url.pathname === `${BASE_PATH}sw.js` ||
     url.pathname.startsWith('/api/') ||
     url.pathname.startsWith('/__/') ||
     url.pathname.startsWith('/@') ||
@@ -88,12 +90,14 @@ self.addEventListener('fetch', (event) => {
       fetch(new Request(request, { cache: 'no-cache' }))
         .then((response) => {
           // Only cache the Market shell for Market entry paths; never overwrite /index.html with Admin HTML.
-          if (response.ok && (url.pathname === '/' || url.pathname === '/index.html')) {
+          if (response.ok && (url.pathname === '/' || url.pathname === '/index.html' || url.pathname === BASE_PATH || url.pathname === `${BASE_PATH}index.html`)) {
             const copyForRoot = response.clone();
             const copyForIndex = response.clone();
             caches.open(CACHE_NAME).then((cache) => {
               cache.put('/', copyForRoot);
               cache.put('/index.html', copyForIndex);
+              cache.put(BASE_PATH, copyForRoot.clone());
+              cache.put(`${BASE_PATH}index.html`, copyForIndex.clone());
             });
           } else if (response.ok && url.pathname.startsWith('/vortex-ops-7d91c4e8b2f64a1f')) {
             const copyForAdmin = response.clone();

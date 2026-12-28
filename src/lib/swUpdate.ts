@@ -131,8 +131,12 @@ export function initPwaAutoUpdater(logPrefix = 'Vortex'): void {
   };
 
   const registerAndMonitor = () => {
+    const swUrl = `${window.location.pathname.startsWith('/vortex-market-premium/') ? '/vortex-market-premium/' : '/'}sw.js`;
+    const swScope = window.location.pathname.startsWith('/vortex-market-premium/')
+      ? '/vortex-market-premium/'
+      : '/';
     navigator.serviceWorker
-      .register('/sw.js', { scope: '/', updateViaCache: 'none' })
+      .register(swUrl, { scope: swScope, updateViaCache: 'none' })
       .then((reg) => {
         promoteWaitingWorker(reg);
 
