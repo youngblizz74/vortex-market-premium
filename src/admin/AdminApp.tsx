@@ -65,7 +65,16 @@ import {
   adminResolveRefundRequest,
   touchUserPresence,
 } from '../lib/marketplaceService';
-import { adminFetchAllVipOrders, seedVipEcosystemIfNeeded } from '../lib/vipService';
+import {
+  adminFetchAllVipOrders,
+  adminFetchAllVipData,
+  seedVipEcosystemIfNeeded,
+} from '../lib/vipService';
+import {
+  markChatMessageAsRead,
+  sendChatMessage,
+  subscribeToUserMessages,
+} from '../lib/chatService';
 import {
   adminFetchAllPayouts,
   adminToggleSellerAutoPayout,
@@ -83,6 +92,8 @@ import type {
   RefundRequest,
   SellerPayout,
   VipOrder,
+  VipSupportTicket,
+  ChatMessage,
 } from '../types/marketplace';
 import { ErrorBoundary } from '../components/ErrorBoundary';
 import {
@@ -163,6 +174,8 @@ export default function AdminApp() {
   const [refundRequests, setRefundRequests] = useState<RefundRequest[]>([]);
   const [payouts, setPayouts] = useState<SellerPayout[]>([]);
   const [vipOrders, setVipOrders] = useState<VipOrder[]>([]);
+  const [supportTickets, setSupportTickets] = useState<VipSupportTicket[]>([]);
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [dataSyncError, setDataSyncError] = useState('');
 
   // Modals state
@@ -211,6 +224,7 @@ export default function AdminApp() {
           fetchedRefunds,
           fetchedPayouts,
           fetchedOrders,
+          vipOverview,
           remoteSettings,
         ] = await Promise.all([
           track('categories', fetchCategories(), INITIAL_CATEGORIES),
@@ -223,6 +237,7 @@ export default function AdminApp() {
           track('refunds', adminFetchRefundRequests(), [] as RefundRequest[]),
           track('payouts', adminFetchAllPayouts(), [] as SellerPayout[]),
           track('vipOrders', adminFetchAllVipOrders(), [] as VipOrder[]),
+          track('vipSupport', adminFetchAllVipData().then((d) => d.supportTickets), [] as VipSupportTicket[]),
           track('settings', fetchPlatformSettings(), readCachedPlatformSettings()),
         ]);
         if (remoteCats.length > 0) setCategories(remoteCats);
@@ -235,6 +250,7 @@ export default function AdminApp() {
         setRefundRequests(fetchedRefunds);
         setPayouts(fetchedPayouts);
         setVipOrders(fetchedOrders);
+        setSupportTickets(vipOverview);
         setPlatformSettings(remoteSettings);
         setDataSyncError(
           failedSections.length > 0
@@ -248,6 +264,11 @@ export default function AdminApp() {
     },
     [isAdmin]
   );
+
+  useEffect(() => {
+    if (!isAdmin || !userProfile?.uid) return;
+    return subscribeToUserMessages(userProfile.uid, true, setChatMessages);
+  }, [isAdmin, userProfile?.uid]);
 
   const loadAdminDataRef = useRef(loadAdminData);
   useEffect(() => {
@@ -735,7 +756,12 @@ export default function AdminApp() {
               }
               notificationCount={
                 allApps.filter((a) => a.status === 'pending').length +
-                reports.filter((r) => r.status === 'open').length
+                reports.filter((r) => r.status === 'open').length +
+                refundRequests.filter((r) => r.status === 'pending').length +
+                supportTickets.filter((t) => t.status !== 'resolved').length +
+                chatMessages.filter(
+                  (m) => m.senderUid !== userProfile?.uid && m.senderRole !== 'admin' && !m.read
+                ).length
               }
             />
 
@@ -1428,7 +1454,30 @@ export default function AdminApp() {
               onClose={() => setNotificationModalOpen(false)}
               pendingApps={allApps.filter((a) => a.status === 'pending')}
               reports={reports}
+              refundRequests={refundRequests}
+              supportTickets={supportTickets}
+              chatMessages={chatMessages}
+              notifications={notifications}
+              adminUid={userProfile?.uid || ''}
               onNavigateTab={(tab) => setCurrentTab(tab)}
+              onOpenAppHealthModal={(app) => {
+                setAnalyzingApp(app);
+                setHealthModalOpen(true);
+              }}
+              onMarkMessageRead={async (messageId) => {
+                await markChatMessageAsRead(messageId);
+              }}
+              onReplyToUser={async ({ recipientUid, recipientName, text }) => {
+                if (!userProfile) return;
+                await sendChatMessage({
+                  senderUid: userProfile.uid,
+                  senderName: userProfile.displayName || 'Vortex Admin',
+                  senderRole: 'admin',
+                  recipientUid,
+                  recipientName,
+                  text,
+                });
+              }}
             />
           </>
         )}

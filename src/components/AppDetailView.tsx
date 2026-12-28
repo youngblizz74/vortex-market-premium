@@ -42,7 +42,11 @@ import type {
 } from '../types/marketplace';
 import { APP_ICON_PALETTES } from '../data/seedCatalog';
 import { CustomSelect } from './admin/CustomSelect';
-import { checkApkAvailability, requestSignedDownload } from '../lib/api';
+import {
+  checkApkAvailability,
+  requestSignedDownload,
+  verifySignedDownloadStream,
+} from '../lib/api';
 import {
   fetchAppReviews,
   fetchAppVersions,
@@ -424,7 +428,9 @@ export function AppDetailView({
   };
 
   const handleShare = async () => {
-    const shareUrl = `${window.location.origin}/app/${encodeURIComponent(app.id)}`;
+    const rawBase = (import.meta.env?.BASE_URL || '/').replace(/\/+$/, '');
+    const prefix = rawBase && rawBase !== '/' ? rawBase : '';
+    const shareUrl = `${window.location.origin}${prefix}/app/${encodeURIComponent(app.id)}`;
     if (navigator.share) {
       try {
         await navigator.share({
@@ -584,152 +590,21 @@ export function AppDetailView({
       setDlTotalBytes(signed.fileSizeBytes);
 
       setDlStage('downloading');
-      const CHUNK_SIZE = 4 * 1024 * 1024; // 4 MB chunks stay well under Cloud Run / proxy response caps
-      const totalSize = signed.fileSizeBytes || 0;
-      const readErrorMsg = async (resp: Response): Promise<string> => {
-        try {
-          const data = (await resp.json()) as { error?: string };
-          if (data?.error) return data.error;
-        } catch {
-          // Non-JSON proxy error
-        }
-        return `Download stream failed (HTTP ${resp.status}). Retry.`;
-      };
-
-      let blob: Blob;
-      if (totalSize > 8 * 1024 * 1024) {
-        const chunks: BlobPart[] = [];
-        let offset = 0;
-        let resolvedTotal = totalSize;
-        while (offset < resolvedTotal) {
-          if (controller.signal.aborted) return;
-          const end = Math.min(offset + CHUNK_SIZE - 1, resolvedTotal - 1);
-          let chunkResp: Response | null = null;
-          let lastErr: Error | null = null;
-          for (let attempt = 0; attempt < 3; attempt += 1) {
-            if (controller.signal.aborted) return;
-            try {
-              const r = await fetch(signed.downloadUrl, {
-                headers: { Range: `bytes=${offset}-${end}` },
-                signal: controller.signal,
-              });
-              if (r.ok || r.status === 206) {
-                chunkResp = r;
-                break;
-              }
-              lastErr = new Error(await readErrorMsg(r));
-              if (r.status === 403 || r.status === 404 || r.status === 409) {
-                throw lastErr;
-              }
-            } catch (e) {
-              if (isAbortedError(e)) return;
-              lastErr = e instanceof Error ? e : new Error('Download stream failed. Retry.');
-              if (
-                lastErr.message.includes('expired') ||
-                lastErr.message.includes('invalid') ||
-                lastErr.message.includes('integrity') ||
-                lastErr.message.includes('no longer available')
-              ) {
-                throw lastErr;
-              }
-            }
-            if (controller.signal.aborted) return;
-            await new Promise<void>((resolve) => {
-              const timer = window.setTimeout(resolve, 600 * (attempt + 1));
-              controller.signal.addEventListener(
-                'abort',
-                () => {
-                  window.clearTimeout(timer);
-                  resolve();
-                },
-                { once: true }
-              );
-            });
-          }
-          if (controller.signal.aborted) return;
-          if (!chunkResp) {
-            throw lastErr || new Error('Download stream failed. Retry.');
-          }
-          if (chunkResp.status === 200 && offset === 0) {
-            const fullBlob = await chunkResp.blob();
-            if (controller.signal.aborted) return;
-            setDlLoadedBytes(fullBlob.size);
-            blob = fullBlob;
-            offset = resolvedTotal;
-            chunks.length = 0;
-            chunks.push(fullBlob);
-            break;
-          }
-          const rangeHeader = chunkResp.headers.get('content-range') || '';
-          const totalMatch = /\/(\d+)$/.exec(rangeHeader);
-          if (totalMatch) {
-            resolvedTotal = Number(totalMatch[1]);
-            setDlTotalBytes(resolvedTotal);
-          }
-          const buf = await chunkResp.arrayBuffer();
-          if (controller.signal.aborted) return;
-          if (buf.byteLength === 0) {
-            throw new Error('Download stream ended prematurely. Retry.');
-          }
-          chunks.push(buf);
-          offset += buf.byteLength;
-          setDlLoadedBytes(offset);
-          if (resolvedTotal > 0) {
-            setDlProgress(Math.min(100, Math.round((offset / resolvedTotal) * 100)));
-          }
-        }
-        if (controller.signal.aborted) return;
-        blob =
-          chunks.length === 1 && chunks[0] instanceof Blob
-            ? chunks[0]
-            : new Blob(chunks, { type: 'application/vnd.android.package-archive' });
-      } else {
-        const response = await fetch(signed.downloadUrl, { signal: controller.signal });
-        if (!response.ok) {
-          throw new Error(await readErrorMsg(response));
-        }
-        const len = Number(response.headers.get('content-length') || 0);
-        const expectedTotal = len > 0 ? len : totalSize;
-        setDlTotalBytes(expectedTotal);
-
-        if (response.body) {
-          const reader = response.body.getReader();
-          const chunks: BlobPart[] = [];
-          let received = 0;
-          while (true) {
-            if (controller.signal.aborted) {
-              await reader.cancel().catch(() => {});
-              return;
-            }
-            const { done, value } = await reader.read();
-            if (done) break;
-            if (value) {
-              chunks.push(value);
-              received += value.byteLength;
-              setDlLoadedBytes(received);
-              if (expectedTotal > 0) {
-                setDlProgress(Math.min(100, Math.round((received / expectedTotal) * 100)));
-              }
-            }
-          }
-          blob = new Blob(chunks, { type: 'application/vnd.android.package-archive' });
-        } else {
-          blob = await response.blob();
-          setDlLoadedBytes(blob.size);
-        }
-      }
-
+      setDlProgress(35);
+      await verifySignedDownloadStream(signed.downloadUrl, fileExt, controller.signal);
       if (controller.signal.aborted) return;
+
+      setDlLoadedBytes(signed.fileSizeBytes || 0);
       setDlProgress(100);
 
-      const objectUrl = URL.createObjectURL(blob);
+      // Use native HTTP download directly (avoid blob: URLs which Android PackageInstaller often rejects).
       const a = document.createElement('a');
-      a.href = objectUrl;
+      a.href = signed.downloadUrl;
       a.download = fileName;
+      a.rel = 'noopener';
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
-      setTimeout(() => URL.revokeObjectURL(objectUrl), 10000);
 
       setDlStage('recording');
       await recordDownloadAndIncrement(

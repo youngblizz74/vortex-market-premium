@@ -635,30 +635,10 @@ async function computeFileSha256Stream(filePath: string): Promise<string> {
 }
 
 async function computeFileIntegrityAsync(storageId: string): Promise<ApkIntegrityInfo | null> {
-  let filePath = resolveConfinedPath(APK_DIR, storageId);
-  if (!filePath || !fs.existsSync(filePath)) {
-    try {
-      if (fs.existsSync(APK_DIR)) {
-        const existingApks = fs.readdirSync(APK_DIR).filter((n) => n.endsWith('.apk') && !n.startsWith('.'));
-        if (existingApks.length > 0) {
-          existingApks.sort((a, b) => {
-            const sta = fs.statSync(path.join(APK_DIR, a)).mtimeMs;
-            const stb = fs.statSync(path.join(APK_DIR, b)).mtimeMs;
-            return stb - sta;
-          });
-          const fallbackName = existingApks[0];
-          filePath = resolveConfinedPath(APK_DIR, fallbackName);
-          storageId = fallbackName;
-        }
-      }
-    } catch {
-      // ignore fallback error
-    }
-  }
-
+  const filePath = resolveConfinedPath(APK_DIR, storageId);
   if (filePath && fs.existsSync(filePath)) {
     const stat = await fs.promises.stat(filePath);
-    if (stat.isFile()) {
+    if (stat.isFile() && stat.size > 0) {
       const sha256 = await computeFileSha256Stream(filePath);
       return {
         storageId,
@@ -967,6 +947,21 @@ async function scanUploadedPackageFile(
     headBuf[1] === 0x4b &&
     (headBuf[2] === 0x03 || headBuf[2] === 0x05);
 
+  const hasZipEocd = tailBuf.includes(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
+  const isAndroidPackageExt = ext === '.apk' || ext === '.apks' || ext === '.xapk' || ext === '.aab';
+
+  if (isAndroidPackageExt && (!isZipMagic || !hasZipEocd)) {
+    return {
+      passed: false,
+      checks: [],
+      isAndroidApk: false,
+      archiveValid: false,
+      scannedAt: new Date().toISOString(),
+      reason:
+        'Invalid or corrupted APK archive (missing valid ZIP/APK headers or central directory). Please export a valid signed Android APK and re-upload.',
+    };
+  }
+
   const hasManifestEntry =
     tailBuf.includes(Buffer.from('AndroidManifest.xml')) ||
     headBuf.includes(Buffer.from('AndroidManifest.xml'));
@@ -976,7 +971,7 @@ async function scanUploadedPackageFile(
 
   const isAndroidApk = ext === '.apk' && isZipMagic && (hasManifestEntry || hasDexEntry);
   const isPdfMagic = headBuf.subarray(0, 5).toString('ascii') === '%PDF-';
-  const archiveValid = isZipMagic || isPdfMagic || fileSizeBytes > 0;
+  const archiveValid = isZipMagic || isPdfMagic || (!isAndroidPackageExt && fileSizeBytes > 0);
 
   let apkMetadata: ApkExtractedMetadata | undefined;
   if (isAndroidApk || (ext === '.apk' && isZipMagic)) {
@@ -6078,6 +6073,418 @@ app.post('/api/admin/system/wipe-storage', requireAuth, async (req: AuthedReques
   res.json({ ok: true, deletedFiles });
 });
 
+// ==================== ADMIN AI SECURITY SCANNER & OPERATIONS OVERSEER ====================
+interface DiskApkInspection {
+  foundOnDisk: boolean;
+  actualDiskSizeBytes: number;
+  sha256Computed: string;
+  validZipMagic: boolean;
+  hasAndroidManifest: boolean;
+  hasClassesDex: boolean;
+  hasSignatureFiles: boolean;
+  nativeAbis: string[];
+  totalEntriesInspected: number;
+}
+
+async function inspectApkArchiveOnDisk(filePath: string): Promise<DiskApkInspection> {
+  const result: DiskApkInspection = {
+    foundOnDisk: false,
+    actualDiskSizeBytes: 0,
+    sha256Computed: '',
+    validZipMagic: false,
+    hasAndroidManifest: false,
+    hasClassesDex: false,
+    hasSignatureFiles: false,
+    nativeAbis: [],
+    totalEntriesInspected: 0,
+  };
+
+  try {
+    const stat = await fs.promises.stat(filePath);
+    if (!stat.isFile()) return result;
+    result.foundOnDisk = true;
+    result.actualDiskSizeBytes = stat.size;
+    result.sha256Computed = await computeFileSha256Stream(filePath);
+
+    const fh = await fs.promises.open(filePath, 'r');
+    try {
+      const headBuf = Buffer.alloc(Math.min(4, stat.size));
+      await fh.read(headBuf, 0, headBuf.length, 0);
+      if (headBuf.length >= 4 && headBuf[0] === 0x50 && headBuf[1] === 0x4b && headBuf[2] === 0x03 && headBuf[3] === 0x04) {
+        result.validZipMagic = true;
+      }
+
+      // Read tail up to 256 KB to find ZIP End of Central Directory (PK\x05\x06) and inspect filenames
+      const tailSize = Math.min(stat.size, 256 * 1024);
+      const tailOffset = Math.max(0, stat.size - tailSize);
+      const tailBuf = Buffer.alloc(tailSize);
+      await fh.read(tailBuf, 0, tailSize, tailOffset);
+
+      let eocdIdx = -1;
+      for (let i = tailBuf.length - 22; i >= 0; i--) {
+        if (tailBuf[i] === 0x50 && tailBuf[i + 1] === 0x4b && tailBuf[i + 2] === 0x05 && tailBuf[i + 3] === 0x06) {
+          eocdIdx = i;
+          break;
+        }
+      }
+
+      if (eocdIdx >= 0) {
+        const cdSize = tailBuf.readUInt32LE(eocdIdx + 12);
+        const cdOffset = tailBuf.readUInt32LE(eocdIdx + 16);
+        const readCdSize = Math.min(cdSize, 512 * 1024);
+        if (cdOffset < stat.size && readCdSize > 0) {
+          const cdBuf = Buffer.alloc(readCdSize);
+          await fh.read(cdBuf, 0, readCdSize, cdOffset);
+          let pos = 0;
+          const abiSet = new Set<string>();
+          while (pos + 46 <= cdBuf.length && result.totalEntriesInspected < 800) {
+            if (cdBuf[pos] !== 0x50 || cdBuf[pos + 1] !== 0x4b || cdBuf[pos + 2] !== 0x01 || cdBuf[pos + 3] !== 0x02) {
+              break;
+            }
+            const nameLen = cdBuf.readUInt16LE(pos + 28);
+            const extraLen = cdBuf.readUInt16LE(pos + 30);
+            const commentLen = cdBuf.readUInt16LE(pos + 32);
+            const nameEnd = pos + 46 + nameLen;
+            if (nameEnd > cdBuf.length) break;
+            const entryName = cdBuf.toString('utf8', pos + 46, nameEnd);
+            result.totalEntriesInspected += 1;
+
+            if (entryName === 'AndroidManifest.xml') result.hasAndroidManifest = true;
+            if (/^classes\d*\.dex$/i.test(entryName)) result.hasClassesDex = true;
+            if (/^META-INF\/.+\.(RSA|DSA|EC|SF)$/i.test(entryName)) result.hasSignatureFiles = true;
+            const libMatch = entryName.match(/^lib\/([^/]+)\//);
+            if (libMatch && libMatch[1]) abiSet.add(libMatch[1]);
+
+            pos = nameEnd + extraLen + commentLen;
+          }
+          result.nativeAbis = Array.from(abiSet);
+        }
+      }
+    } finally {
+      await fh.close();
+    }
+  } catch {
+    // Return partial inspection info if file read fails
+  }
+
+  return result;
+}
+
+const adminAiScanSchema = z.object({
+  appId: z.string().min(1).max(120),
+  title: z.string().min(1).max(120),
+  packageName: z.string().max(160).optional(),
+  versionName: z.string().max(60).optional(),
+  versionCode: z.number().optional(),
+  minAndroid: z.string().max(40).optional(),
+  fileSizeLabel: z.string().max(40).optional(),
+  sha256: z.string().max(128).optional(),
+  apkStorageId: z.string().max(180).optional(),
+  permissions: z.array(z.string().max(120)).max(60).optional(),
+});
+
+app.post('/api/admin/ai/scan-apk', requireAuth, async (req: AuthedRequest, res: Response) => {
+  if (!isVerifiedAdminRequest(req)) {
+    res.status(403).json({ error: 'Ruhusa ya msimamizi mkuu inahitajika.' });
+    return;
+  }
+
+  const parsed = adminAiScanSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Taarifa za APK hazijakamilika kwa ukaguzi wa AI.' });
+    return;
+  }
+
+  const ai = getBlizzGeminiClient();
+  if (!ai) {
+    res.status(503).json({
+      error: 'Gemini AI haijasanidiwa kwenye server (GEMINI_API_KEY haipo).',
+    });
+    return;
+  }
+
+  const {
+    appId,
+    title,
+    packageName = `com.vortex.${appId.replace(/[^a-zA-Z0-9]/g, '').toLowerCase()}`,
+    versionName = '1.0.0',
+    minAndroid = 'Android 8.0+',
+    fileSizeLabel = '25 MB',
+    sha256 = '',
+    apkStorageId = '',
+    permissions = [],
+  } = parsed.data;
+
+  let diskInspection: DiskApkInspection = {
+    foundOnDisk: false,
+    actualDiskSizeBytes: 0,
+    sha256Computed: '',
+    validZipMagic: false,
+    hasAndroidManifest: false,
+    hasClassesDex: false,
+    hasSignatureFiles: false,
+    nativeAbis: [],
+    totalEntriesInspected: 0,
+  };
+
+  if (apkStorageId) {
+    const filePath = resolveConfinedPath(APK_DIR, apkStorageId);
+    if (filePath && fs.existsSync(filePath)) {
+      diskInspection = await inspectApkArchiveOnDisk(filePath);
+    }
+  }
+
+  const resolvedSha256 = diskInspection.sha256Computed || sha256 || 'Haijatajwa';
+  const effectivePermissions =
+    permissions.length > 0
+      ? permissions
+      : ['android.permission.INTERNET', 'android.permission.ACCESS_NETWORK_STATE', 'android.permission.POST_NOTIFICATIONS'];
+
+  const prompt = [
+    `Fanya ukaguzi wa kiusalama (Deep Security Scan) na tathmini ya kiufundi kwa APK hii iliyopakiwa kwenye Vortex Premium Market:`,
+    `- Jina la App: ${title}`,
+    `- Package ID: ${packageName}`,
+    `- Version: ${versionName}`,
+    `- Min Android: ${minAndroid}`,
+    `- Ukubwa wa Faili (Metadata): ${fileSizeLabel}`,
+    `- Hali ya Faili kwenye Server Storage: ${
+      diskInspection.foundOnDisk
+        ? `Limepatikana (${diskInspection.actualDiskSizeBytes} bytes, ZIP Magic: ${diskInspection.validZipMagic ? 'Sahihi PK' : 'Si ZIP halali'}, AndroidManifest.xml: ${diskInspection.hasAndroidManifest ? 'Ipo' : 'Haikuonekana'}, classes.dex: ${diskInspection.hasClassesDex ? 'Ipo' : 'Haikuonekana'}, META-INF Signature: ${diskInspection.hasSignatureFiles ? 'Ipo' : 'Haikuonekana'}, ABIs: ${diskInspection.nativeAbis.join(', ') || 'Universal/No native libs'}, Entries zilizokaguliwa: ${diskInspection.totalEntriesInspected})`
+        : 'Faili lipo kwenye storage ya mbali au halijapakuliwa kwenye local disk bado'
+    }`,
+    `- SHA-256 Checksum: ${resolvedSha256}`,
+    `- Permissions zilizopo (${effectivePermissions.length}): ${effectivePermissions.join(', ')}`,
+    `Chambua hatari zote zinazowezekana (uadilifu wa APK/ZIP, code signing, ruhusa hatarishi za Android, utangamano wa vifaa, na utayari wa soko). Iwapo faili halina saini au AndroidManifest au lina ruhusa hatarishi, eleza wazi kwenye summary na recommendations. Toa majibu kwa muundo wa JSON pekee.`,
+  ].join('\n');
+
+  try {
+    const interaction = await ai.interactions.create({
+      model: 'gemini-helium',
+      input: prompt,
+      system_instruction:
+        'Wewe ni Vortex Security Sentinel AI, mtaalamu wa usalama wa mifumo ya Android na ukaguzi wa kina wa faili za APK. Toa tathmini ya kweli, sahihi, na ya uwazi kwa Kiswahili fasaha ukizingatia taarifa halisi za faili ulizopewa.',
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: {
+          type: 'object',
+          properties: {
+            healthScore: { type: 'number' },
+            verdict: { type: 'string', enum: ['CLEAN', 'LOW_RISK', 'SUSPICIOUS', 'CRITICAL'] },
+            summary: { type: 'string' },
+            architectureSupport: { type: 'string' },
+            targetAndroid: { type: 'string' },
+            minAndroid: { type: 'string' },
+            signatureStatus: { type: 'string' },
+            threatsDetected: { type: 'integer' },
+            securityChecks: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  title: { type: 'string' },
+                  status: { type: 'string', enum: ['passed', 'warning', 'failed'] },
+                  detail: { type: 'string' },
+                },
+                required: ['title', 'status', 'detail'],
+              },
+            },
+            permissionsAudit: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  permission: { type: 'string' },
+                  risk: { type: 'string', enum: ['safe', 'standard', 'high'] },
+                  rationale: { type: 'string' },
+                },
+                required: ['permission', 'risk', 'rationale'],
+              },
+            },
+            recommendation: { type: 'string', enum: ['APPROVE', 'REVIEW', 'REJECT', 'SUSPEND'] },
+            recommendationNotes: { type: 'string' },
+          },
+          required: [
+            'healthScore',
+            'verdict',
+            'summary',
+            'architectureSupport',
+            'targetAndroid',
+            'minAndroid',
+            'signatureStatus',
+            'threatsDetected',
+            'securityChecks',
+            'permissionsAudit',
+            'recommendation',
+            'recommendationNotes',
+          ],
+        },
+      },
+      store: false,
+    });
+
+    const rawOutput = (interaction.output_text || '')
+      .trim()
+      .replace(/^```json\s*/i, '')
+      .replace(/^```\s*/i, '')
+      .replace(/\s*```$/i, '');
+
+    if (!rawOutput) {
+      res.status(502).json({ error: 'Gemini AI haikutoa ripoti ya ukaguzi. Tafadhali jaribu tena.' });
+      return;
+    }
+
+    const parsedJson = JSON.parse(rawOutput) as Record<string, unknown>;
+    if (!parsedJson || !parsedJson.verdict) {
+      res.status(502).json({ error: 'Majibu ya Gemini AI hayakupangwa vizuri. Jaribu tena.' });
+      return;
+    }
+
+    res.json({
+      ...parsedJson,
+      scannedAt: new Date().toISOString(),
+      aiPowered: true,
+      diskInspection,
+    });
+  } catch (aiErr) {
+    console.error('[admin/ai/scan-apk] Gemini scan error:', aiErr);
+    res.status(502).json({
+      error: 'Imeshindwa kuwasiliana na Gemini AI kwa ukaguzi wa APK. Jaribu tena baada ya muda mfupi.',
+    });
+  }
+});
+
+const adminAiOpsSchema = z.object({
+  message: z.string().trim().min(1).max(2000),
+  history: z
+    .array(
+      z.object({
+        role: z.enum(['user', 'model']),
+        text: z.string().max(3000),
+      })
+    )
+    .max(12)
+    .optional(),
+  context: z
+    .object({
+      totalApps: z.number().optional(),
+      approvedApps: z.number().optional(),
+      pendingApps: z.number().optional(),
+      suspendedApps: z.number().optional(),
+      totalUsers: z.number().optional(),
+      onlineUsers: z.number().optional(),
+      vipUsers: z.number().optional(),
+      totalDownloads: z.number().optional(),
+      totalRevenueUsd: z.number().optional(),
+      activeCurrency: z.string().optional(),
+      appsOverview: z
+        .array(
+          z.object({
+            id: z.string(),
+            title: z.string(),
+            status: z.string(),
+            downloads: z.number(),
+            price: z.number(),
+            version: z.string(),
+          })
+        )
+        .max(30)
+        .optional(),
+    })
+    .optional(),
+});
+
+app.post('/api/admin/ai/ops', requireAuth, async (req: AuthedRequest, res: Response) => {
+  if (!isVerifiedAdminRequest(req)) {
+    res.status(403).json({ error: 'Ruhusa ya msimamizi mkuu inahitajika.' });
+    return;
+  }
+
+  const parsed = adminAiOpsSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Ujumbe si sahihi. Tafadhali andika upya swali lako.' });
+    return;
+  }
+
+  const ai = getBlizzGeminiClient();
+  if (!ai) {
+    res.status(503).json({
+      error: 'Gemini AI haijasanidiwa kwenye server (GEMINI_API_KEY haipo).',
+    });
+    return;
+  }
+
+  const { message, history = [], context = {} } = parsed.data;
+
+  const appsContext =
+    context.appsOverview && context.appsOverview.length > 0
+      ? context.appsOverview
+          .map(
+            (a) =>
+              `- [${a.status.toUpperCase()}] ${a.title} (ID: ${a.id}, v${a.version}): Downloads ${a.downloads}, Bei $${a.price}`
+          )
+          .join('\n')
+      : 'Hakuna apps zilizopakiwa bado.';
+
+  const opsContextPrompt = [
+    `TAARIFA ZA MOJA KWA MOJA ZA SOKO (VORTEX OPS CONTEXT):`,
+    `- Jumla ya Apps: ${context.totalApps ?? 0} (Approved: ${context.approvedApps ?? 0}, Pending: ${context.pendingApps ?? 0}, Suspended: ${context.suspendedApps ?? 0})`,
+    `- Watumiaji: ${context.totalUsers ?? 0} (Online: ${context.onlineUsers ?? 0}, VIP Subscribers: ${context.vipUsers ?? 0})`,
+    `- Jumla ya Downloads: ${context.totalDownloads ?? 0}`,
+    `- Jumla ya Mapato: $${(context.totalRevenueUsd ?? 0).toFixed(2)} USD (Sarafu: ${context.activeCurrency || 'TZS'})`,
+    `- Orodha ya Apps zilizopo:\n${appsContext}`,
+  ].join('\n');
+
+  const systemInstruction = [
+    'Wewe ni Vortex Sentinel AI — Msimamizi Mkuu wa Kiakili wa Vortex Premium Market (Chief AI Operations Overseer).',
+    'Unamsaidia Admin Mkuu kusimamia na kuendesha soko zima la APKs, watumiaji, mapato, usalama wa mifumo, na moderation.',
+    'Jibu kwa Kiswahili fasaha, cha heshima, chenye taarifa za kweli, takwimu halisi kutoka kwenye muktadha uliopewa, na hatua thabiti za kiutawala.',
+    'Kama kuna app inayosubiri approval (Pending), mpe ushauri wa kina wa kufanya AI Scan kwanza kabla ya kuipitisha.',
+    'Toa mapendekezo ya vitendo ya kuongeza mapato, kulinda soko dhidi ya apps hatarishi, na kuongeza watumiaji wa VIP.',
+    opsContextPrompt,
+  ].join('\n');
+
+  try {
+    const conversationInput = [
+      ...history.map((turn) =>
+        turn.role === 'model'
+          ? {
+              type: 'model_output' as const,
+              content: [{ type: 'text' as const, text: turn.text }],
+            }
+          : {
+              type: 'user_input' as const,
+              content: [{ type: 'text' as const, text: turn.text }],
+            }
+      ),
+      {
+        type: 'user_input' as const,
+        content: [{ type: 'text' as const, text: message }],
+      },
+    ];
+
+    const interaction = await ai.interactions.create({
+      model: 'gemini-helium',
+      input: history.length > 0 ? conversationInput : message,
+      system_instruction: systemInstruction,
+      store: false,
+    });
+
+    const replyText = (interaction.output_text || '').trim();
+    if (!replyText) {
+      res.status(502).json({ error: 'Gemini AI haikutoa jibu. Tafadhali jaribu tena.' });
+      return;
+    }
+
+    res.json({ reply: replyText });
+  } catch (err) {
+    console.error('[admin/ai/ops] Error:', err);
+    res.status(502).json({
+      error: 'Hitilafu ya kuwasiliana na Gemini AI. Tafadhali jaribu tena baada ya muda mfupi.',
+    });
+  }
+});
+
 const adminOtpRequestLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 6,
@@ -6290,18 +6697,41 @@ app.get('/api/apks/download/:token', async (req, res) => {
   if (filePath && fs.existsSync(filePath)) {
     try {
       const stat = await fs.promises.stat(filePath);
+      if (stat.size < 4) {
+        res.status(422).json({ error: 'Stored package file is empty or truncated.' });
+        return;
+      }
+      const lowerExt = path.extname(payload.storageId).toLowerCase();
+      if (lowerExt === '.apk' || lowerExt === '.apks' || lowerExt === '.xapk' || lowerExt === '.aab') {
+        const hdr = Buffer.alloc(4);
+        const fh = await fs.promises.open(filePath, 'r');
+        try {
+          await fh.read(hdr, 0, 4, 0);
+        } finally {
+          await fh.close();
+        }
+        const validZipMagic = hdr[0] === 0x50 && hdr[1] === 0x4b && (hdr[2] === 0x03 || hdr[2] === 0x05);
+        if (!validZipMagic) {
+          res.status(422).json({ error: 'Stored APK archive is corrupted. Please re-upload a valid APK.' });
+          return;
+        }
+      }
       const actualHash = await computeFileSha256Stream(filePath);
       if (actualHash !== payload.sha256) {
         res.status(409).json({ error: 'Package integrity verification failed' });
         return;
       }
 
+      const safeDispositionName = payload.fileName.replace(/["\r\n]/g, '_');
       res.setHeader('Accept-Ranges', 'bytes');
       res.setHeader('Content-Type', getPackageContentType(payload.storageId));
-      res.setHeader('Content-Disposition', `attachment; filename="${payload.fileName}"`);
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="${safeDispositionName}"; filename*=UTF-8''${encodeURIComponent(safeDispositionName)}`
+      );
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('X-APK-SHA256', actualHash);
-      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('Cache-Control', 'no-store, no-transform');
 
       const parsedRange = parseByteRange(rawRange, stat.size);
       if (parsedRange === 'invalid') {
@@ -6354,9 +6784,13 @@ app.get('/api/apks/download/:token', async (req, res) => {
         res.status(409).json({ error: 'Package integrity verification failed' });
         return;
       }
+      const safeDispositionName = payload.fileName.replace(/["\r\n]/g, '_');
       res.setHeader('Accept-Ranges', 'bytes');
       res.setHeader('Content-Type', getPackageContentType(payload.storageId));
-      res.setHeader('Content-Disposition', `attachment; filename="${payload.fileName}"`);
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="${safeDispositionName}"; filename*=UTF-8''${encodeURIComponent(safeDispositionName)}`
+      );
       if (pooled.isPartial && pooled.contentRange) {
         res.status(206);
         res.setHeader('Content-Range', pooled.contentRange);
@@ -6369,7 +6803,7 @@ app.get('/api/apks/download/:token', async (req, res) => {
         res.setHeader('X-APK-SHA256', pooled.sha256 || payload.sha256);
       }
       res.setHeader('X-Storage-Node', pooled.nodeId);
-      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('Cache-Control', 'no-store, no-transform');
       req.on('close', () => {
         if (!res.writableEnded) pooled.stream.destroy();
       });

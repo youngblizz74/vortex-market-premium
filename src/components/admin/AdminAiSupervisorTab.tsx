@@ -108,11 +108,12 @@ export function AdminAiSupervisorTab({
       setMessages((prev) => [...prev, { role: 'model', text: res.reply }]);
     } catch (err) {
       console.error('[AdminAiSupervisorTab] Chat error:', err);
+      const errMsg = err instanceof Error ? err.message : 'Imeshindwa kuwasiliana na Gemini AI.';
       setMessages((prev) => [
         ...prev,
         {
           role: 'model',
-          text: 'Hitilafu: Imeshindwa kuwasiliana na Gemini AI. Hakikisha server ipo hewani au jaribu tena.',
+          text: `Hitilafu: ${errMsg}`,
         },
       ]);
     } finally {

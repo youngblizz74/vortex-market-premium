@@ -24,7 +24,11 @@ import {
   Zap,
 } from 'lucide-react';
 import type { AppEntry, AppVersion, VipTier } from '../types/marketplace';
-import { checkApkAvailability, requestSignedDownload } from '../lib/api';
+import {
+  checkApkAvailability,
+  requestSignedDownload,
+  verifySignedDownloadStream,
+} from '../lib/api';
 import { recordDownloadAndIncrement } from '../lib/marketplaceService';
 import { AppIcon } from './AppIcon';
 import { shortHash } from '../lib/format';
@@ -99,7 +103,8 @@ export function DownloadModal({
       })
       .catch(() => {
         if (!cancelled) {
-          setPhase('ready'); // Fallback to ready with embedded hash
+          setPhase('error');
+          setErrorMsg('Unable to verify APK availability on server right now.');
         }
       });
 
@@ -110,7 +115,7 @@ export function DownloadModal({
 
   const handleStartDownload = async () => {
     setPhase('downloading');
-    setDownloadProgress(10);
+    setDownloadProgress(20);
     setErrorMsg('');
 
     try {
@@ -131,28 +136,21 @@ export function DownloadModal({
       setDownloadUrl(signed.downloadUrl);
       setVerifiedHash(signed.sha256);
       setFileSizeLabel(signed.fileSizeLabel);
+      setDownloadProgress(65);
 
-      // Simulate high-speed download progress
-      let currentProgress = 25;
-      const interval = setInterval(() => {
-        currentProgress += Math.floor(Math.random() * 20) + 15;
-        if (currentProgress >= 100) {
-          clearInterval(interval);
-          setDownloadProgress(100);
+      await verifySignedDownloadStream(signed.downloadUrl, fileExt);
+      setDownloadProgress(100);
 
-          // Trigger browser file download
-          const anchor = document.createElement('a');
-          anchor.href = signed.downloadUrl;
-          anchor.download = fileName;
-          document.body.appendChild(anchor);
-          anchor.click();
-          document.body.removeChild(anchor);
+      // Trigger direct native HTTP file download immediately
+      const anchor = document.createElement('a');
+      anchor.href = signed.downloadUrl;
+      anchor.download = fileName;
+      anchor.rel = 'noopener';
+      document.body.appendChild(anchor);
+      anchor.click();
+      document.body.removeChild(anchor);
 
-          setPhase('completed');
-        } else {
-          setDownloadProgress(currentProgress);
-        }
-      }, 150);
+      setPhase('completed');
 
       // Record download history & increment counter
       await recordDownloadAndIncrement(

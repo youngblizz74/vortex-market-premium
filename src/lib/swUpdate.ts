@@ -59,6 +59,8 @@ export function initPwaAutoUpdater(logPrefix = 'Vortex'): void {
     try {
       const res = await fetch('/api/app-version', { cache: 'no-store' });
       if (!res.ok) return;
+      const contentType = (res.headers.get('content-type') || '').toLowerCase();
+      if (!contentType.includes('application/json')) return;
       const data = (await res.json()) as { buildId?: string };
       const remoteBuildId = String(data?.buildId || '').trim();
       if (!remoteBuildId) return;
@@ -131,10 +133,31 @@ export function initPwaAutoUpdater(logPrefix = 'Vortex'): void {
   };
 
   const registerAndMonitor = () => {
-    const swUrl = `${window.location.pathname.startsWith('/vortex-market-premium/') ? '/vortex-market-premium/' : '/'}sw.js`;
+    const rawBase = (import.meta.env?.BASE_URL || '/').trim();
+    const baseScope = rawBase.endsWith('/') ? rawBase : `${rawBase}/`;
     const swScope = window.location.pathname.startsWith('/vortex-market-premium/')
       ? '/vortex-market-premium/'
-      : '/';
+      : baseScope;
+    const swUrl = `${swScope}sw.js`;
+
+    // Unregister any old service worker from a mismatched scope (e.g. /vortex-market-premium/ on /)
+    navigator.serviceWorker
+      .getRegistrations()
+      .then((regs) =>
+        Promise.all(
+          regs
+            .filter((r) => {
+              try {
+                return new URL(r.scope).pathname !== swScope;
+              } catch {
+                return false;
+              }
+            })
+            .map((r) => r.unregister().catch(() => false))
+        )
+      )
+      .catch(() => {});
+
     navigator.serviceWorker
       .register(swUrl, { scope: swScope, updateViaCache: 'none' })
       .then((reg) => {

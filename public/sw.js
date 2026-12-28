@@ -1,29 +1,45 @@
 const BUILD_ID = '__VORTEX_BUILD_ID__';
 const CACHE_NAME = `vortex-shell-${BUILD_ID}`;
-const BASE_PATH = '/vortex-market-premium/';
-const APP_SHELL = [
-  BASE_PATH,
-  `${BASE_PATH}manifest.webmanifest`,
-  `${BASE_PATH}admin-manifest.webmanifest`,
-  `${BASE_PATH}favicon.ico`,
-  `${BASE_PATH}pwa-192x192.png`,
-  `${BASE_PATH}pwa-512x512.png`,
-  `${BASE_PATH}pwa-maskable-512x512.png`,
-  `${BASE_PATH}apple-touch-icon.png`,
-  `${BASE_PATH}admin-favicon.ico`,
-  `${BASE_PATH}admin-pwa-192x192.png`,
-  `${BASE_PATH}admin-pwa-512x512.png`,
-  `${BASE_PATH}admin-pwa-maskable-512x512.png`,
-  `${BASE_PATH}admin-apple-touch-icon.png`,
-];
+
+function getBasePath() {
+  try {
+    const scopePath = new URL(self.registration.scope).pathname || '/';
+    return scopePath.endsWith('/') ? scopePath : `${scopePath}/`;
+  } catch {
+    return '/';
+  }
+}
+
+function getAppShell(basePath) {
+  return [
+    basePath,
+    `${basePath}index.html`,
+    `${basePath}manifest.webmanifest`,
+    `${basePath}favicon.ico`,
+    `${basePath}pwa-192x192.png`,
+    `${basePath}pwa-512x512.png`,
+    `${basePath}apple-touch-icon.png`,
+  ];
+}
 
 self.addEventListener('install', (event) => {
+  const basePath = getBasePath();
+  const shell = getAppShell(basePath);
   event.waitUntil(
     caches
       .open(CACHE_NAME)
       .then((cache) =>
         Promise.allSettled(
-          APP_SHELL.map((asset) => cache.add(new Request(asset, { cache: 'reload' })))
+          shell.map(async (asset) => {
+            const resp = await fetch(asset, { cache: 'reload' });
+            if (!resp.ok) return;
+            const ct = (resp.headers.get('content-type') || '').toLowerCase();
+            // Do not pollute non-HTML icon/manifest entries with SPA index.html fallbacks.
+            if (!asset.endsWith('/') && !asset.endsWith('.html') && ct.includes('text/html')) {
+              return;
+            }
+            await cache.put(asset, resp);
+          })
         )
       )
       .then(() => self.skipWaiting())
@@ -71,47 +87,77 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
 
-  // Never intercept or cache the service worker itself, API routes, auth helpers, or Vite source modules.
+  const basePath = getBasePath();
+
+  // Never intercept service worker, API routes, package downloads, auth helpers, or dev source modules.
   if (
     url.pathname === '/sw.js' ||
-    url.pathname === `${BASE_PATH}sw.js` ||
+    url.pathname === `${basePath}sw.js` ||
     url.pathname.startsWith('/api/') ||
+    url.pathname.startsWith(`${basePath}api/`) ||
+    url.pathname.startsWith('/storage/') ||
     url.pathname.startsWith('/__/') ||
     url.pathname.startsWith('/@') ||
     url.pathname.startsWith('/node_modules/') ||
-    url.pathname.startsWith('/src/') && !url.pathname.startsWith('/src/assets/')
+    /\.(?:apk|apks|xapk|aab|zip|bin)$/i.test(url.pathname) ||
+    (url.pathname.startsWith('/src/') && !url.pathname.startsWith('/src/assets/'))
   ) {
     return;
   }
 
-  // Always network-first for HTML page navigations so installed PWAs pick up every deploy immediately.
+  // Network-first for HTML page navigations using the original request so redirects & credentials never break.
   if (request.mode === 'navigate') {
     event.respondWith(
-      fetch(new Request(request, { cache: 'no-cache' }))
+      fetch(request)
         .then((response) => {
-          // Only cache the Market shell for Market entry paths; never overwrite /index.html with Admin HTML.
-          if (response.ok && (url.pathname === '/' || url.pathname === '/index.html' || url.pathname === BASE_PATH || url.pathname === `${BASE_PATH}index.html`)) {
-            const copyForRoot = response.clone();
-            const copyForIndex = response.clone();
-            caches.open(CACHE_NAME).then((cache) => {
-              cache.put('/', copyForRoot);
-              cache.put('/index.html', copyForIndex);
-              cache.put(BASE_PATH, copyForRoot.clone());
-              cache.put(`${BASE_PATH}index.html`, copyForIndex.clone());
-            });
-          } else if (response.ok && url.pathname.startsWith('/vortex-ops-7d91c4e8b2f64a1f')) {
-            const copyForAdmin = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(request, copyForAdmin));
+          const ct = (response.headers.get('content-type') || '').toLowerCase();
+          if (response.ok && response.type === 'basic' && ct.includes('text/html')) {
+            const adminPrefix = `${basePath}vortex-ops-7d91c4e8b2f64a1f`;
+            if (url.pathname.startsWith(adminPrefix) || url.pathname.startsWith('/vortex-ops-7d91c4e8b2f64a1f')) {
+              const copyForAdmin = response.clone();
+              caches.open(CACHE_NAME).then((cache) => cache.put(request, copyForAdmin)).catch(() => {});
+            } else if (
+              url.pathname === basePath ||
+              url.pathname === `${basePath}index.html` ||
+              url.pathname === '/' ||
+              url.pathname === '/index.html'
+            ) {
+              const copyForRoot = response.clone();
+              caches.open(CACHE_NAME).then((cache) => {
+                cache.put(basePath, copyForRoot.clone());
+                cache.put(`${basePath}index.html`, copyForRoot);
+              }).catch(() => {});
+            }
           }
           return response;
         })
         .catch(async () => {
           const exact = await caches.match(request);
           if (exact) return exact;
-          if (url.pathname.startsWith('/vortex-ops-7d91c4e8b2f64a1f')) {
-            return caches.match('/vortex-ops-7d91c4e8b2f64a1f/');
+
+          const adminPrefix = `${basePath}vortex-ops-7d91c4e8b2f64a1f`;
+          if (url.pathname.startsWith(adminPrefix) || url.pathname.startsWith('/vortex-ops-7d91c4e8b2f64a1f')) {
+            const adminShell =
+              (await caches.match(`${adminPrefix}/`)) ||
+              (await caches.match('/vortex-ops-7d91c4e8b2f64a1f/'));
+            if (adminShell) return adminShell;
           }
-          return (await caches.match('/')) || (await caches.match('/index.html'));
+
+          const shell =
+            (await caches.match(basePath)) ||
+            (await caches.match(`${basePath}index.html`)) ||
+            (await caches.match('/')) ||
+            (await caches.match('/index.html'));
+          if (shell) return shell;
+
+          return new Response(
+            '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Vortex Market — Offline</title></head><body style="background:#0D0F13;color:#F3F4F6;font-family:sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:24px;text-align:center"><div><h2>Connection Unavailable</h2><p style="color:#9CA3AF">Please check your internet connection and reload.</p><button onclick="location.reload()" style="background:#10B981;color:#0D0F13;border:none;padding:10px 20px;border-radius:10px;font-weight:700;cursor:pointer">Retry</button></div></body></html>',
+            {
+              status: 503,
+              statusText: 'Service Unavailable',
+              headers: { 'Content-Type': 'text/html; charset=utf-8' },
+            }
+          );
         })
     );
     return;
@@ -125,7 +171,7 @@ self.addEventListener('fetch', (event) => {
         const response = await fetch(request);
         if (response.ok) {
           const copy = response.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
+          caches.open(CACHE_NAME).then((cache) => cache.put(request, copy)).catch(() => {});
         }
         return response;
       })
@@ -133,17 +179,17 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Un-hashed static assets (icons, manifests, /src/assets/* images): Network-First with offline fallback.
-  const isStaticAsset = /\.(?:js|css|svg|png|jpg|jpeg|webp|gif|ico|woff2?|webmanifest)$/i.test(
+  // Un-hashed static assets (icons, manifests, /src/assets/* images): Network-First with cache fallback.
+  const isStaticAsset = /\.(?:svg|png|jpg|jpeg|webp|gif|ico|woff2?|webmanifest)$/i.test(
     url.pathname
   );
   if (isStaticAsset) {
     event.respondWith(
-      fetch(new Request(request, { cache: 'no-cache' }))
+      fetch(request)
         .then((response) => {
           if (response.ok) {
             const copy = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
+            caches.open(CACHE_NAME).then((cache) => cache.put(request, copy)).catch(() => {});
           }
           return response;
         })
@@ -158,7 +204,8 @@ self.addEventListener('fetch', (event) => {
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
-  const targetUrl = (event.notification.data && event.notification.data.url) || '/';
+  const basePath = getBasePath();
+  const targetUrl = (event.notification.data && event.notification.data.url) || basePath;
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
       for (const client of clientList) {

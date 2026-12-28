@@ -162,8 +162,37 @@ const VIEW_PATHS: Record<ActiveView, string> = {
   'report-issue': '/report-issue',
 };
 
+function getAppBasePrefix(): string {
+  const raw = (import.meta.env?.BASE_URL || '/').replace(/\/+$/, '');
+  if (raw && raw !== '/') return raw;
+  if (typeof window !== 'undefined' && window.location.pathname.startsWith('/vortex-market-premium')) {
+    return '/vortex-market-premium';
+  }
+  return '';
+}
+
+function stripBasePrefix(pathname: string): string {
+  const prefix = getAppBasePrefix();
+  let cleaned = pathname || '/';
+  if (prefix && cleaned.startsWith(prefix)) {
+    cleaned = cleaned.slice(prefix.length) || '/';
+  }
+  return cleaned.replace(/\/+$/, '') || '/';
+}
+
+function withBasePrefix(routePath: string): string {
+  const prefix = getAppBasePrefix();
+  const normalized = routePath.startsWith('/') ? routePath : `/${routePath}`;
+  return prefix ? `${prefix}${normalized === '/' ? '/' : normalized}` : normalized;
+}
+
 function parseRouteFromLocation(): { view: ActiveView; appId: string | null } {
-  const path = window.location.pathname.replace(/\/+$/, '') || '/';
+  const params = new URLSearchParams(window.location.search);
+  const queryAppId = params.get('app');
+  if (queryAppId && queryAppId.trim()) {
+    return { view: 'detail', appId: queryAppId.trim() };
+  }
+  const path = stripBasePrefix(window.location.pathname);
   if (path.startsWith('/app/')) {
     return { view: 'detail', appId: decodeURIComponent(path.slice(5)) };
   }
@@ -738,8 +767,8 @@ export default function App() {
 
   const navigate = (nextView: ActiveView, category?: string) => {
     if (category) setSelectedCategory(category);
-    const nextPath = VIEW_PATHS[nextView] || '/';
-    if (window.location.pathname !== nextPath) {
+    const nextPath = withBasePrefix(VIEW_PATHS[nextView] || '/');
+    if (window.location.pathname !== nextPath || window.location.search) {
       window.history.pushState({ view: nextView }, '', nextPath);
     }
     setView(nextView);
@@ -754,7 +783,7 @@ export default function App() {
   };
 
   const handleSelectApp = (app: AppEntry, mode: 'download' | 'update' = 'download') => {
-    const nextPath = `/app/${encodeURIComponent(app.id)}`;
+    const nextPath = withBasePrefix(`/app/${encodeURIComponent(app.id)}`);
     if (window.location.pathname !== nextPath) {
       window.history.pushState({ view: 'detail', appId: app.id }, '', nextPath);
     }
@@ -770,7 +799,7 @@ export default function App() {
   };
 
   const handleOpenInternalPath = (rawPath: string) => {
-    const cleanPath = rawPath.split('?')[0].replace(/\/+$/, '') || '/';
+    const cleanPath = stripBasePrefix(rawPath.split('?')[0]);
     if (cleanPath.startsWith('/app/')) {
       const targetId = decodeURIComponent(cleanPath.slice(5));
       const found = apps.find((a) => a.id === targetId);
@@ -1593,6 +1622,22 @@ export default function App() {
                     setVipSupportTickets((prev) => [ticket, ...prev]);
                   }}
                 />
+              ) : view === 'detail' && !selectedApp ? (
+                <div className="max-w-lg mx-auto my-12 rounded-3xl bg-[#141720] border border-white/10 p-7 text-center space-y-4">
+                  <h2 className="font-display text-2xl font-bold text-[#F3F4F6]">
+                    App Not Found or Unapproved
+                  </h2>
+                  <p className="text-sm text-[#9CA3AF]">
+                    This shared app link may have been removed, suspended, or is waiting for administrator approval.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => navigate('home')}
+                    className="inline-flex items-center justify-center px-5 py-2.5 rounded-xl bg-[#10B981] hover:bg-[#34D399] text-[#0D0F13] text-sm font-bold transition-colors"
+                  >
+                    Back to Marketplace
+                  </button>
+                </div>
               ) : (
                 <HomeView
                   apps={apps}

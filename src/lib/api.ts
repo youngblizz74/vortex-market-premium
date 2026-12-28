@@ -121,8 +121,18 @@ export async function fetchCatalogIntegrity(): Promise<Record<string, ApkIntegri
 }
 
 export async function checkApkAvailability(storageId: string): Promise<ApkIntegrityMeta> {
+  if (!storageId || !storageId.trim()) {
+    return {
+      storageId: '',
+      available: false,
+      fileSizeBytes: 0,
+      fileSizeLabel: 'Unavailable',
+      sha256: '',
+    };
+  }
   const res = await fetch(`/api/apks/meta/${encodeURIComponent(storageId)}`);
-  if (!res.ok) {
+  const contentType = (res.headers.get('content-type') || '').toLowerCase();
+  if (!res.ok || !contentType.includes('application/json')) {
     return {
       storageId,
       available: false,
@@ -132,6 +142,61 @@ export async function checkApkAvailability(storageId: string): Promise<ApkIntegr
     };
   }
   return (await res.json()) as ApkIntegrityMeta;
+}
+
+export async function verifySignedDownloadStream(
+  downloadUrl: string,
+  fileExt: string,
+  signal?: AbortSignal
+): Promise<void> {
+  const resp = await fetch(downloadUrl, {
+    method: 'GET',
+    headers: { Range: 'bytes=0-3' },
+    cache: 'no-store',
+    signal,
+  });
+
+  const contentType = (resp.headers.get('content-type') || '').toLowerCase();
+  if (!resp.ok && resp.status !== 206) {
+    if (contentType.includes('application/json')) {
+      const errData = (await resp.json().catch(() => ({}))) as { error?: string };
+      if (errData?.error) throw new Error(errData.error);
+    }
+    throw new Error(`Package download failed (HTTP ${resp.status}). Please try again.`);
+  }
+
+  if (contentType.includes('text/html') || contentType.includes('application/json')) {
+    throw new Error(
+      'Server returned a web page instead of the APK package. Ensure you are using the live server URL and the APK is uploaded.'
+    );
+  }
+
+  const normalizedExt = (fileExt || '').toLowerCase();
+  if (
+    normalizedExt === '.apk' ||
+    normalizedExt === '.apks' ||
+    normalizedExt === '.xapk' ||
+    normalizedExt === '.aab'
+  ) {
+    // Only read the first chunk if Range 206 returned a tiny slice; otherwise cancel immediately after checking header.
+    if (resp.status === 206) {
+      const buf = await resp.arrayBuffer();
+      const bytes = new Uint8Array(buf);
+      if (bytes.length < 2 || bytes[0] !== 0x50 || bytes[1] !== 0x4b) {
+        throw new Error('APK package archive is invalid or corrupted. Please contact admin to re-upload.');
+      }
+    } else if (resp.body) {
+      const reader = resp.body.getReader();
+      try {
+        const { value } = await reader.read();
+        if (value && value.byteLength >= 2 && (value[0] !== 0x50 || value[1] !== 0x4b)) {
+          throw new Error('APK package archive is invalid or corrupted. Please contact admin to re-upload.');
+        }
+      } finally {
+        await reader.cancel().catch(() => {});
+      }
+    }
+  }
 }
 
 export async function requestSignedDownload(params: {
@@ -1121,6 +1186,17 @@ export interface AdminApkAiScanResult {
   recommendationNotes: string;
   scannedAt: string;
   aiPowered?: boolean;
+  diskInspection?: {
+    foundOnDisk: boolean;
+    actualDiskSizeBytes: number;
+    sha256Computed: string;
+    validZipMagic: boolean;
+    hasAndroidManifest: boolean;
+    hasClassesDex: boolean;
+    hasSignatureFiles: boolean;
+    nativeAbis: string[];
+    totalEntriesInspected: number;
+  };
 }
 
 export interface AdminAiOpsContext {
@@ -1161,17 +1237,16 @@ export async function scanApkWithAi(params: {
   apkStorageId?: string;
   permissions?: string[];
 }): Promise<AdminApkAiScanResult> {
-  const headers = await authHeaders();
-  const res = await fetch('/api/admin/ai/scan-apk', {
+  const res = await fetchWithAuthRetry('/api/admin/ai/scan-apk', (headers) => ({
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...headers },
     body: JSON.stringify(params),
-  });
+  }));
+  const data = await parseJsonSafe<AdminApkAiScanResult>(res);
   if (!res.ok) {
-    const data = (await res.json().catch(() => ({}))) as { error?: string };
     throw new Error(data.error || `Hitilafu ya ukaguzi wa APK (HTTP ${res.status})`);
   }
-  return (await res.json()) as AdminApkAiScanResult;
+  return data;
 }
 
 export async function chatAdminAiOps(params: {
@@ -1179,16 +1254,16 @@ export async function chatAdminAiOps(params: {
   history?: AdminAiOpsMessage[];
   context?: AdminAiOpsContext;
 }): Promise<{ reply: string }> {
-  const headers = await authHeaders();
-  const res = await fetch('/api/admin/ai/ops', {
+  const res = await fetchWithAuthRetry('/api/admin/ai/ops', (headers) => ({
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...headers },
     body: JSON.stringify(params),
-  });
+  }));
+  const data = await parseJsonSafe<{ reply: string }>(res);
   if (!res.ok) {
-    const data = (await res.json().catch(() => ({}))) as { error?: string };
     throw new Error(data.error || `Hitilafu ya AI Sentinel (HTTP ${res.status})`);
   }
-  return (await res.json()) as { reply: string };
+  return { reply: data.reply || '' };
 }
+
 

@@ -31,7 +31,7 @@ export const db = (() => {
       return initializeFirestore(
         activeApp,
         {
-          experimentalAutoDetectLongPolling: true,
+          experimentalForceLongPolling: true,
           experimentalLongPollingOptions: { timeoutSeconds: 15 },
         },
         firebaseConfig.firestoreDatabaseId
@@ -165,6 +165,9 @@ export function handleFirestoreError(
 }
 
 export async function testFirestoreConnection(): Promise<boolean> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return false;
+  }
   const probe = async () => {
     await getDocFromServer(doc(db, 'system', 'seed_v1'));
     return true;
