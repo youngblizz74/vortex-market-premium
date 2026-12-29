@@ -86,7 +86,12 @@ export function verifyDownloadToken(token: string): {
       sha256?: string;
       exp?: number;
     };
-    if (!data.storageId || !data.fileName || !data.sha256 || typeof data.exp !== 'number') {
+    if (
+      !data.storageId ||
+      !data.fileName ||
+      typeof data.sha256 !== 'string' ||
+      typeof data.exp !== 'number'
+    ) {
       return null;
     }
     if (Date.now() > data.exp) return null;

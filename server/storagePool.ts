@@ -728,7 +728,15 @@ export async function openPooledObjectStream(
     extraHeaders,
   });
 
-  const resp = await fetch(url, { method: 'GET', headers });
+  // Abort only if upstream response headers stall, not during long large-APK body streaming.
+  const controller = new AbortController();
+  const headerTimer = setTimeout(() => controller.abort(), 20_000);
+  let resp: globalThis.Response;
+  try {
+    resp = await fetch(url, { method: 'GET', headers, signal: controller.signal });
+  } finally {
+    clearTimeout(headerTimer);
+  }
   if (!resp.ok || !resp.body) return null;
 
   const isPartial = resp.status === 206;

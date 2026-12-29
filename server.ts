@@ -2170,13 +2170,18 @@ app.get('/api/catalog/integrity', (_req, res) => {
 
 // Live availability & checksum verification endpoint for any stored APK
 app.get('/api/apks/meta/:storageId', async (req, res) => {
-  const storageId = String(req.params.storageId || '');
-  const info = await computeFileIntegrityAsync(storageId);
-  if (!info) {
-    res.status(404).json({ available: false, error: 'APK package not found on server' });
-    return;
+  try {
+    const storageId = String(req.params.storageId || '');
+    const info = await computeFileIntegrityAsync(storageId);
+    if (!info) {
+      res.status(404).json({ available: false, error: 'APK package not found on server' });
+      return;
+    }
+    res.json(info);
+  } catch (err) {
+    console.error('[apk-meta] error:', err);
+    res.status(500).json({ available: false, error: 'Failed to inspect APK metadata' });
   }
-  res.json(info);
 });
 
 // Secure authenticated package upload (direct for smaller files <= 1 MB, any extension)
@@ -3137,7 +3142,8 @@ app.post('/api/rewards/unlock-proof', requireAuth, async (req: AuthedRequest, re
 
 // Generate signed, time-limited download token after authoritative pricing, purchase, & VIP checks
 app.post('/api/apks/download-token', async (req: AuthedRequest, res: Response) => {
-  const parsed = downloadTokenSchema.safeParse(req.body);
+  try {
+    const parsed = downloadTokenSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Invalid download request parameters' });
     return;
@@ -3472,6 +3478,12 @@ app.post('/api/apks/download-token', async (req: AuthedRequest, res: Response) =
     integrityVerified: true,
     expiresAt: new Date(exp).toISOString(),
   });
+  } catch (err) {
+    console.error('[apk-download-token] error:', err);
+    if (!res.headersSent) {
+      res.status(500).json({ error: 'Unable to prepare package download. Please try again.' });
+    }
+  }
 });
 
 // ================== VIP MEMBERSHIP & EXCLUSIVE COMMERCE API ==================
@@ -6684,7 +6696,32 @@ function parseByteRange(
   return { start, end };
 }
 
-// Stream APK file after token verification & live SHA-256 verification (supports HTTP Range 206)
+function setPackageDownloadHeaders(
+  res: Response,
+  fileName: string,
+  storageId: string,
+  sha256?: string,
+  nodeId?: string
+): void {
+  const safeDispositionName = fileName.replace(/["\r\n]/g, '_');
+  res.setHeader('Accept-Ranges', 'bytes');
+  res.setHeader('Content-Type', getPackageContentType(storageId));
+  res.setHeader(
+    'Content-Disposition',
+    `attachment; filename="${safeDispositionName}"; filename*=UTF-8''${encodeURIComponent(safeDispositionName)}`
+  );
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  if (sha256) {
+    res.setHeader('X-APK-SHA256', sha256);
+    res.setHeader('ETag', `"${sha256}"`);
+  }
+  if (nodeId) {
+    res.setHeader('X-Storage-Node', nodeId);
+  }
+  res.setHeader('Cache-Control', 'no-store, no-transform');
+}
+
+// Stream APK file after token verification & fast archive header check (supports HTTP Range 206 and HEAD)
 app.get('/api/apks/download/:token', async (req, res) => {
   const token = String(req.params.token || '');
   const payload = verifyDownloadToken(token);
@@ -6692,6 +6729,7 @@ app.get('/api/apks/download/:token', async (req, res) => {
     res.status(403).json({ error: 'Download link is invalid or has expired' });
     return;
   }
+  const isHeadRequest = req.method === 'HEAD';
   const rawRange = typeof req.headers.range === 'string' ? req.headers.range : undefined;
   const filePath = resolveConfinedPath(APK_DIR, payload.storageId);
   if (filePath && fs.existsSync(filePath)) {
@@ -6716,22 +6754,30 @@ app.get('/api/apks/download/:token', async (req, res) => {
           return;
         }
       }
-      const actualHash = await computeFileSha256Stream(filePath);
-      if (actualHash !== payload.sha256) {
+
+      // Use cached SHA-256 immediately when available so headers/bytes start streaming without stalling DownloadManager.
+      const cachedEntry = sha256FileCache.get(filePath);
+      const cachedHash =
+        cachedEntry && cachedEntry.size === stat.size && cachedEntry.mtimeMs === stat.mtimeMs
+          ? cachedEntry.hash
+          : undefined;
+      if (cachedHash && payload.sha256 && cachedHash !== payload.sha256) {
         res.status(409).json({ error: 'Package integrity verification failed' });
         return;
       }
 
-      const safeDispositionName = payload.fileName.replace(/["\r\n]/g, '_');
-      res.setHeader('Accept-Ranges', 'bytes');
-      res.setHeader('Content-Type', getPackageContentType(payload.storageId));
-      res.setHeader(
-        'Content-Disposition',
-        `attachment; filename="${safeDispositionName}"; filename*=UTF-8''${encodeURIComponent(safeDispositionName)}`
+      setPackageDownloadHeaders(
+        res,
+        payload.fileName,
+        payload.storageId,
+        cachedHash || payload.sha256
       );
-      res.setHeader('X-Content-Type-Options', 'nosniff');
-      res.setHeader('X-APK-SHA256', actualHash);
-      res.setHeader('Cache-Control', 'no-store, no-transform');
+
+      if (isHeadRequest) {
+        res.setHeader('Content-Length', String(stat.size));
+        res.status(200).end();
+        return;
+      }
 
       const parsedRange = parseByteRange(rawRange, stat.size);
       if (parsedRange === 'invalid') {
@@ -6755,7 +6801,8 @@ app.get('/api/apks/download/:token', async (req, res) => {
       req.on('close', () => {
         if (!res.writableEnded) stream.destroy();
       });
-      stream.on('error', () => {
+      stream.on('error', (err) => {
+        console.error('[apk-download] local stream error:', err);
         if (!res.headersSent) {
           res.status(500).json({ error: 'Failed streaming package archive' });
         } else {
@@ -6764,7 +6811,8 @@ app.get('/api/apks/download/:token', async (req, res) => {
       });
       stream.pipe(res);
       return;
-    } catch {
+    } catch (err) {
+      console.error('[apk-download] local handler error:', err);
       if (!res.headersSent) {
         res.status(500).json({ error: 'Failed streaming package archive' });
       }
@@ -6774,6 +6822,30 @@ app.get('/api/apks/download/:token', async (req, res) => {
 
   if (isStoragePoolConfigured()) {
     try {
+      if (isHeadRequest) {
+        const head = await headPooledObject(payload.storageId);
+        if (!head) {
+          res.status(404).json({ error: 'Package no longer available in storage pool' });
+          return;
+        }
+        if (head.sha256 && payload.sha256 && head.sha256 !== payload.sha256) {
+          res.status(409).json({ error: 'Package integrity verification failed' });
+          return;
+        }
+        setPackageDownloadHeaders(
+          res,
+          payload.fileName,
+          payload.storageId,
+          head.sha256 || payload.sha256,
+          head.node.id
+        );
+        if (head.fileSizeBytes > 0) {
+          res.setHeader('Content-Length', String(head.fileSizeBytes));
+        }
+        res.status(200).end();
+        return;
+      }
+
       const pooled = await openPooledObjectStream(payload.storageId, rawRange);
       if (!pooled) {
         res.status(404).json({ error: 'Package no longer available in storage pool' });
@@ -6784,12 +6856,12 @@ app.get('/api/apks/download/:token', async (req, res) => {
         res.status(409).json({ error: 'Package integrity verification failed' });
         return;
       }
-      const safeDispositionName = payload.fileName.replace(/["\r\n]/g, '_');
-      res.setHeader('Accept-Ranges', 'bytes');
-      res.setHeader('Content-Type', getPackageContentType(payload.storageId));
-      res.setHeader(
-        'Content-Disposition',
-        `attachment; filename="${safeDispositionName}"; filename*=UTF-8''${encodeURIComponent(safeDispositionName)}`
+      setPackageDownloadHeaders(
+        res,
+        payload.fileName,
+        payload.storageId,
+        pooled.sha256 || payload.sha256,
+        pooled.nodeId
       );
       if (pooled.isPartial && pooled.contentRange) {
         res.status(206);
@@ -6798,16 +6870,11 @@ app.get('/api/apks/download/:token', async (req, res) => {
       if (pooled.fileSizeBytes > 0) {
         res.setHeader('Content-Length', String(pooled.fileSizeBytes));
       }
-      res.setHeader('X-Content-Type-Options', 'nosniff');
-      if (pooled.sha256 || payload.sha256) {
-        res.setHeader('X-APK-SHA256', pooled.sha256 || payload.sha256);
-      }
-      res.setHeader('X-Storage-Node', pooled.nodeId);
-      res.setHeader('Cache-Control', 'no-store, no-transform');
       req.on('close', () => {
         if (!res.writableEnded) pooled.stream.destroy();
       });
-      pooled.stream.on('error', () => {
+      pooled.stream.on('error', (err) => {
+        console.error('[apk-download] pool stream error:', err);
         if (!res.headersSent) {
           res.status(502).json({ error: 'Upstream storage stream failed' });
         } else {
@@ -6816,7 +6883,8 @@ app.get('/api/apks/download/:token', async (req, res) => {
       });
       pooled.stream.pipe(res);
       return;
-    } catch {
+    } catch (err) {
+      console.error('[apk-download] pool handler error:', err);
       if (!res.headersSent) {
         res.status(502).json({ error: 'Failed streaming package from storage pool' });
       }
@@ -6895,6 +6963,16 @@ function getAppBuildId(): string {
 }
 
 async function startServer(): Promise<void> {
+  // Ensure any unexpected error on /api/* routes returns structured JSON instead of HTML 500 pages.
+  app.use('/api', (err: unknown, _req: Request, res: Response, next: NextFunction) => {
+    if (res.headersSent) {
+      next(err);
+      return;
+    }
+    console.error('[api] unhandled error:', err);
+    res.status(500).json({ error: 'Internal server error. Please try again.' });
+  });
+
   // Ensure PWA manifests and service worker always serve with spec-compliant headers.
   app.use((req, res, next) => {
     if (req.path === '/manifest.webmanifest' || req.path === '/admin-manifest.webmanifest') {
