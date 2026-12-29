@@ -1,0 +1,1 @@
+    for i, option in enumerate(options, start=1):

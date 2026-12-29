@@ -1,0 +1,15 @@
+file '/data/user/0/ai.antigem/files/home/projects/videos/01_ai_python_quiz/build_daudi/slide_01.png'
+duration 13.948
+file '/data/user/0/ai.antigem/files/home/projects/videos/01_ai_python_quiz/build_daudi/slide_02.png'
+duration 10.300
+file '/data/user/0/ai.antigem/files/home/projects/videos/01_ai_python_quiz/build_daudi/slide_03.png'
+duration 9.988
+file '/data/user/0/ai.antigem/files/home/projects/videos/01_ai_python_quiz/build_daudi/slide_04.png'
+duration 10.972
+file '/data/user/0/ai.antigem/files/home/projects/videos/01_ai_python_quiz/build_daudi/slide_05.png'
+duration 12.316
+file '/data/user/0/ai.antigem/files/home/projects/videos/01_ai_python_quiz/build_daudi/slide_06.png'
+duration 14.164
+file '/data/user/0/ai.antigem/files/home/projects/videos/01_ai_python_quiz/build_daudi/slide_07.png'
+duration 11.932
+file '/data/user/0/ai.antigem/files/home/projects/videos/01_ai_python_quiz/build_daudi/slide_07.png'

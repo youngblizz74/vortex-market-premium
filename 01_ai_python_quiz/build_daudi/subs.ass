@@ -1,0 +1,27 @@
+[Script Info]
+ScriptType: v4.00+
+PlayResX: 1280
+PlayResY: 720
+WrapStyle: 0
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Default,Droid Sans,32,&H00FFFFFF,&H000000FF,&H001B2233,&H901B2233,-1,0,0,0,100,100,0,0,3,2,0,2,70,70,24,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:00.00,0:00:02.09,Default,,0,0,0,,Karibu Developer Hub!
+Dialogue: 0,0:00:02.09,0:00:08.37,Default,,0,0,0,,Leo tutajenga programu ya Python kwa msaada wa AI.
+Dialogue: 0,0:00:08.37,0:00:13.95,Default,,0,0,0,,Quiz yenye maswali 3 — hatua kwa hatua.
+Dialogue: 0,0:00:13.95,0:00:19.10,Default,,0,0,0,,Prompt ni muhimu: eleza unachotaka kwa usahihi.
+Dialogue: 0,0:00:19.10,0:00:24.25,Default,,0,0,0,,Omba code rahisi na maelezo kwa mwanzo.
+Dialogue: 0,0:00:24.25,0:00:29.96,Default,,0,0,0,,Data ya quiz: maswali, chaguo na jibu sahihi.
+Dialogue: 0,0:00:29.96,0:00:34.24,Default,,0,0,0,,Listi ya Python inahifadhi maelezo yote.
+Dialogue: 0,0:00:34.24,0:00:39.30,Default,,0,0,0,,Loop inauliza kila swali mmoja mmoja.
+Dialogue: 0,0:00:39.30,0:00:45.21,Default,,0,0,0,,Alama inaongezeka (score += 1) ukiwa sahihi!
+Dialogue: 0,0:00:45.21,0:00:49.00,Default,,0,0,0,,Tuendeshe halisi kwenye terminal!
+Dialogue: 0,0:00:49.00,0:00:57.52,Default,,0,0,0,,Matokeo halisi: Final score 2/3 (2 sahihi, 1 siyo).
+Dialogue: 0,0:00:57.52,0:01:04.13,Default,,0,0,0,,Error? Nakili traceback kamili upeleke kwa AI.
+Dialogue: 0,0:01:04.13,0:01:11.69,Default,,0,0,0,,AI inasaidia kuandika code — wewe hakiki matokeo.
+Dialogue: 0,0:01:11.69,0:01:16.46,Default,,0,0,0,,Subscribe kwa Developer Hub!
+Dialogue: 0,0:01:16.46,0:01:23.62,Default,,0,0,0,,Komenti: tutorial gani unataka tuone ifuatayo?

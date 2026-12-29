@@ -1,0 +1,7 @@
+file '/data/user/0/ai.antigem/files/home/projects/videos/01_ai_python_quiz/build_daudi/voice_01.wav'
+file '/data/user/0/ai.antigem/files/home/projects/videos/01_ai_python_quiz/build_daudi/voice_02.wav'
+file '/data/user/0/ai.antigem/files/home/projects/videos/01_ai_python_quiz/build_daudi/voice_03.wav'
+file '/data/user/0/ai.antigem/files/home/projects/videos/01_ai_python_quiz/build_daudi/voice_04.wav'
+file '/data/user/0/ai.antigem/files/home/projects/videos/01_ai_python_quiz/build_daudi/voice_05.wav'
+file '/data/user/0/ai.antigem/files/home/projects/videos/01_ai_python_quiz/build_daudi/voice_06.wav'
+file '/data/user/0/ai.antigem/files/home/projects/videos/01_ai_python_quiz/build_daudi/voice_07.wav'

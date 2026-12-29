@@ -1,0 +1,1 @@
+Mfano: NameError, SyntaxError au TypeError pamoja na line number.
