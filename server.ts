@@ -68,6 +68,7 @@ import {
   persistWebhookEvent,
   persistentAdminOtpStore,
 } from './server/persistence.ts';
+import { createAiAgentRouter } from './server/aiAgentApi.ts';
 
 dotenv.config();
 
@@ -1075,6 +1076,7 @@ app.use(
     },
   })
 );
+app.use('/api/agent/v1', createAiAgentRouter());
 
 // Rate limiting
 const apiLimiter = rateLimit({
