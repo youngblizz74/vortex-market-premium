@@ -68,6 +68,7 @@ import {
   persistWebhookEvent,
   persistentAdminOtpStore,
 } from './server/persistence.ts';
+import { createAiFirestoreRouter } from './server/aiFirestoreBridge.ts';
 
 dotenv.config();
 
@@ -1107,6 +1108,7 @@ const chunkUploadLimiter = rateLimit({
 });
 
 app.use('/api', apiLimiter);
+app.use('/api/ai-agent', createAiFirestoreRouter({ verifyFirebaseIdToken }));
 
 // Health check
 app.get('/api/health', (_req, res) => {
