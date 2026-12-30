@@ -121,3 +121,62 @@ export function escapeHtmlBasic(str: string): string {
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
 }
+
+export interface EmailVerifyTokenPayload {
+  uid: string;
+  email: string;
+  displayName?: string;
+  purpose: 'verify' | 'resend';
+  exp: number;
+}
+
+export function signEmailVerifyToken(payload: EmailVerifyTokenPayload): string {
+  const encoded = Buffer.from(JSON.stringify(payload), 'utf-8').toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', ADMIN_OTP_SECRET)
+    .update(`email_verify:${encoded}`)
+    .digest('base64url');
+  return `${encoded}.${sig}`;
+}
+
+export function verifyEmailVerifyToken(
+  token: string,
+  expectedPurpose: 'verify' | 'resend'
+): EmailVerifyTokenPayload | null {
+  if (typeof token !== 'string' || !token.includes('.')) return null;
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const expectedSig = crypto
+    .createHmac('sha256', ADMIN_OTP_SECRET)
+    .update(`email_verify:${parts[0]}`)
+    .digest('base64url');
+  const actualBuf = Buffer.from(parts[1], 'utf-8');
+  const expectedBuf = Buffer.from(expectedSig, 'utf-8');
+  if (actualBuf.length !== expectedBuf.length) return null;
+  if (!crypto.timingSafeEqual(actualBuf, expectedBuf)) return null;
+
+  try {
+    const data = JSON.parse(
+      Buffer.from(parts[0], 'base64url').toString('utf-8')
+    ) as Partial<EmailVerifyTokenPayload>;
+    if (
+      !data.uid ||
+      !data.email ||
+      data.purpose !== expectedPurpose ||
+      typeof data.exp !== 'number'
+    ) {
+      return null;
+    }
+    if (Date.now() > data.exp) return null;
+    return {
+      uid: String(data.uid),
+      email: String(data.email).trim().toLowerCase(),
+      displayName: typeof data.displayName === 'string' ? data.displayName : undefined,
+      purpose: expectedPurpose,
+      exp: data.exp,
+    };
+  } catch {
+    return null;
+  }
+}
+

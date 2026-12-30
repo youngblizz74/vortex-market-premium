@@ -92,6 +92,31 @@ export async function consumeGoogleRedirectResult(targetAuth = auth): Promise<Us
   }
 }
 
+let activeAuthFlowCount = 0;
+let authFlowWaiters: Array<() => void> = [];
+
+export function beginAuthFlowGate(): () => void {
+  activeAuthFlowCount += 1;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    activeAuthFlowCount = Math.max(0, activeAuthFlowCount - 1);
+    if (activeAuthFlowCount === 0) {
+      const resolvers = authFlowWaiters;
+      authFlowWaiters = [];
+      resolvers.forEach((fn) => fn());
+    }
+  };
+}
+
+export function waitForAuthFlowGate(): Promise<void> {
+  if (activeAuthFlowCount <= 0) return Promise.resolve();
+  return new Promise((resolve) => {
+    authFlowWaiters.push(resolve);
+  });
+}
+
 export const DEFAULT_ADMIN_EMAIL = 'youngblizz74@gmail.com';
 export const DEFAULT_SUPPORT_EMAIL = 'vortexsupport@gmail.com';
 const EMAIL_FORMAT_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;

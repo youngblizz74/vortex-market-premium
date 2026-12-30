@@ -19,13 +19,20 @@ import {
   subscribeLiveRates,
   type LiveFxSnapshot,
 } from '../lib/exchangeRates';
-import { fetchPlatformSettings, subscribePlatformSettings } from '../lib/platformSettings';
+import {
+  DEFAULT_PLATFORM_SETTINGS,
+  fetchPlatformSettings,
+  readCachedPlatformSettings,
+  subscribePlatformSettings,
+  type PlatformSettings,
+} from '../lib/platformSettings';
 import { translate, type TranslationKey } from '../lib/i18n';
 
 interface PreferencesContextValue {
   currency: CurrencyCode;
   currencyInfo: CurrencyOption;
   platformCurrency: CurrencyCode;
+  platformSettings: PlatformSettings;
   liveFx: LiveFxSnapshot;
   language: LanguageCode;
   languageInfo: LanguageOption;
@@ -60,7 +67,12 @@ function readInitialLanguage(): LanguageCode {
 
 export function PreferencesProvider({ children }: { children: ReactNode }) {
   const [userCurrency, setUserCurrency] = useState<CurrencyCode | null>(() => readSavedUserCurrency());
-  const [platformCurrency, setPlatformCurrency] = useState<CurrencyCode>('USD');
+  const [platformSettings, setPlatformSettings] = useState<PlatformSettings>(() =>
+    readCachedPlatformSettings()
+  );
+  const platformCurrency: CurrencyCode = isCurrencyCode(platformSettings.currencyCode)
+    ? platformSettings.currencyCode
+    : 'USD';
   const [liveFx, setLiveFx] = useState<LiveFxSnapshot>(() => getLiveFxSnapshot());
   const [language, setLanguageState] = useState<LanguageCode>(() => readInitialLanguage());
 
@@ -77,16 +89,16 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
     let mounted = true;
     fetchPlatformSettings()
       .then((settings) => {
-        if (mounted && isCurrencyCode(settings.currencyCode)) {
-          setPlatformCurrency(settings.currencyCode);
+        if (mounted) {
+          setPlatformSettings(settings);
         }
       })
       .catch(() => {
-        // Keep USD fallback
+        // Keep cached defaults
       });
     const unsub = subscribePlatformSettings((settings) => {
-      if (mounted && isCurrencyCode(settings.currencyCode)) {
-        setPlatformCurrency(settings.currencyCode);
+      if (mounted) {
+        setPlatformSettings(settings);
       }
     });
     return () => {
@@ -153,6 +165,7 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
       currency: effectiveCurrency,
       currencyInfo,
       platformCurrency,
+      platformSettings,
       liveFx,
       language,
       languageInfo: LANGUAGE_MAP[language] || LANGUAGE_MAP.en,
@@ -162,7 +175,7 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
       formatPrice,
       t,
     }),
-    [effectiveCurrency, currencyInfo, platformCurrency, liveFx, language, setCurrency, setLanguage, refreshRates, formatPrice, t]
+    [effectiveCurrency, currencyInfo, platformCurrency, platformSettings, liveFx, language, setCurrency, setLanguage, refreshRates, formatPrice, t]
   );
 
   return <PreferencesContext.Provider value={value}>{children}</PreferencesContext.Provider>;
@@ -175,6 +188,7 @@ export function usePreferences(): PreferencesContextValue {
       currency: 'USD',
       currencyInfo: CURRENCY_MAP.USD,
       platformCurrency: 'USD',
+      platformSettings: { ...DEFAULT_PLATFORM_SETTINGS },
       liveFx: getLiveFxSnapshot(),
       language: 'en',
       languageInfo: LANGUAGE_MAP.en,

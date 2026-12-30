@@ -19,8 +19,19 @@ import { NotificationPermissionBar } from './components/NotificationPermissionBa
 import { NotificationToast } from './components/NotificationToast';
 import { NotificationsCenterView } from './components/NotificationsCenterView';
 import { VortexSplashScreen } from './components/VortexSplashScreen';
-import { auth, consumeGoogleRedirectResult, testFirestoreConnection } from './lib/firebase';
-import { fetchCatalogIntegrity } from './lib/api';
+import {
+  auth,
+  beginAuthFlowGate,
+  consumeGoogleRedirectResult,
+  testFirestoreConnection,
+  waitForAuthFlowGate,
+} from './lib/firebase';
+import {
+  checkGoogleAccountEligibility,
+  checkServerEmailVerifiedStatus,
+  fetchCatalogIntegrity,
+} from './lib/api';
+import { fetchPlatformSettings } from './lib/platformSettings';
 import {
   getNotificationPermission,
   isNotificationAllowedByPrefs,
@@ -29,6 +40,7 @@ import {
 } from './lib/notifications';
 import { INITIAL_CATEGORIES } from './data/seedCatalog';
 import {
+  checkExistingUserDocument,
   ensureUserDocuments,
   fetchApprovedApps,
   fetchCategories,
@@ -37,6 +49,7 @@ import {
   fetchUserLibrary,
   fetchUserRefundRequests,
   isAccountDeletedError,
+  isInitialAdminEmail,
   isUserAccountDeleted,
   markAllNotificationsRead,
   markNotificationRead,
@@ -86,6 +99,7 @@ import { SellerSubscriptionModal } from './components/SellerSubscriptionModal';
 import { ProductCheckoutModal } from './components/ProductCheckoutModal';
 import { DownloadModal } from './components/DownloadModal';
 import { AuthModal } from './components/AuthModal';
+import { VerifyEmailView } from './components/VerifyEmailView';
 import { InfoPageView } from './components/InfoPageView';
 import { isLegalPageKey } from './data/legalPages';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -151,6 +165,7 @@ const VIEW_PATHS: Record<ActiveView, string> = {
   vip: '/vip',
   rewards: '/rewards',
   notifications: '/notifications',
+  'verify-email': '/verify-email',
   detail: '/app',
   about: '/about',
   privacy: '/privacy',
@@ -193,6 +208,12 @@ function parseRouteFromLocation(): { view: ActiveView; appId: string | null } {
     return { view: 'detail', appId: queryAppId.trim() };
   }
   const path = stripBasePrefix(window.location.pathname);
+  if (
+    path === '/verify-email' ||
+    (params.get('mode') === 'verifyEmail' && Boolean(params.get('oobCode')))
+  ) {
+    return { view: 'verify-email', appId: null };
+  }
   if (path.startsWith('/app/')) {
     return { view: 'detail', appId: decodeURIComponent(path.slice(5)) };
   }
@@ -203,7 +224,9 @@ function parseRouteFromLocation(): { view: ActiveView; appId: string | null } {
 }
 
 export default function App() {
-  const { t } = usePreferences();
+  const { t, platformSettings } = usePreferences();
+  const platformSettingsRef = useRef(platformSettings);
+  platformSettingsRef.current = platformSettings;
   const initialRoute = parseRouteFromLocation();
   const [view, setView] = useState<ActiveView>(initialRoute.view);
   const [selectedAppId, setSelectedAppId] = useState<string | null>(initialRoute.appId);
@@ -272,6 +295,8 @@ export default function App() {
     }) => void;
   } | null>(null);
   const [showAuthModal, setShowAuthModal] = useState(false);
+  const [authModalInitialError, setAuthModalInitialError] = useState('');
+  const [authModalInitialEmail, setAuthModalInitialEmail] = useState('');
   const [accountDeletedNotice, setAccountDeletedNotice] = useState<string | null>(null);
   const [searchActive, setSearchActive] = useState(false);
   const [showNotifPanel, setShowNotifPanel] = useState(false);
@@ -416,12 +441,39 @@ export default function App() {
   useEffect(() => {
     savePendingReferralFromUrl();
     testFirestoreConnection();
+    const releaseRedirectGate = beginAuthFlowGate();
     consumeGoogleRedirectResult(auth)
       .then(async (cred) => {
         if (cred?.user) {
           try {
-            const profile = await ensureUserDocuments(cred.user);
-            setUserProfile(profile);
+            const adminUser = isInitialAdminEmail(cred.user.email, cred.user.emailVerified);
+            if (!adminUser) {
+              const existingDoc = await checkExistingUserDocument(cred.user.uid);
+              let eligibility: Awaited<ReturnType<typeof checkGoogleAccountEligibility>> | null = null;
+              if (!existingDoc) {
+                const idToken = await cred.user.getIdToken();
+                eligibility = await checkGoogleAccountEligibility(idToken).catch(() => null);
+              }
+              if (!existingDoc && (!eligibility || !eligibility.exists)) {
+                const rejectedEmail = cred.user.email || '';
+                await cred.user.delete().catch(async () => {
+                  await signOut(auth).catch(() => {});
+                });
+                setAuthModalInitialEmail(rejectedEmail);
+                setAuthModalInitialError(
+                  "Your email doesn't exist in our database. Please create a new account first."
+                );
+                setShowAuthModal(true);
+                return;
+              }
+              const profile = await ensureUserDocuments(cred.user, {
+                phone: eligibility?.phone || undefined,
+              });
+              setUserProfile(profile);
+            } else {
+              const profile = await ensureUserDocuments(cred.user);
+              setUserProfile(profile);
+            }
           } catch (docErr) {
             console.warn('ensureUserDocuments on redirect error:', docErr);
           }
@@ -429,6 +481,9 @@ export default function App() {
       })
       .catch((err) => {
         console.warn('consumeGoogleRedirectResult error:', err);
+      })
+      .finally(() => {
+        releaseRedirectGate();
       });
     loadCatalog().then(() => {
       catalogLoadedOnceRef.current = true;
@@ -520,16 +575,61 @@ export default function App() {
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (fbUser) => {
-      if (!fbUser) {
+      await waitForAuthFlowGate();
+      if (!fbUser || auth.currentUser?.uid !== fbUser.uid) {
         clearUserSessionState();
         setAuthReady(true);
         return;
       }
 
       try {
+        const isAdminUser = isInitialAdminEmail(fbUser.email, fbUser.emailVerified);
+        let eligibilityPhone: string | undefined;
+
+        if (!isAdminUser) {
+          const deletedFirst = await isUserAccountDeleted(fbUser.uid);
+          if (deletedFirst) {
+            clearUserSessionState();
+            setAccountDeletedNotice(
+              'Akaunti yako imefutwa na msimamizi. Huna ruhusa ya kuingia tena.'
+            );
+            setShowAuthModal(false);
+            setShowChatModal(false);
+            setDownloadTarget(null);
+            await signOut(auth).catch(() => {});
+            setAuthReady(true);
+            return;
+          }
+
+          const existingDoc = await checkExistingUserDocument(fbUser.uid);
+          if (!existingDoc) {
+            const idToken = await fbUser.getIdToken();
+            const eligibility = await checkGoogleAccountEligibility(idToken).catch(() => null);
+            if (!eligibility || !eligibility.exists) {
+              const rejectedEmail = fbUser.email || '';
+              clearUserSessionState();
+              await fbUser.delete().catch(async () => {
+                await signOut(auth).catch(() => {});
+              });
+              setAuthModalInitialEmail(rejectedEmail);
+              setAuthModalInitialError(
+                "Your email doesn't exist in our database. Please create a new account first."
+              );
+              setShowAuthModal(true);
+              setAuthReady(true);
+              return;
+            }
+            if (eligibility.phone) {
+              eligibilityPhone = eligibility.phone;
+            }
+          }
+        }
+
         let profile: UserPrivate;
         try {
-          profile = await ensureUserDocuments(fbUser);
+          profile = await ensureUserDocuments(fbUser, {
+            phone: eligibilityPhone,
+          });
         } catch (docErr) {
           const deleted = isAccountDeletedError(docErr) || (await isUserAccountDeleted(fbUser.uid));
           if (deleted) {
@@ -560,6 +660,31 @@ export default function App() {
             notifAnnouncements: true,
           };
         }
+
+        if (!isAdminUser) {
+          const livePlatformSettings = await fetchPlatformSettings().catch(
+            () => platformSettingsRef.current
+          );
+          if (
+            livePlatformSettings.requireEmailVerification &&
+            !fbUser.emailVerified &&
+            !profile.emailVerified
+          ) {
+            const idToken = await fbUser.getIdToken();
+            const serverStatus = await checkServerEmailVerifiedStatus(idToken).catch(() => ({
+              verified: false,
+            }));
+            if (serverStatus.verified) {
+              profile = await ensureUserDocuments(fbUser, { emailVerified: true });
+            } else {
+              clearUserSessionState();
+              await signOut(auth).catch(() => {});
+              setAuthReady(true);
+              return;
+            }
+          }
+        }
+
         setAccountDeletedNotice(null);
         setUserProfile(profile);
 
@@ -1109,8 +1234,38 @@ export default function App() {
         notifAnnouncements: true,
       });
     }
+    setAuthModalInitialError('');
+    setAuthModalInitialEmail('');
     setShowAuthModal(false);
   };
+
+  if (view === 'verify-email') {
+    return (
+      <ErrorBoundary>
+        <VerifyEmailView
+          onBackToLogin={(prefillEmail) => {
+            setAuthModalInitialError('');
+            setAuthModalInitialEmail(prefillEmail || '');
+            navigate('home');
+            setShowAuthModal(true);
+          }}
+          onGoHome={() => navigate('home')}
+        />
+        {showAuthModal && (
+          <AuthModal
+            initialError={authModalInitialError}
+            initialEmail={authModalInitialEmail}
+            onClose={() => {
+              setShowAuthModal(false);
+              setAuthModalInitialError('');
+              setAuthModalInitialEmail('');
+            }}
+            onSuccess={handleAuthSuccess}
+          />
+        )}
+      </ErrorBoundary>
+    );
+  }
 
   if (isLegalPageKey(view)) {
     return (
@@ -1124,7 +1279,13 @@ export default function App() {
         />
         {showAuthModal && (
           <AuthModal
-            onClose={() => setShowAuthModal(false)}
+            initialError={authModalInitialError}
+            initialEmail={authModalInitialEmail}
+            onClose={() => {
+              setShowAuthModal(false);
+              setAuthModalInitialError('');
+              setAuthModalInitialEmail('');
+            }}
             onSuccess={handleAuthSuccess}
           />
         )}
@@ -1791,7 +1952,13 @@ export default function App() {
         {/* Auth Modal */}
         {showAuthModal && (
           <AuthModal
-            onClose={() => setShowAuthModal(false)}
+            initialError={authModalInitialError}
+            initialEmail={authModalInitialEmail}
+            onClose={() => {
+              setShowAuthModal(false);
+              setAuthModalInitialError('');
+              setAuthModalInitialEmail('');
+            }}
             onSuccess={handleAuthSuccess}
           />
         )}

@@ -1266,4 +1266,143 @@ export async function chatAdminAiOps(params: {
   return { reply: data.reply || '' };
 }
 
+export interface GoogleEligibilityResult {
+  exists: boolean;
+  isAdmin: boolean;
+  hasPhone: boolean;
+  phone: string;
+  displayName: string;
+  emailVerified: boolean;
+  message: string;
+}
+
+export async function checkGoogleAccountEligibility(
+  idToken: string
+): Promise<GoogleEligibilityResult> {
+  const res = await fetch('/api/auth/google-eligibility', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify({}),
+  });
+  const data = await parseJsonSafe<GoogleEligibilityResult>(res);
+  if (!res.ok) {
+    throw new Error(data.error || 'Could not verify account eligibility.');
+  }
+  return data;
+}
+
+export async function syncRegisteredProfileOnServer(
+  idToken: string,
+  phone: string,
+  displayName?: string
+): Promise<void> {
+  const res = await fetch('/api/auth/register-profile', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify({ phone, displayName }),
+  });
+  if (!res.ok) {
+    const data = await parseJsonSafe(res);
+    console.warn('register-profile warning:', data.error || res.status);
+  }
+}
+
+export async function sendServerVerificationEmail(
+  idToken: string,
+  displayName?: string
+): Promise<{
+  sent: boolean;
+  provider: 'resend' | 'sendgrid' | 'unconfigured';
+  resendToken: string;
+  detail?: string;
+}> {
+  const res = await fetch('/api/auth/verify-email/send', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify({ displayName }),
+  });
+  const data = await parseJsonSafe<{
+    sent: boolean;
+    provider: 'resend' | 'sendgrid' | 'unconfigured';
+    resendToken: string;
+    detail?: string;
+  }>(res);
+  if (!res.ok) {
+    throw new Error(data.error || 'Could not send verification email.');
+  }
+  return data;
+}
+
+export async function resendServerVerificationEmail(resendToken: string): Promise<{
+  sent: boolean;
+  provider: 'resend' | 'sendgrid' | 'unconfigured';
+  resendToken: string;
+  detail?: string;
+}> {
+  const res = await fetch('/api/auth/verify-email/resend', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ resendToken }),
+  });
+  const data = await parseJsonSafe<{
+    sent: boolean;
+    provider: 'resend' | 'sendgrid' | 'unconfigured';
+    resendToken: string;
+    detail?: string;
+  }>(res);
+  if (!res.ok) {
+    throw new Error(data.error || 'Could not resend verification email.');
+  }
+  return data;
+}
+
+export async function confirmServerVerificationToken(token: string): Promise<{
+  ok: boolean;
+  uid: string;
+  email: string;
+  message: string;
+}> {
+  const res = await fetch('/api/auth/verify-email/confirm', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token }),
+  });
+  const data = await parseJsonSafe<{
+    ok: boolean;
+    uid: string;
+    email: string;
+    message: string;
+  }>(res);
+  if (!res.ok) {
+    throw new Error(data.error || 'Could not confirm email.');
+  }
+  return data;
+}
+
+export async function checkServerEmailVerifiedStatus(idToken: string): Promise<{
+  verified: boolean;
+  uid: string;
+  email: string;
+}> {
+  const res = await fetch('/api/auth/verify-email/status', {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${idToken}` },
+    cache: 'no-store',
+  });
+  if (!res.ok) {
+    return { verified: false, uid: '', email: '' };
+  }
+  return parseJsonSafe<{ verified: boolean; uid: string; email: string }>(res);
+}
+
+
 

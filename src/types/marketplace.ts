@@ -603,6 +603,7 @@ export type ActiveView =
   | 'vip'
   | 'rewards'
   | 'notifications'
+  | 'verify-email'
   | LegalPageKey;
 
 export interface HomeAd {

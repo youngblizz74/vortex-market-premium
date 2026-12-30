@@ -108,11 +108,25 @@ export function isInitialAdminEmail(email?: string | null, _emailVerified?: bool
   return Boolean(email && email.toLowerCase() === INITIAL_ADMIN_EMAIL.toLowerCase());
 }
 
-export async function ensureUserDocuments(user: User): Promise<UserPrivate> {
+export async function checkExistingUserDocument(uid: string): Promise<UserPrivate | null> {
+  if (!uid) return null;
+  try {
+    const snap = await getDoc(doc(db, 'users', uid));
+    return snap.exists() ? (snap.data() as UserPrivate) : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function ensureUserDocuments(
+  user: User,
+  opts?: { phone?: string; displayName?: string; emailVerified?: boolean }
+): Promise<UserPrivate> {
   const userPath = `users/${user.uid}`;
   const pubPath = `publicProfiles/${user.uid}`;
   const userRef = doc(db, 'users', user.uid);
   const pubRef = doc(db, 'publicProfiles', user.uid);
+  const cleanPhone = (opts?.phone || '').trim().slice(0, 40);
 
   try {
     const adminByEmail = isInitialAdminEmail(user.email, user.emailVerified);
@@ -140,6 +154,16 @@ export async function ensureUserDocuments(user: User): Promise<UserPrivate> {
           updatedAt: serverTimestamp(),
         }).catch(() => {});
       }
+
+      const patchFields: Record<string, unknown> = {};
+      if (cleanPhone && !data.phone && !data.phoneNumber) {
+        patchFields.phone = cleanPhone;
+        patchFields.phoneNumber = cleanPhone;
+      }
+      if ((opts?.emailVerified || user.emailVerified) && !data.emailVerified) {
+        patchFields.emailVerified = true;
+      }
+
       if (adminByEmail) {
         await setDoc(doc(db, 'admins', user.uid), {
           uid: user.uid,
@@ -147,19 +171,26 @@ export async function ensureUserDocuments(user: User): Promise<UserPrivate> {
           createdAt: serverTimestamp(),
         }).catch(() => {});
         if (data.role !== 'admin') {
-          await updateDoc(userRef, {
-            role: 'admin',
-            emailVerified: true,
-            updatedAt: serverTimestamp(),
-          }).catch(() => {});
-          return { ...data, role: 'admin', emailVerified: true };
+          patchFields.role = 'admin';
+          patchFields.emailVerified = true;
         }
+      }
+
+      if (Object.keys(patchFields).length > 0) {
+        patchFields.updatedAt = serverTimestamp();
+        await updateDoc(userRef, patchFields).catch(() => {});
+        return {
+          ...data,
+          ...(patchFields.phone ? { phone: String(patchFields.phone), phoneNumber: String(patchFields.phone) } : {}),
+          ...(patchFields.emailVerified ? { emailVerified: true } : {}),
+          ...(patchFields.role ? { role: 'admin' as const } : {}),
+        };
       }
       return data;
     }
 
     const email = user.email || `${user.uid}@local.user`;
-    const baseName = (user.displayName || email.split('@')[0] || 'Member').trim() || 'Member';
+    const baseName = (opts?.displayName || user.displayName || email.split('@')[0] || 'Member').trim() || 'Member';
     const rawSlug = slugifyId(baseName).slice(0, 28);
     const username = rawSlug.length >= 2 ? rawSlug : `${rawSlug || 'member'}_vtx`.slice(0, 28);
     const rawPhoto = (user.photoURL || '').trim();
@@ -167,6 +198,7 @@ export async function ensureUserDocuments(user: User): Promise<UserPrivate> {
       rawPhoto.length <= 500 && (rawPhoto.startsWith('https://') || rawPhoto.startsWith('http://'))
         ? rawPhoto
         : '';
+    const effectiveVerified = Boolean(opts?.emailVerified ?? user.emailVerified);
 
     const newPrivate: Record<string, unknown> = {
       uid: user.uid,
@@ -176,7 +208,8 @@ export async function ensureUserDocuments(user: User): Promise<UserPrivate> {
       photoURL,
       bio: '',
       role: adminByEmail ? 'admin' : 'user',
-      emailVerified: user.emailVerified,
+      emailVerified: effectiveVerified,
+      ...(cleanPhone ? { phone: cleanPhone, phoneNumber: cleanPhone } : {}),
       notifReleases: true,
       notifUpdates: true,
       notifAnnouncements: true,

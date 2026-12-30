@@ -45,8 +45,10 @@ import {
   hashOtpCode,
   isVerifiedAdminUser,
   signDownloadToken,
+  signEmailVerifyToken,
   signVipPayload,
   verifyDownloadToken,
+  verifyEmailVerifyToken,
   verifyVipPayload,
   type VerifiedAuthUser,
 } from './server/security.ts';
@@ -6667,6 +6669,315 @@ app.post('/api/auth/admin-otp/verify', adminOtpVerifyLimiter, async (req: Reques
     resetTicket,
     message: `OTP verified for ${requestedEmail}. Sending password reset instructions.`,
   });
+});
+
+// ==================== USER AUTH ELIGIBILITY, PHONE SYNC & EMAIL VERIFICATION ====================
+const registeredUsersLedger = new PersistentLedger('serverRegisteredUsers', 10000, 365 * 24 * 60 * 60_000);
+const verifiedEmailsLedger = new PersistentLedger('serverVerifiedEmails', 10000, 365 * 24 * 60 * 60_000);
+
+function resolveSafeAppOrigin(req: Request): string {
+  const configuredAppUrl = cleanEnvValue(process.env.APP_URL);
+  if (configuredAppUrl && /^https?:\/\//i.test(configuredAppUrl)) {
+    try {
+      return new URL(configuredAppUrl).origin;
+    } catch {
+      // fall through
+    }
+  }
+  const host = String(req.get('x-forwarded-host') || req.get('host') || '').trim();
+  const protoHeader = String(req.get('x-forwarded-proto') || req.protocol || 'https').split(',')[0].trim();
+  const proto = protoHeader === 'http' ? 'http' : 'https';
+  if (host && /^[a-zA-Z0-9.:-]+$/.test(host)) {
+    return `${proto}://${host}`;
+  }
+  return 'http://localhost:3000';
+}
+
+async function sendVerificationConfirmationEmail(params: {
+  uid: string;
+  email: string;
+  displayName?: string;
+  origin: string;
+}): Promise<{
+  sent: boolean;
+  provider: 'resend' | 'sendgrid' | 'unconfigured';
+  detail?: string;
+  resendToken: string;
+}> {
+  const cleanEmail = params.email.trim().toLowerCase();
+  const token = signEmailVerifyToken({
+    uid: params.uid,
+    email: cleanEmail,
+    displayName: params.displayName,
+    purpose: 'verify',
+    exp: Date.now() + 24 * 60 * 60_000,
+  });
+  const resendToken = signEmailVerifyToken({
+    uid: params.uid,
+    email: cleanEmail,
+    displayName: params.displayName,
+    purpose: 'resend',
+    exp: Date.now() + 60 * 60_000,
+  });
+
+  const verifyUrl = `${params.origin}/verify-email?token=${encodeURIComponent(token)}`;
+  const safeName = sharedEscapeHtmlBasic(params.displayName || cleanEmail.split('@')[0] || 'Member');
+  const safeEmail = sharedEscapeHtmlBasic(cleanEmail);
+  const safeUrl = sharedEscapeHtmlBasic(verifyUrl);
+
+  const subject = 'Confirm your Vortex Premium Market email';
+  const textBody = [
+    `Hello ${params.displayName || cleanEmail},`,
+    '',
+    'Thank you for registering on Vortex Premium Market.',
+    'Please open the link below to review your details and confirm your email address:',
+    verifyUrl,
+    '',
+    'This verification link expires in 24 hours.',
+    'If you did not create this account, you can safely ignore this message.',
+  ].join('\n');
+
+  const htmlBody = `
+    <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:#0D0F13;color:#F3F4F6;padding:32px;border-radius:18px;max-width:520px;margin:0 auto;border:1px solid #1F2937;">
+      <div style="display:inline-block;padding:4px 12px;border-radius:999px;background:#0D261D;color:#34D399;font-size:11px;font-weight:700;letter-spacing:0.08em;margin-bottom:16px;">
+        EMAIL VERIFICATION
+      </div>
+      <h2 style="margin:0 0 10px;font-size:22px;color:#FFFFFF;">Confirm Your Email Address</h2>
+      <p style="margin:0 0 14px;font-size:14px;line-height:1.6;color:#D1D5DB;">
+        Hello <strong>${safeName}</strong>, welcome to Vortex Premium Market. Before signing in, please confirm that <strong>${safeEmail}</strong> belongs to you.
+      </p>
+      <div style="background:#13161D;border:1px solid #262B36;border-radius:12px;padding:16px;margin:18px 0;">
+        <p style="margin:0 0 14px;font-size:13px;color:#9CA3AF;line-height:1.5;">
+          Click the button below to open the confirmation page and complete your account verification:
+        </p>
+        <a href="${safeUrl}" style="display:inline-block;padding:12px 24px;border-radius:12px;background:#10B981;color:#090A0F;font-weight:700;font-size:14px;text-decoration:none;">
+          Confirm Email
+        </a>
+      </div>
+      <p style="margin:14px 0 0;font-size:12px;color:#9CA3AF;line-height:1.5;">
+        If the button does not work, copy and open this link in your browser:<br/>
+        <span style="color:#34D399;word-break:break-all;">${safeUrl}</span>
+      </p>
+    </div>
+  `;
+
+  const result = await sendTransactionalEmail({
+    recipient: cleanEmail,
+    subject,
+    textBody,
+    htmlBody,
+  });
+
+  return {
+    ...result,
+    resendToken,
+  };
+}
+
+// Check whether a Google-authenticated email/UID already exists in our server/Firestore database
+app.post('/api/auth/google-eligibility', requireAuth, async (req: AuthedRequest, res: Response) => {
+  const uid = req.user?.uid || '';
+  const email = (req.user?.email || '').trim().toLowerCase();
+  const rawIdToken = (req.headers.authorization || '').replace(/^Bearer\s+/i, '').trim();
+  const isAdminCaller = isVerifiedAdminRequest(req);
+
+  let firestoreDoc: Record<string, unknown> | null = null;
+  if (uid && rawIdToken) {
+    firestoreDoc = await fetchFirestoreDocRest(`users/${uid}`, rawIdToken, 0).catch(() => null);
+  }
+
+  let adminDocByEmail: Record<string, unknown> | null = null;
+  const adminDb = getAdminFirestore();
+  if (!firestoreDoc && adminDb && email) {
+    try {
+      const snap = await adminDb.collection('users').where('email', '==', email).limit(1).get();
+      if (!snap.empty) {
+        adminDocByEmail = snap.docs[0].data() as Record<string, unknown>;
+      }
+    } catch {
+      // Fall back silently
+    }
+  }
+
+  const ledgerByEmail = email ? await registeredUsersLedger.get(`email:${email}`) : undefined;
+  const ledgerByUid = uid ? await registeredUsersLedger.get(`uid:${uid}`) : undefined;
+  const ledgerBody = (ledgerByEmail?.body || ledgerByUid?.body) as
+    | { phone?: string; displayName?: string; email?: string; uid?: string }
+    | undefined;
+
+  const matchedDoc = firestoreDoc || adminDocByEmail;
+  const existsInDb = Boolean(isAdminCaller || matchedDoc || ledgerBody);
+
+  const phone = String(
+    matchedDoc?.phone || matchedDoc?.phoneNumber || ledgerBody?.phone || ''
+  ).trim();
+  const displayName = String(
+    matchedDoc?.displayName || ledgerBody?.displayName || ''
+  ).trim();
+
+  res.json({
+    exists: existsInDb,
+    isAdmin: isAdminCaller,
+    hasPhone: phone.length >= 6,
+    phone,
+    displayName,
+    emailVerified: Boolean(req.user?.emailVerified || matchedDoc?.emailVerified),
+    message: existsInDb
+      ? 'Account verified in database.'
+      : "Your email doesn't exist in our database. Please create a new account.",
+  });
+});
+
+const registerProfileSchema = z.object({
+  phone: z.string().trim().min(6).max(40),
+  displayName: z.string().trim().max(80).optional(),
+});
+
+// Record newly registered user profile (including mandatory phone number) on server database ledger
+app.post('/api/auth/register-profile', requireAuth, async (req: AuthedRequest, res: Response) => {
+  const parsed = registerProfileSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Please enter a valid phone number.' });
+    return;
+  }
+  const uid = req.user!.uid;
+  const email = (req.user?.email || '').trim().toLowerCase();
+  const phone = parsed.data.phone;
+  const displayName = parsed.data.displayName || '';
+
+  const entryBody = {
+    uid,
+    email,
+    phone,
+    displayName,
+    registeredAtMs: Date.now(),
+  };
+
+  await registeredUsersLedger.set(`uid:${uid}`, { statusCode: 200, body: entryBody });
+  if (email) {
+    await registeredUsersLedger.set(`email:${email}`, { statusCode: 200, body: entryBody });
+  }
+
+  const adminDb = getAdminFirestore();
+  if (adminDb) {
+    try {
+      await adminDb.collection('users').doc(uid).set(
+        {
+          phone,
+          phoneNumber: phone,
+          updatedAtMs: Date.now(),
+        },
+        { merge: true }
+      );
+    } catch {
+      // Client SDK also persists directly to Firestore
+    }
+  }
+
+  res.json({ ok: true, uid, email, phone });
+});
+
+// Send confirmation email with /verify-email?token=... link
+app.post('/api/auth/verify-email/send', adminOtpRequestLimiter, requireAuth, async (req: AuthedRequest, res: Response) => {
+  const uid = req.user!.uid;
+  const email = (req.user?.email || '').trim().toLowerCase();
+  if (!email) {
+    res.status(400).json({ error: 'Valid email address is required.' });
+    return;
+  }
+  const displayName = typeof req.body?.displayName === 'string' ? req.body.displayName.slice(0, 80) : undefined;
+  const origin = resolveSafeAppOrigin(req);
+
+  const result = await sendVerificationConfirmationEmail({
+    uid,
+    email,
+    displayName,
+    origin,
+  });
+
+  res.json({
+    sent: result.sent,
+    provider: result.provider,
+    resendToken: result.resendToken,
+    detail: result.detail,
+  });
+});
+
+// Resend confirmation email using a signed resendToken (works even after signOut)
+app.post('/api/auth/verify-email/resend', adminOtpRequestLimiter, async (req: Request, res: Response) => {
+  const resendToken = String(req.body?.resendToken || '');
+  const payload = verifyEmailVerifyToken(resendToken, 'resend');
+  if (!payload) {
+    res.status(400).json({ error: 'Resend session expired. Please sign in again to request a new email.' });
+    return;
+  }
+  const origin = resolveSafeAppOrigin(req);
+  const result = await sendVerificationConfirmationEmail({
+    uid: payload.uid,
+    email: payload.email,
+    displayName: payload.displayName,
+    origin,
+  });
+
+  res.json({
+    sent: result.sent,
+    provider: result.provider,
+    resendToken: result.resendToken,
+    detail: result.detail,
+  });
+});
+
+// Confirm email verification when user clicks "Confirm Email" button on /verify-email page
+app.post('/api/auth/verify-email/confirm', adminOtpVerifyLimiter, async (req: Request, res: Response) => {
+  const token = String(req.body?.token || '');
+  const payload = verifyEmailVerifyToken(token, 'verify');
+  if (!payload) {
+    res.status(400).json({ error: 'This confirmation link is invalid or has expired.' });
+    return;
+  }
+
+  const recordBody = {
+    uid: payload.uid,
+    email: payload.email,
+    verified: true,
+    verifiedAtMs: Date.now(),
+  };
+
+  await verifiedEmailsLedger.set(`uid:${payload.uid}`, { statusCode: 200, body: recordBody });
+  await verifiedEmailsLedger.set(`email:${payload.email}`, { statusCode: 200, body: recordBody });
+
+  const adminDb = getAdminFirestore();
+  if (adminDb) {
+    try {
+      await adminDb.collection('users').doc(payload.uid).set(
+        { emailVerified: true },
+        { merge: true }
+      );
+    } catch {
+      // Client syncs Firestore on next sign-in if Admin DB is unavailable
+    }
+  }
+
+  res.json({
+    ok: true,
+    uid: payload.uid,
+    email: payload.email,
+    message: 'Email verified successfully.',
+  });
+});
+
+// Check server-side email verification status for the currently signed-in user
+app.get('/api/auth/verify-email/status', requireAuth, async (req: AuthedRequest, res: Response) => {
+  const uid = req.user!.uid;
+  const email = (req.user?.email || '').trim().toLowerCase();
+  const byUid = await verifiedEmailsLedger.get(`uid:${uid}`);
+  const byEmail = email ? await verifiedEmailsLedger.get(`email:${email}`) : undefined;
+  const verified = Boolean(
+    req.user?.emailVerified ||
+      byUid?.body?.verified === true ||
+      byEmail?.body?.verified === true
+  );
+  res.json({ verified, uid, email });
 });
 
 function parseByteRange(
