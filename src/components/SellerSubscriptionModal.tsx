@@ -32,12 +32,11 @@ export function SellerSubscriptionModal({
   onClose,
   onSuccess,
 }: SellerSubscriptionModalProps) {
-  const { currency, formatPrice } = usePreferences();
+  const { currency, formatPrice, platformSettings } = usePreferences();
+  const sellerMasterActive = platformSettings.enableSellerSubscriptions !== false;
   const paymentMethods = useMemo(() => resolvePaymentMethods(), []);
   const availablePlans = useMemo(() => {
-    const source = plans && plans.length > 0 ? plans : SELLER_PLANS;
-    const active = source.filter((p) => p.active !== false);
-    return active.length > 0 ? active : SELLER_PLANS;
+    return plans && plans.length > 0 ? plans : SELLER_PLANS;
   }, [plans]);
 
   const [selectedPlanId, setSelectedPlanId] = useState<string>(
@@ -56,6 +55,7 @@ export function SellerSubscriptionModal({
   const [confirmedSub, setConfirmedSub] = useState<SellerSubscription | null>(null);
 
   const selectedPlan = availablePlans.find((p) => p.id === selectedPlanId) || availablePlans[0];
+  const isPlanDeactivated = !sellerMasterActive || selectedPlan?.active === false;
   const isRenewal = Boolean(currentSubscription && currentSubscription.expiresAtMs > Date.now());
   const nowMs = Date.now();
   const estStartMs =
@@ -69,16 +69,24 @@ export function SellerSubscriptionModal({
         label: `${plan.billingMonths}m`,
         fullLabel: plan.name,
         priceUsd: plan.priceUsd,
-        sublabel: plan.badge || `Per ${plan.billingMonths === 1 ? 'month' : `${plan.billingMonths} mo`}`,
+        sublabel:
+          !sellerMasterActive || plan.active === false
+            ? 'Plan Deactivated'
+            : plan.badge || `Per ${plan.billingMonths === 1 ? 'month' : `${plan.billingMonths} mo`}`,
         barColor: SEGMENT_COLORS[idx % SEGMENT_COLORS.length],
         barFlex: idx === 0 ? 2.1 : idx === 1 ? 1.5 : 1.2,
       })),
-    [availablePlans]
+    [availablePlans, sellerMasterActive]
   );
 
   const handleSubscribe = async (e: React.FormEvent, paymentMeta?: BentoVerifiedPaymentMeta) => {
     e.preventDefault();
     if (phase === 'verifying') return;
+    if (isPlanDeactivated) {
+      setPhase('error');
+      setErrorMsg('Plan is deactivated by the administrator.');
+      return;
+    }
     if (!termsAccepted) {
       setPhase('error');
       setErrorMsg('Please accept the Seller Subscription Terms first.');
@@ -144,8 +152,10 @@ export function SellerSubscriptionModal({
       primaryCtaLabel={isRenewal ? 'Renew Plan' : 'Subscribe'}
       onSubmit={handleSubscribe}
       onClose={onClose}
+      disabled={isPlanDeactivated}
       phase={phase}
       errorMessage={errorMsg}
+      eligibilityErrors={isPlanDeactivated ? ['Plan is deactivated by the administrator.'] : []}
       sandboxEnabled
       simulateFailure={simulateFailure}
       onSimulateFailureChange={setSimulateFailure}

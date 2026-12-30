@@ -1525,6 +1525,15 @@ service cloud.firestore {
       allow create, update: if isAdmin() && isValidId(docId)
         && (
           (docId == 'global'
+            && incoming().keys().hasOnly([
+              'currencyCode', 'defaultCommissionPct', 'autoApproveUploads', 'maintenanceMode',
+              'allowNewRegistrations', 'requireEmailVerification', 'enableSellerPayouts',
+              'enableVipSubscriptions', 'enableSellerSubscriptions', 'autoEndExpiredSubscriptions',
+              'supportEmail', 'announcementBanner',
+              'userAppName', 'userAppShortName', 'userAppTagline', 'userAppIconUrl',
+              'adminAppName', 'adminAppTagline', 'adminAppIconUrl',
+              'updatedAt'
+            ])
             && incoming().currencyCode in ['USD', 'TZS', 'KES', 'UGX', 'EUR', 'GBP', 'ZAR', 'NGN']
             && incoming().defaultCommissionPct is number
             && incoming().defaultCommissionPct >= 0
@@ -1535,9 +1544,17 @@ service cloud.firestore {
             && incoming().requireEmailVerification is bool
             && incoming().enableSellerPayouts is bool
             && incoming().enableVipSubscriptions is bool
+            && (!('enableSellerSubscriptions' in incoming()) || incoming().enableSellerSubscriptions is bool)
             && (!('supportEmail' in incoming()) || isStr(incoming().supportEmail, 0, 120))
             && (!('announcementBanner' in incoming()) || isStr(incoming().announcementBanner, 0, 240))
-            && (!('autoEndExpiredSubscriptions' in incoming()) || incoming().autoEndExpiredSubscriptions is bool))
+            && (!('autoEndExpiredSubscriptions' in incoming()) || incoming().autoEndExpiredSubscriptions is bool)
+            && (!('userAppName' in incoming()) || isStr(incoming().userAppName, 0, 80))
+            && (!('userAppShortName' in incoming()) || isStr(incoming().userAppShortName, 0, 32))
+            && (!('userAppTagline' in incoming()) || isStr(incoming().userAppTagline, 0, 80))
+            && (!('userAppIconUrl' in incoming()) || isStr(incoming().userAppIconUrl, 0, 500))
+            && (!('adminAppName' in incoming()) || isStr(incoming().adminAppName, 0, 80))
+            && (!('adminAppTagline' in incoming()) || isStr(incoming().adminAppTagline, 0, 80))
+            && (!('adminAppIconUrl' in incoming()) || isStr(incoming().adminAppIconUrl, 0, 500)))
           ||
           (docId == 'paymentMethods'
             && isStringList(incoming().disabledMethodIds, 100))

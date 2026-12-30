@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Download, X, Smartphone, Share, Monitor, ExternalLink } from 'lucide-react';
 import { openInstallGuideModal, usePWAInstall } from '../lib/pwaInstall';
+import { usePreferences } from '../contexts/PreferencesContext';
 
 const DISMISS_DAYS = 7;
 
@@ -21,16 +22,25 @@ function wasRecentlyDismissed(appMode: 'admin' | 'user') {
 
 interface InstallAppBannerProps {
   appMode?: 'admin' | 'user';
+  brandName?: string;
+  brandIconUrl?: string;
 }
 
 export function GetAppButton({
   appMode = 'user',
   variant = 'header',
+  brandName,
 }: {
   appMode?: 'admin' | 'user';
   variant?: 'header' | 'drawer';
+  brandName?: string;
 }) {
   const { isInstallable, isInstalled, triggerInstall } = usePWAInstall();
+  const { platformSettings } = usePreferences();
+  const resolvedBrand =
+    brandName?.trim() ||
+    (appMode === 'admin' ? platformSettings.adminAppName : platformSettings.userAppName) ||
+    (appMode === 'admin' ? 'Vortex Admin' : 'Vortex App');
 
   if (isInstalled) return null;
 
@@ -50,9 +60,7 @@ export function GetAppButton({
       >
         <span className="flex items-center gap-2.5 min-w-0">
           <Download className="w-4 h-4 text-emerald-400 shrink-0" />
-          <span className="truncate">
-            {appMode === 'admin' ? 'Get Blizz Admin App' : 'Get Vortex App'}
-          </span>
+          <span className="truncate">Get {resolvedBrand}</span>
         </span>
         <span className="px-2 py-0.5 rounded-md bg-emerald-500 text-[#0D0F13] text-[10px] font-extrabold shrink-0">
           {isInstallable ? 'INSTALL' : 'GET'}
@@ -66,7 +74,7 @@ export function GetAppButton({
       type="button"
       onClick={handleClick}
       className="inline-flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-[#0D0F13] text-[11px] font-extrabold transition-colors whitespace-nowrap shrink-0 shadow-sm active:scale-95"
-      title={appMode === 'admin' ? 'Install Blizz Admin App' : 'Install Vortex App'}
+      title={`Install ${resolvedBrand}`}
     >
       <Download className="w-3.5 h-3.5 shrink-0" />
       <span className="hidden min-[420px]:inline">{isInstallable ? 'Install App' : 'Get App'}</span>
@@ -75,14 +83,27 @@ export function GetAppButton({
   );
 }
 
-export function InstallAppBanner({ appMode = 'user' }: InstallAppBannerProps) {
+export function InstallAppBanner({
+  appMode = 'user',
+  brandName,
+  brandIconUrl,
+}: InstallAppBannerProps) {
   const { isInstallable, isInstalled, isIOS, isInIframe, isInAppBrowser, triggerInstall } =
     usePWAInstall();
-  const appTitle = appMode === 'admin' ? 'Get Blizz Admin App' : 'Get Vortex Market App';
+  const { platformSettings } = usePreferences();
+  const resolvedName =
+    brandName?.trim() ||
+    (appMode === 'admin' ? platformSettings.adminAppName : platformSettings.userAppName) ||
+    (appMode === 'admin' ? 'Vortex Admin' : 'Vortex Market');
+  const resolvedIcon =
+    brandIconUrl?.trim() ||
+    (appMode === 'admin' ? platformSettings.adminAppIconUrl : platformSettings.userAppIconUrl) ||
+    `${import.meta.env.BASE_URL}${appMode === 'admin' ? 'admin-pwa-192x192.png' : 'pwa-192x192.png'}`;
+  const appTitle = `Get ${resolvedName}`;
   const appDescription =
     appMode === 'admin'
-      ? 'Install Vortex Admin Console on your phone or desktop for instant full-screen access.'
-      : 'Install Vortex on your home screen for a fast, full-screen app experience.';
+      ? `Install ${resolvedName} on your phone or desktop for instant full-screen access.`
+      : `Install ${resolvedName} on your home screen for a fast, full-screen app experience.`;
 
   const [showBanner, setShowBanner] = useState(false);
   const [showInstructions, setShowInstructions] = useState(false);
@@ -158,10 +179,10 @@ export function InstallAppBanner({ appMode = 'user' }: InstallAppBannerProps) {
         >
           <div className="flex items-start gap-3.5">
             <img
-              src={`${import.meta.env.BASE_URL}${appMode === 'admin' ? 'admin-pwa-192x192.png' : 'pwa-192x192.png'}`}
-              alt={appMode === 'admin' ? 'Blizz Admin App Icon' : 'Vortex App Icon'}
+              src={resolvedIcon}
+              alt={resolvedName}
               referrerPolicy="no-referrer"
-              className="w-12 h-12 bg-transparent object-contain shrink-0"
+              className="w-12 h-12 rounded-xl bg-transparent object-contain shrink-0"
             />
             <div className="flex-1 min-w-0">
               <div className="flex items-center justify-between gap-2">
@@ -215,10 +236,10 @@ export function InstallAppBanner({ appMode = 'user' }: InstallAppBannerProps) {
             <div className="flex items-center justify-between gap-3">
               <div className="flex items-center gap-3">
                 <img
-                  src={`${import.meta.env.BASE_URL}${appMode === 'admin' ? 'admin-pwa-192x192.png' : 'pwa-192x192.png'}`}
-                  alt={appMode === 'admin' ? 'Blizz Admin App Icon' : 'Vortex App Icon'}
+                  src={resolvedIcon}
+                  alt={resolvedName}
                   referrerPolicy="no-referrer"
-                  className="w-10 h-10 bg-transparent object-contain shrink-0"
+                  className="w-10 h-10 rounded-lg bg-transparent object-contain shrink-0"
                 />
                 <h3 id="vortex-install-title" className="font-display text-base font-bold text-white">
                   {appTitle}
@@ -242,7 +263,7 @@ export function InstallAppBanner({ appMode = 'user' }: InstallAppBannerProps) {
                   className="w-full rounded-2xl bg-emerald-500 hover:bg-emerald-400 px-4 py-3 text-sm font-extrabold text-[#0D0F13] transition-colors flex items-center justify-center gap-2 shadow-lg"
                 >
                   <Download className="w-4 h-4" />
-                  <span>Install {appMode === 'admin' ? 'Blizz Admin App' : 'Vortex App'} Now</span>
+                  <span>Install {resolvedName} Now</span>
                 </button>
               )}
 
@@ -306,7 +327,7 @@ export function InstallAppBanner({ appMode = 'user' }: InstallAppBannerProps) {
                   <p className="mt-1 text-xs text-[#D1D5DB]">
                     Click the <strong className="text-emerald-300">Install</strong> icon in the address bar or open browser menu →{' '}
                     <strong className="text-emerald-300">
-                      Cast, save, and share → Install {appMode === 'admin' ? 'Vortex Admin Console' : 'Vortex Premium Market'}
+                      Cast, save, and share → Install {resolvedName}
                     </strong>.
                   </p>
                 </div>

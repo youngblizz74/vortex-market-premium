@@ -494,6 +494,12 @@ export function AdminPlatformSettingsPage({
             onChange={(v) => onUpdateSetting('enableSellerPayouts', v)}
           />
           <ToggleRow
+            label="Enable Seller Subscriptions"
+            description="Keep standard seller license plans open for new signups and renewals"
+            checked={Boolean(settings.enableSellerSubscriptions)}
+            onChange={(v) => onUpdateSetting('enableSellerSubscriptions', v)}
+          />
+          <ToggleRow
             label="Enable VIP Subscriptions"
             description="Keep VIP plans open for new activations and renewals"
             checked={Boolean(settings.enableVipSubscriptions)}

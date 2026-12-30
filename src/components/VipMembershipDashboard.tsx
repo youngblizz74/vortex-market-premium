@@ -72,7 +72,8 @@ export function VipMembershipDashboard({
   onJumpToSection,
   onOpenOrders,
 }: VipMembershipDashboardProps) {
-  const { formatPrice } = usePreferences();
+  const { formatPrice, platformSettings } = usePreferences();
+  const vipMasterActive = platformSettings.enableVipSubscriptions !== false;
   const [busyAction, setBusyAction] = useState(false);
   const [showTerms, setShowTerms] = useState(false);
   const [actionNotice, setActionNotice] = useState('');
@@ -386,9 +387,8 @@ export function VipMembershipDashboard({
       <section className="space-y-4">
         <h3 className="text-lg font-semibold text-[#F8F4E8]">Membership Plans</h3>
         <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-          {plans
-            .filter((p) => p.status === 'active')
-            .map((plan) => {
+          {plans.map((plan) => {
+              const isDeactivated = !vipMasterActive || plan.status !== 'active';
               const isCurrent = membership?.tier === plan.tier && evalState.isActiveVip;
               const monthly = plan.durations.find((d) => d.months === 1 && d.enabled) || plan.durations.find((d) => d.enabled);
               const isRecommended = plan.tier === 'gold';
@@ -396,15 +396,19 @@ export function VipMembershipDashboard({
                 <div
                   key={plan.id}
                   className={`p-6 rounded-2xl flex flex-col justify-between gap-5 border ${
-                    isCurrent || isRecommended
-                      ? 'bg-[#1A1A1A]/70 border-[#D4AF37]/35'
-                      : 'bg-[#121212] border-white/[0.07]'
+                    isDeactivated
+                      ? 'bg-[#121216] border-red-500/35 opacity-85'
+                      : isCurrent || isRecommended
+                        ? 'bg-[#1A1A1A]/70 border-[#D4AF37]/35'
+                        : 'bg-[#121212] border-white/[0.07]'
                   }`}
                 >
                   <div className="space-y-3">
                     <div className="flex items-center justify-between gap-2">
                       <h4 className="text-base font-semibold text-[#F8F4E8]">{plan.name}</h4>
-                      {isCurrent ? (
+                      {isDeactivated ? (
+                        <span className="text-[11px] font-semibold text-red-300">Plan is Deactivated</span>
+                      ) : isCurrent ? (
                         <span className="text-[11px] font-medium text-[#D4AF37]">Current</span>
                       ) : isRecommended ? (
                         <span className="text-[11px] font-medium text-[#F4E2A1]">Recommended</span>
@@ -426,14 +430,21 @@ export function VipMembershipDashboard({
                   </div>
                   <button
                     type="button"
+                    disabled={isDeactivated}
                     onClick={() => onSelectPlanToCheckout(plan)}
                     className={`w-full py-2.5 rounded-xl text-xs font-semibold transition-colors ${
-                      isCurrent || isRecommended
-                        ? 'bg-[#D4AF37] hover:bg-[#F4E2A1] text-[#080808]'
-                        : 'bg-[#080808] border border-white/[0.1] hover:border-[#D4AF37]/40 text-[#F8F4E8]'
+                      isDeactivated
+                        ? 'bg-white/10 text-[#9CA3AF] cursor-not-allowed'
+                        : isCurrent || isRecommended
+                          ? 'bg-[#D4AF37] hover:bg-[#F4E2A1] text-[#080808]'
+                          : 'bg-[#080808] border border-white/[0.1] hover:border-[#D4AF37]/40 text-[#F8F4E8]'
                     }`}
                   >
-                    {isCurrent ? 'Extend / Renew' : `Select ${plan.name}`}
+                    {isDeactivated
+                      ? 'Plan Deactivated'
+                      : isCurrent
+                        ? 'Extend / Renew'
+                        : `Select ${plan.name}`}
                   </button>
                 </div>
               );

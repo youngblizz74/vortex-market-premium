@@ -41,7 +41,8 @@ export function VipCheckoutModal({
   onSuccess,
   onFailedPayment,
 }: VipCheckoutModalProps) {
-  const { currency, formatPrice } = usePreferences();
+  const { currency, formatPrice, platformSettings } = usePreferences();
+  const planDeactivated = platformSettings.enableVipSubscriptions === false || plan.status !== 'active';
   const enabledDurations = useMemo(
     () => plan.durations.filter((d) => d.enabled),
     [plan.durations]
@@ -109,6 +110,11 @@ export function VipCheckoutModal({
   const handleCheckout = async (e: React.FormEvent, paymentMeta?: BentoVerifiedPaymentMeta) => {
     e.preventDefault();
     if (!selectedDuration || phase === 'verifying') return;
+    if (planDeactivated) {
+      setPhase('error');
+      setErrorMsg('Plan is deactivated by the administrator.');
+      return;
+    }
     if (!eligibility.eligible) {
       setPhase('error');
       setErrorMsg(eligibility.reasons[0] || 'Account eligibility requirements are not met.');
@@ -192,10 +198,13 @@ export function VipCheckoutModal({
       primaryCtaLabel={isUpgrade ? 'Upgrade' : isRenewal ? 'Renew Now' : 'Activate VIP'}
       onSubmit={handleCheckout}
       onClose={onClose}
-      disabled={!eligibility.eligible}
+      disabled={!eligibility.eligible || planDeactivated}
       phase={phase}
       errorMessage={errorMsg}
-      eligibilityErrors={eligibility.eligible ? [] : eligibility.reasons}
+      eligibilityErrors={[
+        ...(planDeactivated ? ['Plan is deactivated by the administrator.'] : []),
+        ...(eligibility.eligible ? [] : eligibility.reasons),
+      ]}
       showCountryField={settings.eligibleCountries.length > 0 || plan.availableCountries.length > 0}
       countryValue={countryOverride}
       onCountryChange={setCountryOverride}

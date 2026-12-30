@@ -38,6 +38,8 @@ export type AdminTab =
   | 'utility'
   | 'payouts'
   | 'payment-methods'
+  | 'subscriptions'
+  | 'branding'
   | 'settings';
 
 interface AdminHeaderProps {
@@ -51,6 +53,9 @@ interface AdminHeaderProps {
   currencyCode: CurrencyCode;
   safetyCount?: number;
   notificationCount?: number;
+  adminAppName?: string;
+  adminAppTagline?: string;
+  adminAppIconUrl?: string;
 }
 
 const NAV_ITEMS: {
@@ -83,8 +88,15 @@ export function AdminHeader({
   currencyCode,
   safetyCount = 0,
   notificationCount = 0,
+  adminAppName = 'Vortex Admin',
+  adminAppTagline = 'CONTROL PANEL',
+  adminAppIconUrl,
 }: AdminHeaderProps) {
   const currency = CURRENCY_MAP[currencyCode] || CURRENCY_MAP.USD;
+  const resolvedIcon =
+    adminAppIconUrl && adminAppIconUrl.trim()
+      ? adminAppIconUrl.trim()
+      : `${import.meta.env.BASE_URL}admin-pwa-192x192.png`;
 
   return (
     <header className="sticky top-0 z-40 w-full bg-[#0D0F13]/95 backdrop-blur-md border-b border-white/[0.08] overflow-x-clip">
@@ -102,17 +114,17 @@ export function AdminHeader({
 
           <div className="flex items-center gap-2 min-w-0">
             <img
-              src={`${import.meta.env.BASE_URL}admin-pwa-192x192.png`}
-              alt="Blizz Admin"
+              src={resolvedIcon}
+              alt={adminAppName}
               referrerPolicy="no-referrer"
-              className="w-8 h-8 sm:w-9 sm:h-9 bg-transparent object-contain shrink-0"
+              className="w-8 h-8 sm:w-9 sm:h-9 rounded-lg bg-transparent object-contain shrink-0"
             />
             <div className="min-w-0 hidden sm:block">
               <p className="font-display text-sm sm:text-base font-semibold text-white leading-none truncate">
-                Vortex Admin
+                {adminAppName}
               </p>
               <p className="text-[10px] text-emerald-400 font-mono tracking-wide mt-0.5 truncate">
-                CONTROL PANEL
+                {adminAppTagline}
               </p>
             </div>
           </div>
@@ -147,7 +159,7 @@ export function AdminHeader({
 
         {/* Right: Get App, Currency quick button, Settings, Market link, Profile & Sign out */}
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-          <GetAppButton appMode="admin" variant="header" />
+          <GetAppButton appMode="admin" variant="header" brandName={adminAppName} />
 
           <button
             type="button"

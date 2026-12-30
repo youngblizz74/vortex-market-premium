@@ -31,7 +31,13 @@ import {
   checkServerEmailVerifiedStatus,
   fetchCatalogIntegrity,
 } from './lib/api';
-import { fetchPlatformSettings } from './lib/platformSettings';
+import {
+  DEFAULT_USER_APP_ICON,
+  DEFAULT_USER_APP_NAME,
+  DEFAULT_USER_APP_SHORT_NAME,
+  DEFAULT_USER_APP_TAGLINE,
+  fetchPlatformSettings,
+} from './lib/platformSettings';
 import {
   getNotificationPermission,
   isNotificationAllowedByPrefs,
@@ -227,6 +233,16 @@ export default function App() {
   const { t, platformSettings } = usePreferences();
   const platformSettingsRef = useRef(platformSettings);
   platformSettingsRef.current = platformSettings;
+
+  useEffect(() => {
+    const title = platformSettings.userAppName || DEFAULT_USER_APP_NAME;
+    document.title = title;
+    const iconUrl = platformSettings.userAppIconUrl || DEFAULT_USER_APP_ICON;
+    const links = document.querySelectorAll<HTMLLinkElement>('link[rel*="icon"]');
+    links.forEach((lnk) => {
+      lnk.href = iconUrl;
+    });
+  }, [platformSettings.userAppIconUrl, platformSettings.userAppName]);
   const initialRoute = parseRouteFromLocation();
   const [view, setView] = useState<ActiveView>(initialRoute.view);
   const [selectedAppId, setSelectedAppId] = useState<string | null>(initialRoute.appId);
@@ -1297,8 +1313,11 @@ export default function App() {
     <ErrorBoundary>
       <VortexSplashScreen
         active={!authReady || loadingCatalog}
-        logoSrc={`${import.meta.env.BASE_URL}pwa-512x512.png`}
-        logoAlt="Vortex"
+        ariaLabel={`${platformSettings.userAppName || DEFAULT_USER_APP_NAME} loading`}
+        appName={platformSettings.userAppShortName || DEFAULT_USER_APP_SHORT_NAME}
+        subtitle={platformSettings.userAppTagline || DEFAULT_USER_APP_TAGLINE}
+        logoSrc={platformSettings.userAppIconUrl || `${import.meta.env.BASE_URL}pwa-512x512.png`}
+        logoAlt={platformSettings.userAppName || DEFAULT_USER_APP_NAME}
       />
       <div className="min-h-screen flex flex-col bg-[#0D0F13] text-[#F3F4F6]">
         {/* Floating Scroll-Aware Header */}

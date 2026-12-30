@@ -770,6 +770,34 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "fileName", "mime", "sizeBytes", "dataBase64", "uploadedBy", "createdAtMs", "createdAt"]
+    },
+    "PlatformSettings": {
+      "title": "PlatformSettings",
+      "description": "Global marketplace settings, subscription availability switches, and User/Admin app branding configuration.",
+      "type": "object",
+      "properties": {
+        "currencyCode": { "type": "string", "enum": ["USD", "TZS", "KES", "UGX", "EUR", "GBP", "ZAR", "NGN"] },
+        "defaultCommissionPct": { "type": "number" },
+        "autoApproveUploads": { "type": "boolean" },
+        "maintenanceMode": { "type": "boolean" },
+        "allowNewRegistrations": { "type": "boolean" },
+        "requireEmailVerification": { "type": "boolean" },
+        "enableSellerPayouts": { "type": "boolean" },
+        "enableVipSubscriptions": { "type": "boolean" },
+        "enableSellerSubscriptions": { "type": "boolean" },
+        "autoEndExpiredSubscriptions": { "type": "boolean" },
+        "supportEmail": { "type": "string", "maxLength": 120 },
+        "announcementBanner": { "type": "string", "maxLength": 240 },
+        "userAppName": { "type": "string", "maxLength": 80 },
+        "userAppShortName": { "type": "string", "maxLength": 32 },
+        "userAppTagline": { "type": "string", "maxLength": 80 },
+        "userAppIconUrl": { "type": "string", "maxLength": 500 },
+        "adminAppName": { "type": "string", "maxLength": 80 },
+        "adminAppTagline": { "type": "string", "maxLength": 80 },
+        "adminAppIconUrl": { "type": "string", "maxLength": 500 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["currencyCode", "defaultCommissionPct", "autoApproveUploads", "maintenanceMode", "allowNewRegistrations", "requireEmailVerification", "enableSellerPayouts", "enableVipSubscriptions"]
     }
   },
   "firestore": {
@@ -810,6 +838,6 @@
     "/homeAds/{adId}": { "schema": { "$ref": "#/entities/HomeAd" }, "description": "Admin-managed ads and announcements shown at the bottom of the Home page." },
     "/refundRequests/{refundId}": { "schema": { "$ref": "#/entities/RefundRequest" }, "description": "24-hour buyer escrow refund requests and admin resolutions." },
     "/sellerPayouts/{payoutId}": { "schema": { "$ref": "#/entities/SellerPayout" }, "description": "Seller payout requests and automated/admin disbursement records." },
-    "/platformSettings/{docId}": { "schema": { "$ref": "#/entities/PaymentMethodsConfigRecord" }, "description": "Platform settings and payment methods active/deactivated status configuration." }
+    "/platformSettings/{docId}": { "schema": { "$ref": "#/entities/PlatformSettings" }, "description": "Platform settings, branding configuration, and payment methods active/deactivated status." }
   }
 }

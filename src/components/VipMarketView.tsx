@@ -145,7 +145,8 @@ export function VipMarketView({
   onRedeemVipTokenOffer,
   onSupportTicketCreated,
 }: VipMarketViewProps) {
-  const { formatPrice } = usePreferences();
+  const { formatPrice, platformSettings } = usePreferences();
+  const vipMasterActive = platformSettings.enableVipSubscriptions !== false;
   const [section, setSection] = useState<VipSectionId>('home');
   const [exclusiveFilter, setExclusiveFilter] = useState<'all' | 'vip_only' | 'vip_discount' | 'token_vault' | 'unlocked'>('all');
   const [collectionFilter, setCollectionFilter] = useState<string>('All Collections');
@@ -164,7 +165,10 @@ export function VipMarketView({
     [membership, nowMs, settings]
   );
 
-  const activePlans = useMemo(() => plans.filter((p) => p.status === 'active'), [plans]);
+  const activePlans = useMemo(
+    () => (vipMasterActive ? plans.filter((p) => p.status === 'active') : []),
+    [plans, vipMasterActive]
+  );
   const currentPlan = useMemo(
     () => (membership ? plans.find((p) => p.id === membership.planId || p.tier === membership.tier) || null : null),
     [membership, plans]
@@ -249,17 +253,39 @@ export function VipMarketView({
   }, [collectionFilter, vipCatalogApps]);
 
   const openCheckoutForBestPlan = (preferredTier?: 'silver' | 'gold' | 'platinum') => {
+    if (!vipMasterActive) {
+      setActionFeedback({
+        ok: false,
+        text: 'Plan is deactivated — VIP subscriptions are temporarily paused by the administrator.',
+      });
+      return;
+    }
+    const requestedPlan = preferredTier ? plans.find((p) => p.tier === preferredTier) : null;
+    if (requestedPlan && requestedPlan.status !== 'active') {
+      setActionFeedback({
+        ok: false,
+        text: `${requestedPlan.name} — Plan is deactivated by the administrator.`,
+      });
+      return;
+    }
     if (!user) {
       onRequestAuth();
       return;
     }
     const target =
-      (preferredTier && activePlans.find((p) => p.tier === preferredTier)) ||
-      currentPlan ||
+      (requestedPlan && requestedPlan.status === 'active' ? requestedPlan : null) ||
+      (currentPlan && currentPlan.status === 'active' ? currentPlan : null) ||
       activePlans.find((p) => p.tier === 'gold') ||
       activePlans[0] ||
       null;
-    if (target) setCheckoutPlan(target);
+    if (!target) {
+      setActionFeedback({
+        ok: false,
+        text: 'Plan is deactivated — no active VIP subscription plans are available right now.',
+      });
+      return;
+    }
+    setCheckoutPlan(target);
   };
 
   const handlePurchaseApp = async (app: AppEntry, bundledApps?: AppEntry[]) => {
@@ -541,15 +567,28 @@ export function VipMarketView({
           ) : (
             <button
               type="button"
+              disabled={!vipMasterActive || activePlans.length === 0}
               onClick={() => openCheckoutForBestPlan('gold')}
-              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#10B981] hover:bg-[#34D399] text-[#0D0F13] text-xs font-bold transition-colors"
+              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#10B981] hover:bg-[#34D399] disabled:bg-white/10 disabled:text-[#9CA3AF] disabled:cursor-not-allowed text-[#0D0F13] text-xs font-bold transition-colors"
             >
               <Crown className="w-4 h-4" />
-              Upgrade to VIP
+              {vipMasterActive && activePlans.length > 0 ? 'Upgrade to VIP' : 'Plan Deactivated'}
             </button>
           )}
         </div>
       </div>
+
+      {!vipMasterActive && (
+        <div className="p-4 rounded-2xl bg-red-950/40 border border-red-500/35 flex items-start gap-3 text-xs text-red-200">
+          <AlertTriangle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+          <div>
+            <p className="font-bold text-red-100">Plan is Deactivated</p>
+            <p className="text-red-200/90 mt-0.5">
+              VIP subscriptions are currently deactivated by the administrator. New VIP activations and tier upgrades are temporarily disabled.
+            </p>
+          </div>
+        </div>
+      )}
 
       {/* Expiry / Grace / Suspension Banners */}
       {memState.effectiveStatus === 'suspended' && (
@@ -788,33 +827,38 @@ export function VipMarketView({
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-3 gap-6 pt-2">
-              {plans
-                .filter((p) => p.status === 'active')
-                .map((plan) => {
+              {plans.map((plan) => {
+                  const isPlanDeactivated = !vipMasterActive || plan.status !== 'active';
                   const isCurrent = membership?.tier === plan.tier && memState.isActiveVip;
                   const monthly = plan.durations.find((d) => d.months === 1 && d.enabled) || plan.durations.find((d) => d.enabled);
                   const tierKey = plan.tier;
 
                   const themeClasses =
-                    tierKey === 'silver'
-                      ? 'bg-[linear-gradient(145deg,#1E222B_0%,#13161D_100%)] border-slate-700/50 hover:border-slate-500 text-slate-100 shadow-xl'
-                      : tierKey === 'gold'
-                        ? 'bg-[linear-gradient(145deg,#182620_0%,#0F1A15_100%)] border-[#10B981]/60 hover:border-[#34D399] text-white shadow-2xl ring-1 ring-[#10B981]/30'
-                        : 'bg-[linear-gradient(145deg,#24162B_0%,#140C18_100%)] border-purple-500/50 hover:border-purple-400 text-purple-100 shadow-xl';
+                    isPlanDeactivated
+                      ? 'bg-[#121318] border-red-500/35 text-slate-300 opacity-90'
+                      : tierKey === 'silver'
+                        ? 'bg-[linear-gradient(145deg,#1E222B_0%,#13161D_100%)] border-slate-700/50 hover:border-slate-500 text-slate-100 shadow-xl'
+                        : tierKey === 'gold'
+                          ? 'bg-[linear-gradient(145deg,#182620_0%,#0F1A15_100%)] border-[#10B981]/60 hover:border-[#34D399] text-white shadow-2xl ring-1 ring-[#10B981]/30'
+                          : 'bg-[linear-gradient(145deg,#24162B_0%,#140C18_100%)] border-purple-500/50 hover:border-purple-400 text-purple-100 shadow-xl';
 
                   const badgeBg =
-                    tierKey === 'silver'
-                      ? 'bg-slate-500/20 text-slate-300 border-slate-400/30'
-                      : tierKey === 'gold'
-                        ? 'bg-[#10B981]/20 text-[#34D399] border-[#10B981]/40'
-                        : 'bg-purple-500/20 text-purple-300 border-purple-400/30';
+                    isPlanDeactivated
+                      ? 'bg-red-500/15 text-red-300 border-red-500/35'
+                      : tierKey === 'silver'
+                        ? 'bg-slate-500/20 text-slate-300 border-slate-400/30'
+                        : tierKey === 'gold'
+                          ? 'bg-[#10B981]/20 text-[#34D399] border-[#10B981]/40'
+                          : 'bg-purple-500/20 text-purple-300 border-purple-400/30';
 
                   const buttonCls =
-                    tierKey === 'silver'
-                      ? 'bg-slate-200 hover:bg-white text-slate-900'
-                      : tierKey === 'gold'
-                        ? 'bg-[#10B981] hover:bg-[#34D399] text-[#0D0F13]'
-                        : 'bg-purple-300 hover:bg-purple-200 text-purple-950';
+                    isPlanDeactivated
+                      ? 'bg-white/10 text-[#9CA3AF] cursor-not-allowed'
+                      : tierKey === 'silver'
+                        ? 'bg-slate-200 hover:bg-white text-slate-900'
+                        : tierKey === 'gold'
+                          ? 'bg-[#10B981] hover:bg-[#34D399] text-[#0D0F13]'
+                          : 'bg-purple-300 hover:bg-purple-200 text-purple-950';
 
                   return (
                     <div
@@ -826,11 +870,15 @@ export function VipMarketView({
                           <span className={`px-3 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider border ${badgeBg}`}>
                             {plan.name}
                           </span>
-                          {isCurrent && (
+                          {isPlanDeactivated ? (
+                            <span className="text-[11px] font-semibold text-red-300 bg-red-500/15 border border-red-500/30 px-2.5 py-0.5 rounded-md">
+                              Plan is Deactivated
+                            </span>
+                          ) : isCurrent ? (
                             <span className="text-xs font-semibold text-emerald-400 bg-emerald-500/15 px-2.5 py-0.5 rounded-full">
                               Active Tier
                             </span>
-                          )}
+                          ) : null}
                         </div>
 
                         <div>
@@ -844,6 +892,12 @@ export function VipMarketView({
 
                         <p className="text-xs opacity-85 leading-relaxed">{plan.description}</p>
 
+                        {isPlanDeactivated && (
+                          <div className="p-3 rounded-xl bg-red-950/35 border border-red-500/30 text-[11px] text-red-200">
+                            This plan is deactivated by the administrator and cannot be activated right now.
+                          </div>
+                        )}
+
                         <ul className="space-y-2 pt-3 border-t border-white/10 text-xs">
                           {plan.benefits.map((b, i) => (
                             <li key={i} className="flex items-start gap-2">
@@ -856,10 +910,15 @@ export function VipMarketView({
 
                       <button
                         type="button"
+                        disabled={isPlanDeactivated}
                         onClick={() => openCheckoutForBestPlan(plan.tier)}
                         className={`w-full py-3 rounded-2xl text-xs font-bold transition-all active:scale-[0.98] ${buttonCls}`}
                       >
-                        {isCurrent ? 'Manage Subscription' : `Activate ${plan.name}`}
+                        {isPlanDeactivated
+                          ? 'Plan Deactivated'
+                          : isCurrent
+                            ? 'Manage Subscription'
+                            : `Activate ${plan.name}`}
                       </button>
                     </div>
                   );
@@ -1271,6 +1330,13 @@ export function VipMarketView({
           events={events}
           isSeller={isSeller}
           onSelectPlanToCheckout={(plan) => {
+            if (!vipMasterActive || plan.status !== 'active') {
+              setActionFeedback({
+                ok: false,
+                text: `${plan.name} — Plan is deactivated by the administrator.`,
+              });
+              return;
+            }
             if (!user) {
               onRequestAuth();
               return;

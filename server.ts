@@ -177,6 +177,10 @@ async function fetchPublicFirestorePlanDoc(
   return fetchFirestoreDocRest(`${collectionName}/${safeId}`, undefined, 15_000);
 }
 
+async function fetchPublicPlatformSettingsDoc(): Promise<Record<string, unknown> | null> {
+  return fetchFirestoreDocRest('platformSettings/global', undefined, 5_000);
+}
+
 async function fetchPublicFirestoreAppDoc(
   appId: string,
   rawIdToken?: string
@@ -3566,12 +3570,19 @@ app.post('/api/vip/checkout/create', requireAuth, async (req: AuthedRequest, res
     return;
   }
 
+  // Enforce global VIP Subscriptions toggle & individual VIP plan status
+  const platformCfg = await fetchPublicPlatformSettingsDoc();
+  if (platformCfg && platformCfg.enableVipSubscriptions === false) {
+    res.status(400).json({ error: 'VIP plan is deactivated by the administrator.' });
+    return;
+  }
+
   // Prefer authoritative admin-saved VIP plan price from Firestore if available
   const remoteVipPlan = await fetchPublicFirestorePlanDoc('vipPlans', plan.id);
   const effectiveStatus =
     remoteVipPlan && typeof remoteVipPlan.status === 'string' ? remoteVipPlan.status : plan.status;
   if (effectiveStatus !== 'active') {
-    res.status(400).json({ error: 'Selected VIP plan is currently unavailable.' });
+    res.status(400).json({ error: 'Selected VIP plan is deactivated by the administrator.' });
     return;
   }
 
@@ -4369,6 +4380,12 @@ app.post('/api/seller/subscription/create', requireAuth, async (req: AuthedReque
     res.status(400).json({ error: 'You must accept the Seller Terms to subscribe.' });
     return;
   }
+  const platformCfg = await fetchPublicPlatformSettingsDoc();
+  if (platformCfg && platformCfg.enableSellerSubscriptions === false) {
+    res.status(400).json({ error: 'Seller subscription plan is deactivated by the administrator.' });
+    return;
+  }
+
   const defaultPlan = SELLER_SERVER_PLANS[planId];
   const remotePlan = await fetchPublicFirestorePlanDoc('sellerPlans', planId);
   const plan = remotePlan
@@ -4389,7 +4406,7 @@ app.post('/api/seller/subscription/create', requireAuth, async (req: AuthedReque
     return;
   }
   if (!plan.active) {
-    res.status(400).json({ error: 'Selected Seller Subscription plan is currently paused.' });
+    res.status(400).json({ error: 'Selected Seller plan is deactivated by the administrator.' });
     return;
   }
 

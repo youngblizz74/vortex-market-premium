@@ -44,12 +44,27 @@ export interface PlatformSettings {
   requireEmailVerification: boolean;
   enableSellerPayouts: boolean;
   enableVipSubscriptions: boolean;
+  enableSellerSubscriptions: boolean;
   autoEndExpiredSubscriptions: boolean;
   supportEmail: string;
   announcementBanner: string;
+  userAppName: string;
+  userAppShortName: string;
+  userAppTagline: string;
+  userAppIconUrl: string;
+  adminAppName: string;
+  adminAppTagline: string;
+  adminAppIconUrl: string;
 }
 
 export const DEFAULT_SUPPORT_EMAIL = 'vortexsupport@gmail.com';
+export const DEFAULT_USER_APP_NAME = 'Vortex Premium Market';
+export const DEFAULT_USER_APP_SHORT_NAME = 'VORTEX';
+export const DEFAULT_USER_APP_TAGLINE = 'PREMIUM MARKET';
+export const DEFAULT_USER_APP_ICON = '/pwa-512x512.png';
+export const DEFAULT_ADMIN_APP_NAME = 'Vortex Admin';
+export const DEFAULT_ADMIN_APP_TAGLINE = 'CONTROL PANEL';
+export const DEFAULT_ADMIN_APP_ICON = '/admin-pwa-192x192.png';
 
 export const DEFAULT_PLATFORM_SETTINGS: PlatformSettings = {
   currencyCode: 'USD',
@@ -60,9 +75,17 @@ export const DEFAULT_PLATFORM_SETTINGS: PlatformSettings = {
   requireEmailVerification: false,
   enableSellerPayouts: true,
   enableVipSubscriptions: true,
+  enableSellerSubscriptions: true,
   autoEndExpiredSubscriptions: false,
   supportEmail: DEFAULT_SUPPORT_EMAIL,
   announcementBanner: '',
+  userAppName: DEFAULT_USER_APP_NAME,
+  userAppShortName: DEFAULT_USER_APP_SHORT_NAME,
+  userAppTagline: DEFAULT_USER_APP_TAGLINE,
+  userAppIconUrl: DEFAULT_USER_APP_ICON,
+  adminAppName: DEFAULT_ADMIN_APP_NAME,
+  adminAppTagline: DEFAULT_ADMIN_APP_TAGLINE,
+  adminAppIconUrl: DEFAULT_ADMIN_APP_ICON,
 };
 
 const STORAGE_KEY = 'vortex_platform_settings_v1';
@@ -71,9 +94,28 @@ export function isValidCurrencyCode(code: unknown): code is CurrencyCode {
   return typeof code === 'string' && code in CURRENCY_MAP;
 }
 
+export function isSafeBrandIconUrl(raw: unknown): raw is string {
+  if (typeof raw !== 'string') return false;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 500) return false;
+  return (
+    trimmed.startsWith('https://') ||
+    trimmed.startsWith('http://') ||
+    trimmed.startsWith('/api/assets/') ||
+    trimmed.startsWith('/pwa-') ||
+    trimmed.startsWith('/admin-pwa-') ||
+    trimmed.startsWith('/assets/')
+  );
+}
+
 export function normalizePlatformSettings(raw: Partial<PlatformSettings> | null | undefined): PlatformSettings {
   if (!raw || typeof raw !== 'object') return { ...DEFAULT_PLATFORM_SETTINGS };
   const commission = Number(raw.defaultCommissionPct);
+  const strOr = (val: unknown, fallback: string, maxLen: number): string => {
+    if (typeof val !== 'string') return fallback;
+    const trimmed = val.trim();
+    return trimmed.length > 0 ? trimmed.slice(0, maxLen) : fallback;
+  };
   return {
     currencyCode: isValidCurrencyCode(raw.currencyCode) ? raw.currencyCode : 'USD',
     defaultCommissionPct: Number.isFinite(commission)
@@ -87,6 +129,8 @@ export function normalizePlatformSettings(raw: Partial<PlatformSettings> | null 
     enableSellerPayouts: typeof raw.enableSellerPayouts === 'boolean' ? raw.enableSellerPayouts : true,
     enableVipSubscriptions:
       typeof raw.enableVipSubscriptions === 'boolean' ? raw.enableVipSubscriptions : true,
+    enableSellerSubscriptions:
+      typeof raw.enableSellerSubscriptions === 'boolean' ? raw.enableSellerSubscriptions : true,
     autoEndExpiredSubscriptions:
       typeof raw.autoEndExpiredSubscriptions === 'boolean' ? raw.autoEndExpiredSubscriptions : false,
     supportEmail:
@@ -94,6 +138,17 @@ export function normalizePlatformSettings(raw: Partial<PlatformSettings> | null 
         ? raw.supportEmail.trim().slice(0, 120)
         : DEFAULT_SUPPORT_EMAIL,
     announcementBanner: typeof raw.announcementBanner === 'string' ? raw.announcementBanner.slice(0, 240) : '',
+    userAppName: strOr(raw.userAppName, DEFAULT_USER_APP_NAME, 80),
+    userAppShortName: strOr(raw.userAppShortName, DEFAULT_USER_APP_SHORT_NAME, 32),
+    userAppTagline: strOr(raw.userAppTagline, DEFAULT_USER_APP_TAGLINE, 80),
+    userAppIconUrl: isSafeBrandIconUrl(raw.userAppIconUrl)
+      ? raw.userAppIconUrl.trim()
+      : DEFAULT_USER_APP_ICON,
+    adminAppName: strOr(raw.adminAppName, DEFAULT_ADMIN_APP_NAME, 80),
+    adminAppTagline: strOr(raw.adminAppTagline, DEFAULT_ADMIN_APP_TAGLINE, 80),
+    adminAppIconUrl: isSafeBrandIconUrl(raw.adminAppIconUrl)
+      ? raw.adminAppIconUrl.trim()
+      : DEFAULT_ADMIN_APP_ICON,
   };
 }
 

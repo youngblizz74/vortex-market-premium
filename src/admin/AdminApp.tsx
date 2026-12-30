@@ -30,6 +30,7 @@ import {
   DollarSign,
   CreditCard,
   Sparkles,
+  Palette,
 } from 'lucide-react';
 import {
   adminAuth as auth,
@@ -98,9 +99,13 @@ import type {
 import { ErrorBoundary } from '../components/ErrorBoundary';
 import {
   CURRENCY_MAP,
+  DEFAULT_ADMIN_APP_ICON,
+  DEFAULT_ADMIN_APP_NAME,
+  DEFAULT_ADMIN_APP_TAGLINE,
   fetchPlatformSettings,
   readCachedPlatformSettings,
   savePlatformSettings,
+  subscribePlatformSettings,
   type PlatformSettings,
 } from '../lib/platformSettings';
 import { subscribeLiveRates } from '../lib/exchangeRates';
@@ -129,6 +134,8 @@ import { AdminPriceCenterTab } from '../components/admin/AdminPriceCenterTab';
 import { AdminPaymentMethodsTab } from '../components/admin/AdminPaymentMethodsTab';
 import { AdminAiSupervisorTab } from '../components/admin/AdminAiSupervisorTab';
 import { AdminNotificationsModal } from '../components/admin/AdminNotificationsModal';
+import { AdminSubscriptionsPage } from '../components/admin/AdminSubscriptionsPage';
+import { AdminBrandingCenterPage } from '../components/admin/AdminBrandingCenterPage';
 import { VortexSplashScreen } from '../components/VortexSplashScreen';
 import { GetAppButton, InstallAppBanner } from '../components/InstallAppBanner';
 
@@ -191,6 +198,23 @@ export default function AdminApp() {
   const [healthModalOpen, setHealthModalOpen] = useState(false);
   const [notificationModalOpen, setNotificationModalOpen] = useState(false);
 
+  useEffect(() => {
+    const unsub = subscribePlatformSettings((next) => {
+      setPlatformSettings(next);
+    });
+    return unsub;
+  }, []);
+
+  useEffect(() => {
+    const nextTitle = `${platformSettings.adminAppName || DEFAULT_ADMIN_APP_NAME} — ${platformSettings.adminAppTagline || DEFAULT_ADMIN_APP_TAGLINE}`;
+    document.title = nextTitle;
+    const iconUrl = platformSettings.adminAppIconUrl || DEFAULT_ADMIN_APP_ICON;
+    const links = document.querySelectorAll<HTMLLinkElement>('link[rel*="icon"]');
+    links.forEach((lnk) => {
+      lnk.href = iconUrl;
+    });
+  }, [platformSettings.adminAppIconUrl, platformSettings.adminAppName, platformSettings.adminAppTagline]);
+
   const openPlatformSettingsPage = () => {
     setCurrentTab('settings');
     setSideDrawerOpen(false);
@@ -198,6 +222,16 @@ export default function AdminApp() {
 
   const openPayoutsPage = () => {
     setCurrentTab('payouts');
+    setSideDrawerOpen(false);
+  };
+
+  const openSubscriptionsPage = () => {
+    setCurrentTab('subscriptions');
+    setSideDrawerOpen(false);
+  };
+
+  const openBrandingCenterPage = () => {
+    setCurrentTab('branding');
     setSideDrawerOpen(false);
   };
 
@@ -379,6 +413,18 @@ export default function AdminApp() {
     }
   };
 
+  const handleToggleSubscriptionMaster = async (
+    key: 'enableSellerSubscriptions' | 'enableVipSubscriptions',
+    next: boolean
+  ) => {
+    const nextSettings: PlatformSettings = {
+      ...platformSettings,
+      [key]: next,
+    };
+    const saved = await savePlatformSettings(nextSettings);
+    setPlatformSettings(saved);
+  };
+
   // Toggle Auto Subscription Ender ON/OFF directly from the side panel
   const handleToggleAutoEndSubscriptions = async () => {
     if (!userProfile || togglingAutoEnd) return;
@@ -558,11 +604,12 @@ export default function AdminApp() {
     <ErrorBoundary>
       <VortexSplashScreen
         active={!authReady}
-        ariaLabel="Vortex Central Admin Panel — Protas Felix"
-        subtitle="CENTRAL ADMIN PANEL"
+        ariaLabel={platformSettings.adminAppName || DEFAULT_ADMIN_APP_NAME}
+        appName={(platformSettings.adminAppName || DEFAULT_ADMIN_APP_NAME).toUpperCase()}
+        subtitle={platformSettings.adminAppTagline || DEFAULT_ADMIN_APP_TAGLINE}
         ownerName="PROTAS FELIX"
-        logoSrc="/admin-pwa-512x512.png"
-        logoAlt="Blizz Admin"
+        logoSrc={platformSettings.adminAppIconUrl || DEFAULT_ADMIN_APP_ICON}
+        logoAlt={platformSettings.adminAppName || DEFAULT_ADMIN_APP_NAME}
       />
       <div className="min-h-screen flex flex-col bg-[#0D0F13] text-[#F3F4F6] overflow-x-clip">
         {!authReady ? (
@@ -582,10 +629,10 @@ export default function AdminApp() {
                 <>
                   <div className="text-center space-y-2">
                     <img
-                      src="/admin-pwa-192x192.png"
-                      alt="Blizz Admin"
+                      src={platformSettings.adminAppIconUrl || DEFAULT_ADMIN_APP_ICON}
+                      alt={platformSettings.adminAppName || DEFAULT_ADMIN_APP_NAME}
                       referrerPolicy="no-referrer"
-                      className="w-16 h-16 bg-transparent object-contain mx-auto"
+                      className="w-16 h-16 rounded-2xl bg-transparent object-contain mx-auto"
                     />
                     <h1 className="font-display text-2xl sm:text-3xl font-semibold text-white">
                       Administrator Sign In
@@ -750,6 +797,9 @@ export default function AdminApp() {
               onOpenNotifications={() => setNotificationModalOpen(true)}
               onSignOut={() => signOut(auth)}
               currencyCode={platformSettings.currencyCode}
+              adminAppName={platformSettings.adminAppName}
+              adminAppTagline={platformSettings.adminAppTagline}
+              adminAppIconUrl={platformSettings.adminAppIconUrl}
               safetyCount={
                 reports.filter((r) => r.status === 'open').length +
                 refundRequests.filter((r) => r.status === 'pending').length
@@ -779,15 +829,17 @@ export default function AdminApp() {
                     <div className="flex items-center justify-between gap-2 border-b border-white/10 pb-4">
                       <div className="flex items-center gap-2.5 min-w-0">
                         <img
-                          src="/admin-pwa-192x192.png"
-                          alt="Blizz Admin"
+                          src={platformSettings.adminAppIconUrl || DEFAULT_ADMIN_APP_ICON}
+                          alt={platformSettings.adminAppName || DEFAULT_ADMIN_APP_NAME}
                           referrerPolicy="no-referrer"
-                          className="w-9 h-9 bg-transparent object-contain shrink-0"
+                          className="w-9 h-9 rounded-lg bg-transparent object-contain shrink-0"
                         />
                         <div className="min-w-0">
-                          <p className="font-bold text-white text-sm truncate">Admin Console</p>
+                          <p className="font-bold text-white text-sm truncate">
+                            {platformSettings.adminAppName || DEFAULT_ADMIN_APP_NAME}
+                          </p>
                           <p className="text-[10px] text-emerald-400 font-mono truncate">
-                            NAVIGATION & CONTROLS
+                            {platformSettings.adminAppTagline || DEFAULT_ADMIN_APP_TAGLINE}
                           </p>
                         </div>
                       </div>
@@ -885,6 +937,45 @@ export default function AdminApp() {
 
                       <button
                         type="button"
+                        onClick={openSubscriptionsPage}
+                        className={`w-full flex items-center justify-between gap-3 px-3.5 py-3 rounded-xl text-xs font-bold transition-colors ${
+                          currentTab === 'subscriptions'
+                            ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/45'
+                            : 'bg-[#181C26] text-white border border-white/10 hover:border-emerald-500/40 hover:bg-emerald-500/10'
+                        }`}
+                      >
+                        <span className="flex items-center gap-2.5 min-w-0">
+                          <Crown className="w-4 h-4 text-amber-400 shrink-0" />
+                          <span className="truncate">Subscriptions</span>
+                        </span>
+                        <span className="px-2 py-0.5 rounded-md bg-black/40 text-[10px] font-mono text-emerald-300 shrink-0">
+                          {platformSettings.enableSellerSubscriptions !== false &&
+                          platformSettings.enableVipSubscriptions !== false
+                            ? 'Active'
+                            : 'Paused'}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={openBrandingCenterPage}
+                        className={`w-full flex items-center justify-between gap-3 px-3.5 py-3 rounded-xl text-xs font-bold transition-colors ${
+                          currentTab === 'branding'
+                            ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/45'
+                            : 'bg-[#181C26] text-white border border-white/10 hover:border-emerald-500/40 hover:bg-emerald-500/10'
+                        }`}
+                      >
+                        <span className="flex items-center gap-2.5 min-w-0">
+                          <Palette className="w-4 h-4 text-emerald-400 shrink-0" />
+                          <span className="truncate">Branding Center</span>
+                        </span>
+                        <span className="px-2 py-0.5 rounded-md bg-black/40 text-[10px] font-mono text-emerald-300 shrink-0">
+                          User &amp; Admin
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
                         onClick={openPlatformSettingsPage}
                         className={`w-full flex items-center justify-between gap-3 px-3.5 py-3 rounded-xl text-xs font-bold transition-colors ${
                           currentTab === 'settings'
@@ -901,7 +992,11 @@ export default function AdminApp() {
                         </span>
                       </button>
 
-                      <GetAppButton appMode="admin" variant="drawer" />
+                      <GetAppButton
+                        appMode="admin"
+                        variant="drawer"
+                        brandName={platformSettings.adminAppName}
+                      />
 
                       {/* Auto Subscription Ender ON/OFF Toggle */}
                       <button
@@ -1274,6 +1369,27 @@ export default function AdminApp() {
               {currentTab === 'payment-methods' && (
                 <AdminPaymentMethodsTab onBack={() => setCurrentTab('home')} />
               )}
+              {currentTab === 'subscriptions' && (
+                <AdminSubscriptionsPage
+                  adminUser={userProfile}
+                  currencyCode={platformSettings.currencyCode}
+                  platformSettings={platformSettings}
+                  onUpdateMasterToggle={handleToggleSubscriptionMaster}
+                  onRefreshAll={() => loadAdminData()}
+                  onBack={() => setCurrentTab('home')}
+                />
+              )}
+              {currentTab === 'branding' && (
+                <AdminBrandingCenterPage
+                  settings={platformSettings}
+                  saving={savingSettings}
+                  notice={settingsNotice}
+                  error={settingsError}
+                  onUpdateSetting={updateSetting}
+                  onSave={handleSavePlatformSettings}
+                  onBack={() => setCurrentTab('home')}
+                />
+              )}
               {currentTab === 'settings' && (
                 <AdminPlatformSettingsPage
                   settings={platformSettings}
@@ -1482,7 +1598,13 @@ export default function AdminApp() {
           </>
         )}
 
-        {authReady && <InstallAppBanner appMode="admin" />}
+        {authReady && (
+          <InstallAppBanner
+            appMode="admin"
+            brandName={platformSettings.adminAppName}
+            brandIconUrl={platformSettings.adminAppIconUrl}
+          />
+        )}
       </div>
     </ErrorBoundary>
   );

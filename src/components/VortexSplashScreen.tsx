@@ -4,6 +4,7 @@ interface VortexSplashScreenProps {
   /** True while the app is actively initializing (no artificial delay). */
   active: boolean;
   ariaLabel?: string;
+  appName?: string;
   subtitle?: string;
   ownerName?: string;
   logoSrc?: string;
@@ -15,6 +16,7 @@ const EXIT_FADE_MS = 380;
 export function VortexSplashScreen({
   active,
   ariaLabel = 'Vortex Premium Market loading',
+  appName = 'VORTEX',
   subtitle = 'PREMIUM MARKET',
   ownerName,
   logoSrc,
@@ -22,6 +24,9 @@ export function VortexSplashScreen({
 }: VortexSplashScreenProps) {
   const [mounted, setMounted] = useState(active);
   const [exiting, setExiting] = useState(false);
+  const cleanWordmark = (appName || 'VORTEX').trim().toUpperCase() || 'VORTEX';
+  const leadChar = cleanWordmark.slice(0, 1);
+  const restChars = cleanWordmark.slice(1);
 
   useEffect(() => {
     if (active) {
@@ -60,10 +65,12 @@ export function VortexSplashScreen({
           />
         )}
         <div className="vortex-splash-wordmark" aria-hidden="true">
-          <span className="vortex-splash-v">V</span>
-          <span className="vortex-splash-rest-track">
-            <span className="vortex-splash-rest">ORTEX</span>
-          </span>
+          <span className="vortex-splash-v">{leadChar}</span>
+          {restChars && (
+            <span className="vortex-splash-rest-track">
+              <span className="vortex-splash-rest">{restChars}</span>
+            </span>
+          )}
         </div>
         <p className="vortex-splash-subtitle" aria-hidden="true">
           {subtitle}
